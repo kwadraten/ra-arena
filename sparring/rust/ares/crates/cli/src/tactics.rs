@@ -6,15 +6,15 @@ use crate::{
     rules::{Kind, Role as UnitRole},
     world::*,
 };
-use ares_tasks::{Actor, Leases, Task};
-use std::collections::BTreeMap;
+use ares_tasks::{Actor, Desk, Task};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 mod oil;
+pub(crate) use oil::home_oil_opening;
 pub(crate) mod survey;
 
 #[derive(Default)]
 pub struct Tactics {
-    leases: Leases,
-    serial: u64,
+    pub desk: Rc<RefCell<Desk>>,
     oil: oil::Claims,
     surveys: survey::Surveys,
     missions: BTreeMap<Actor, Mission>,
@@ -350,17 +350,17 @@ impl Tactics {
         if !self.missions.contains_key(&id)
             && let Some(t) = candidate
         {
-            self.serial += 1;
             let actor = id;
             activity.opportunities += 1;
-            let task = Task(self.serial);
+            let task = self.desk.borrow_mut().open();
             let duration = (crate::strategic::point(u.pos)
                 .distance(crate::strategic::point(t.pos))
                 / s.speed.max(1)
                 + 480)
                 .clamp(960, 3200);
             let until = w.frame.saturating_add(duration as u32);
-            if self.leases.claim(actor, task, until).is_ok() {
+            let claim = self.desk.borrow_mut().claim(actor, task, until);
+            if claim.is_ok() {
                 activity.events.push(if drone {
                     "drone_claim"
                 } else if spy {
@@ -513,7 +513,7 @@ impl Tactics {
             }
             return;
         };
-        if self.leases.owner(m.actor) != Some(m.task) || m.actor != id {
+        if self.desk.borrow().owner(m.actor) != Some(m.task) || m.actor != id {
             return;
         }
         activity.occupied.insert(id);
@@ -561,7 +561,7 @@ impl Tactics {
     }
     pub fn plan<'a>(&mut self, turn: &Turn<'_, 'a>, activity: &mut Activity, out: &mut Plan<'a>) {
         let w = turn.w;
-        self.leases.advance(w.frame);
+        self.desk.borrow_mut().advance(w.frame);
         self.surveys.advance(turn, activity);
         self.cooling.retain(|_, until| w.frame < *until);
         self.missions.retain(|_, m| {
@@ -581,7 +581,7 @@ impl Tactics {
                 && !activity.occupied.contains(&m.actor)
                 && !acquired;
             if !keep {
-                self.leases.release(m.actor, m.task);
+                self.desk.borrow_mut().release(m.actor, m.task);
                 if !confirmed {
                     activity.interrupted += 1;
                 }

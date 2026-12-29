@@ -22,7 +22,8 @@ struct Trip {
     cargo: i32,
 }
 
-fn risk(t: &Turn, u: Object) -> bool {
+/// Evaluate the same incoming fire at the hauler or its proposed destination.
+pub(crate) fn risk_at(t: &Turn, u: Object, at: Cell) -> bool {
     let s = t.book.profile(u);
     let hp = (i64::from(s.full.max(1)) * i64::from(u.hp.unwrap_or(100)) / 100).max(1);
     let mut pressure = 0_i64;
@@ -30,9 +31,9 @@ fn risk(t: &Turn, u: Object) -> bool {
         .intel
         .targets
         .iter()
-        .filter(|e| e.enemy && e.center().d(u.pos) <= 18 * 18)
+        .filter(|e| e.enemy && e.center().d(at) <= 18 * 18)
     {
-        let gap = point(e.center()).distance(point(u.pos));
+        let gap = point(e.center()).distance(point(at));
         if e.stats.can_parasite(&s) && gap <= e.stats.speed * 112 + 256 {
             return true;
         }
@@ -66,6 +67,27 @@ fn risk(t: &Turn, u: Object) -> bool {
         .zip(u.hp)
         .is_some_and(|(a, b)| a > b);
     pressure * if hurt { 6 } else { 3 } >= hp
+}
+
+/// Whether the load is worth a trip of its own. With less on board the way
+/// home costs more than the rest of the load takes at the next deposit.
+pub(super) fn loaded(cargo: i32, capacity: i32) -> bool {
+    capacity > 0 && cargo * 4 >= capacity * 3
+}
+
+/// The hauler drives to a refinery or stands on its pad.
+fn docking(u: Object) -> bool {
+    matches!(text(u.raw, "mission"), "Enter" | "Unload")
+}
+
+/// The nearest refinery that nobody threatens.
+fn haven<'a>(t: &Turn<'_, 'a>, u: Object) -> Option<Object<'a>> {
+    t.w.bases
+        .iter()
+        .filter(|b| t.book.kind(b.code) == Kind::Refinery && t.book.deposits_at(u.code, b.code))
+        .filter(|b| danger(t, dock(**b)) == 0)
+        .min_by_key(|b| u.pos.d(dock(**b)))
+        .copied()
 }
 
 fn refuge(t: &Turn, u: Object, used: &std::collections::BTreeSet<Cell>) -> Option<Cell> {
@@ -148,7 +170,7 @@ impl Safety {
             if s.speed <= 0 || s.storage <= 0 || !(0..=s.storage).contains(&cargo) {
                 continue;
             }
-            let danger = risk(t, u);
+            let danger = risk_at(t, u, u.pos);
             if danger {
                 // Coalesce nearby alarms, bounding work even when many
                 // miners pass through the same contested field.
@@ -160,6 +182,25 @@ impl Safety {
                     .unwrap_or(u.pos);
                 if self.closed.len() < 24 || self.closed.contains_key(&key) {
                     self.closed.insert(key, now.saturating_add(736));
+                }
+                // The safe place for a load is the refinery itself. Beside it
+                // the money waits on board until somebody sends for it.
+                // A full chrono miner jumps there without an order.
+                let jumps = cargo == s.storage && t.book.teleporter(u.code);
+                if t.policy.knobs.on("cash-in")
+                    && !jumps
+                    && loaded(cargo, s.storage)
+                    && u.can("enter")
+                    && let Some(home) = haven(t, u)
+                {
+                    self.trips.remove(&id);
+                    a.occupied.insert(id);
+                    a.breaking.insert(id);
+                    if !docking(u) {
+                        out.push((206, Intent::Interact(u, "enter", home)));
+                        a.events.push("miner_cash_in");
+                    }
+                    continue;
                 }
                 if let std::collections::btree_map::Entry::Vacant(entry) = self.trips.entry(id) {
                     // Do not cancel a full chrono miner's automatic teleport
@@ -312,7 +353,7 @@ impl Safety {
             && (!t.book.known(u.code)
                 || !u.can("march")
                 || car.cargo >= t.book.profile(u).storage
-                || risk(t, u)
+                || risk_at(t, u, u.pos)
                 || self.trips.get(&id).is_some_and(|j| !j.released))
         {
             return false;
@@ -338,6 +379,18 @@ impl Safety {
         else {
             return true;
         };
+        if t.policy.knobs.on("cash-in")
+            && loaded(car.cargo, t.book.profile(u).storage)
+            && u.can("enter")
+        {
+            // Another field would only add a second walk to the one home.
+            if !docking(u) {
+                out.push((177, Intent::Interact(u, "enter", *home)));
+                a.occupied.insert(id);
+                a.events.push("miner_cash_in");
+            }
+            return true;
+        }
         let gate = dock(*home);
         let radius = if idle && t.map.has_terrain() { 56 } else { 36 };
         let legal = |p: Cell| {

@@ -4,7 +4,7 @@ use super::*;
 use crate::navigation::Navigation;
 use crate::params::P;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Clone, Copy, Debug)]
 struct Site {
@@ -27,7 +27,7 @@ pub(super) struct Race {
     reconcile_until: u32,
     hold: u32,
     target: Option<Cell>,
-    staging: bool,
+    pub(super) staging: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +36,16 @@ pub(crate) struct RaceOrders {
     pub focus: Option<Cell>,
     pub escort: Option<Cell>,
     pub scout: bool,
+    /// Minimum in reference-tank equivalents, including infantry fire.
+    pub demand: usize,
+    /// Where the yard will stand.
+    pub pad: Cell,
+}
+
+impl Activity {
+    pub(crate) fn field_escort(&self) -> Option<RaceOrders> {
+        self.race.filter(|r| !r.scout)
+    }
 }
 
 impl Race {
@@ -233,9 +243,6 @@ impl Investment {
             let Some(exit) = expansion::exit(t, yard, pad) else {
                 continue;
             };
-            if !t.intel.directive.operation.connected(exit, pad) {
-                continue;
-            }
             let car = Object {
                 code: vehicle,
                 category: "vehicle",
@@ -287,26 +294,52 @@ impl Investment {
         bids.into_iter().max_by_key(|b| b.0).map(|b| b.1)
     }
 
+    /// Test the proposed route against this turn's campaign survey
+    /// before committing any of its force budget.
+    pub(crate) fn field_reachable(
+        &self,
+        t: &Turn,
+        blocked: bool,
+        connected: impl Fn(Cell, Cell) -> bool,
+    ) -> bool {
+        if !self.race.staging {
+            return true;
+        }
+        !blocked
+            && self.race.site.is_some_and(|s| {
+                !t.map.has_terrain()
+                    || t.w.bases.iter().any(|&yard| {
+                        t.book.kind(yard.code) == Kind::ConYard
+                            && expansion::exit(t, yard, s.pad)
+                                .is_some_and(|exit| connected(exit, s.pad))
+                    })
+            })
+    }
     pub fn field_staging(&self) -> bool {
-        self.race.staging || self.race.moving
+        self.race.committed()
+    }
+
+    /// Whether the yard has time for one more building before it leaves. The
+    /// escort needs a tank after the other from one factory, and two of them
+    /// take as long as a refinery.
+    pub fn idle_yard(&self, w: &World) -> bool {
+        self.race.staging
+            && !self.race.moving
+            && self
+                .race
+                .site
+                .is_some_and(|s| w.count(TANK) + LEISURE <= s.escort)
     }
     pub fn field_depot(&self) -> Option<Cell> {
         self.race.site.filter(|_| self.race.hold > 0).map(|s| s.ore)
     }
 
-    pub(super) fn plan_race<'a>(
-        &mut self,
-        t: &Turn<'_, 'a>,
-        a: &mut Activity,
-        _out: &mut Plan<'a>,
-        nav: &mut Navigation,
-    ) {
+    pub(super) fn plan_race(&mut self, t: &Turn, a: &mut Activity, nav: &mut Navigation) {
         let w = t.w;
         let now = w.frame;
-        self.race.staging = false;
         if !t.policy.knobs.on("field-race")
             || !t.policy.knobs.on("expansion")
-            || !t.map.has_terrain()
+            || !t.map.has_terrain() && t.map.atlas.heart.is_none()
         {
             return;
         }
@@ -323,14 +356,15 @@ impl Investment {
             a.verified += 1;
         }
         if !self.race.moving && !self.race.done {
-            if now > 6400
+            // The book march waits for its tanks, a bid for what it has seen.
+            let booked = t.map.atlas.heart.is_some() && !t.map.has_terrain();
+            if now > if booked { MARCH } else { 6400 }
                 || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) != 1
                 || self.transfer.is_some()
                 || self.imminent
                 || w.count_codes(t.book.codes_of_role(Role::Mcv)) > 0
                 || now < self.cooldown
                 || t.intel.directive.trade.active()
-                || t.intel.directive.operation.cut_off()
                 || crate::campaign::rushing(t)
             {
                 return;
@@ -339,7 +373,10 @@ impl Investment {
                 return;
             };
             if now >= self.race.check {
-                self.race.site = self.field_bid(t, base, nav);
+                self.race.site = match t.map.atlas.heart {
+                    Some((ore, pad)) if !t.map.has_terrain() => march(t, base, ore, pad),
+                    _ => self.field_bid(t, base, nav),
+                };
                 self.race.check = now + 192;
             }
         } else if self.race.done && self.race.hold == 0 {
@@ -389,51 +426,25 @@ impl Investment {
             focus: self.race.target,
             escort: None,
             scout: false,
+            demand: s.escort,
+            pad: s.pad,
         };
         if !self.race.moving && !self.race.done {
-            let Some(yard) = yard else {
-                return;
-            };
             let ready = w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
                 && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
                 && self.active > 0;
             if !ready {
                 orders.scout = true;
-                orders.goal = s.ore;
                 a.race = Some(orders);
                 return;
             }
-            let idle = !list(w.view, "production")
-                .iter()
-                .any(|q| matches!(text(q, "category"), "building" | "defense"));
-            if t.policy.redeploy == Some(true) {
-                self.race.staging = true;
-                if idle
-                    && w.count(TANK) >= s.escort
-                    && w.actions(yard).any(|a| a["kind"] == "undeploy")
-                {
-                    self.race.moving = true;
-                    self.convoy.reset();
-                    self.transfer = Some(Journey {
-                        actor: None,
-                        vehicle: s.vehicle.to_owned(),
-                        yard: yard.pos,
-                        goal: s.pad,
-                        until: now + s.eta as u32 + 896,
-                        mobile: false,
-                        issued: None,
-                        coast: false,
-                        returning: false,
-                    });
-                    a.events.push(if post.is_some() {
-                        "field_contest"
-                    } else {
-                        "field_first_yard"
-                    });
-                }
-            } else {
+            if t.policy.redeploy != Some(true) || !t.policy.knobs.on("fronts") {
                 return;
             }
+            // Meet at the packing yard, then follow the actual vehicle.
+            // The requested sector remains the ore, not this rendezvous.
+            orders.escort = yard.map(|u| u.pos);
+            self.race.staging = true;
         }
         if self.race.moving {
             orders.escort = w
@@ -443,16 +454,138 @@ impl Investment {
                 .map(|u| u.pos)
                 .or_else(|| yard.map(|u| u.pos))
                 .filter(|p| p.d(s.pad) > 49);
-            if let Some(p) = post {
-                orders.goal = p;
-            }
-        } else if let Some(p) = post {
+        }
+        if let Some(p) = post {
             orders.goal = p;
         }
         if !self.imminent || self.race.moving {
             a.race = Some(orders);
         }
     }
+
+    /// A bid reserves strength, never permission to pack a construction yard.
+    /// Check the exclusive, live roster after local alarms, repairs and retreats.
+    pub(crate) fn launch_race<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &mut Activity,
+        out: &mut Plan<'a>,
+    ) {
+        if !self.race.staging
+            || self.transfer.is_some()
+            || a.race.is_none()
+            || a.rear_alarm.is_some()
+            || list(t.w.view, "production")
+                .iter()
+                .any(|q| matches!(text(q, "category"), "building" | "defense"))
+        {
+            return;
+        }
+        let Some(s) = self.race.site else { return };
+        let Some(yard) =
+            t.w.bases
+                .iter()
+                .copied()
+                .find(|u| t.book.kind(u.code) == Kind::ConYard)
+        else {
+            return;
+        };
+        if !t.w.actions(yard).any(|x| x["kind"] == "undeploy") {
+            return;
+        }
+        let op = &t.intel.directive.operation;
+        let Some(tank) = op.tank else { return };
+        let mut armor = false;
+        let mut strength = 0;
+        for (&id, job) in &a.assignments {
+            if !job.escort() || a.occupied.contains(&id) {
+                continue;
+            }
+            let Some((u, value)) = crate::operations::assigned_power(t, a, id, tank) else {
+                continue;
+            };
+            // Riflemen who went ahead count when they are there in time.
+            let speed = t.book.profile(u).speed;
+            let ahead = t.policy.knobs.on("vanguard")
+                && u.category == "infantry"
+                && job.goal.d(s.pad) <= 100
+                && travel(u.pos, s.pad, speed) <= s.eta;
+            if u.pos.d(yard.pos) > crate::operations::ESCORT_RADIUS2 && !ahead {
+                continue;
+            }
+            armor |= TANK.contains(&u.code);
+            strength += value;
+        }
+        // With fewer riflemen the second tank came 2,700 frames later, and the
+        // yard stood idle for it. A dog has looked, or nobody can be here yet.
+        let count = if crate::economy::calm(t) {
+            1
+        } else {
+            op.escort_count as i32
+        };
+        if !armor || strength < tank.price * count {
+            return;
+        }
+        self.race.staging = false;
+        self.race.moving = true;
+        self.convoy.reset();
+        self.transfer = Some(Journey {
+            actor: None,
+            vehicle: s.vehicle.to_owned(),
+            yard: yard.pos,
+            goal: s.pad,
+            until: t.w.frame.saturating_add(s.eta as u32 + 896),
+            mobile: false,
+            issued: None,
+            coast: false,
+            returning: false,
+        });
+        a.events
+            .push(if a.race.is_some_and(|r| r.focus == Some(r.goal)) {
+                "field_contest"
+            } else {
+                "field_first_yard"
+            });
+        self.stage(t, a, out);
+    }
+}
+
+/// Tanks that the book march waits for. The third came a thousand frames
+/// later, and by then the first column of the rival stood on the road.
+const BRISK: usize = 2;
+
+/// Tanks whose building time covers a refinery.
+const LEISURE: usize = 2;
+
+/// Later than this the middle belongs to somebody.
+const MARCH: u32 = 9_600;
+
+/// The march that the map book names. Nothing on the way has been seen yet, so
+/// only the length of the way and the known guns at its end count.
+fn march(t: &Turn, yard: Object, ore: Cell, pad: Cell) -> Option<Site> {
+    let vehicle = crate::knowledge::yard_links(yard.code)?.mcv;
+    let speed = t.book.get(vehicle, "vehicle", 0, None).speed;
+    if speed <= 0 || yard.pos.d(pad) < 18 * 18 {
+        return None;
+    }
+    let eta = travel(yard.pos, pad, speed) * 3 / 2 + 2 * t.book.builds;
+    let (enemy, enemy_eta, _) = opposition(t, ore, eta, speed);
+    let most = t.policy.knobs.get(P::FieldRaceMaxEscort).clamp(1, 3) as usize;
+    let escort = if t.policy.knobs.on("brisk-march") {
+        most.min(BRISK)
+    } else {
+        most
+    };
+    (enemy < 3000).then_some(Site {
+        ore,
+        pad,
+        share: 0,
+        eta,
+        enemy_eta,
+        opposition: enemy,
+        escort,
+        vehicle,
+    })
 }
 
 fn approaching(prev: Cell, now: Cell, goal: Cell) -> bool {

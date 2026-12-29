@@ -126,6 +126,10 @@ registry! {
     (BeliefRushField, "belief.rush_field", None, 1800, 0, 10000, "value", "early visible enemy field value that counts as rush evidence");
     (BeliefRushFoot, "belief.rush_foot", None, 6, 0, 32, "count", "early visible enemy infantry count that counts as rush evidence");
     (EconomyRushFootBase, "economy.rush_foot_base", None, 4, 0, 24, "count", "base infantry target when an enemy rush is predicted");
+    (EconomyIndustryMiners, "economy.industry_miners", Some("industry"), 8, 0, 10, "count", "workers that outrank further tanks in a calm opening");
+    (EconomyIndustryRefineries, "economy.industry_refineries", Some("industry"), 4, 0, 5, "count", "refineries that outrank further tanks in a calm opening");
+    (EconomyMusterCap, "economy.muster_cap", Some("muster"), 20, 0, 80, "count", "basic infantry kept when idle money allows");
+    (EconomyMusterFloat, "economy.muster_float", Some("muster"), 900, 0, 6000, "credits", "cash kept for vehicles before idle money buys basic infantry");
     (EconomyRushFootEnemyDiv, "economy.rush_foot_enemy_div", None, 2, 1, 8, "divisor", "divisor on visible enemy infantry added to the rush response target");
     (FrontsRushScouts, "fronts.rush_scouts", Some("fronts"), 2, 1, 4, "count", "scout demand while an enemy rush is predicted and the enemy base is unseen");
     (FrontsRushDefense, "fronts.rush_defense", Some("fronts"), 1, 0, 1, "flag", "concentrate mobile combat units on the home defense line while an enemy rush is predicted");

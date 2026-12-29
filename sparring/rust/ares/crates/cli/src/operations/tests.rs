@@ -86,6 +86,7 @@ struct Bench {
     fronts: fronts::Commander,
     market: Investment,
     opt: Vec<&'static str>,
+    preassigned: usize,
     reserved: usize,
     allow: bool,
     retreat: bool,
@@ -142,9 +143,6 @@ impl Bench {
             bridgehead: self.bridgehead,
             ..Default::default()
         };
-        for u in w.units.iter().take(self.reserved) {
-            a.occupied.insert(ids.id(*u));
-        }
         let t = Turn {
             w: &w,
             ids: &ids,
@@ -153,7 +151,16 @@ impl Bench {
             intel: &intel,
             policy,
         };
-        intel.directive.operation = self.planner.plan(&t, &self.market, &a.outlook);
+        for u in w.units.iter().take(self.preassigned) {
+            a.occupied.insert(ids.id(*u));
+        }
+        intel.directive.operation = self.planner.plan(&t, &self.market, &a);
+        // Simulate late tactical preemption between the campaign bid and
+        // live assignment. Earlier claims are tested separately.
+        for u in w.units.iter().take(self.reserved) {
+            a.occupied.insert(ids.id(*u));
+        }
+
         let t = Turn {
             w: &w,
             ids: &ids,
@@ -332,6 +339,16 @@ fn separate_island_cannot_be_assaulted_or_used_to_open_mine() {
 #[test]
 fn precommitted_and_distant_units_do_not_complete_a_wave() {
     let mut state = scenario(4, 2);
+    let early = Bench {
+        preassigned: 3,
+        allow: true,
+        ..Default::default()
+    }
+    .step(&mut board(false), &state);
+    assert_eq!(early.op.available, 1);
+    assert!(!early.op.assault);
+    assert_eq!(early.roles.len(), 1);
+    assert!(!early.roles.contains(&Role::Advance));
     for (x, reserved) in [(10, 3), (61, 0)] {
         let mut bench = Bench {
             allow: true,
@@ -755,12 +772,23 @@ fn advance_intent_requires_a_submitted_current_order_on_the_assigned_front() {
         ("r:300:attack_move_target:u0:distant", false),
     ] {
         assert_eq!(
-            advance_order(&w, w.units[0], OBJECTIVE, &[order.into()]),
+            advance_order(&w, w.units[0], OBJECTIVE, &[order.into()], false),
             expected,
             "{order}"
         );
     }
-    assert!(!advance_order(&w, w.units[0], OBJECTIVE, &[]));
+    assert!(!advance_order(&w, w.units[0], OBJECTIVE, &[], false));
+    // A shell or a fight moves the tank on somebody else's account. Only a
+    // step towards the goal is part of the attack then.
+    let u = w.units[0];
+    let step = |dx: i32| {
+        let ahead = (OBJECTIVE.0 - u.pos.0).signum();
+        let order = format!("r:300:march:u0:{}:{}", u.pos.0 + dx * ahead, u.pos.1);
+        advance_order(&w, u, OBJECTIVE, &[order], true)
+    };
+    assert!(step(3));
+    assert!(!step(-3));
+    assert!(!step(0));
 }
 
 #[test]
@@ -882,6 +910,58 @@ fn mobility_distinguishes_the_local_guard_a_returning_raid_and_water() {
             op.diagnostic()
         );
         assert_eq!(op.enemy.input.mobile, guard + relief);
+    }
+}
+
+#[test]
+fn distant_third_parties_only_reinforce_when_closing_on_the_objective() {
+    let book = compile(
+        "[VehicleTypes]\n12=HTNK\n[HTNK]\nSpeed=6\nCost=900\nStrength=400\nArmor=heavy\nPrimary=Gun\n[BuildingTypes]\n11=GACNST\n[GACNST]\nConstructionYard=yes\nStrength=1000\nCost=3000",
+    );
+    let tank = book.get("HTNK", "vehicle", 0, None);
+    // Full local value is 900. A distant reinforcement in the first
+    // arrival window is worth 70% of that. Heading is from the last sighting.
+    for (case, yard, owner, x, previous, local, support, away) in [
+        ("idle", "red", "blue", 35, None, 0, 0, 900),
+        ("leaving", "red", "blue", 35, Some(36), 0, 0, 900),
+        ("closing", "red", "blue", 35, Some(34), 0, 630, 0),
+        ("near", "red", "blue", 88, Some(89), 900, 0, 0),
+        ("owner", "red", "red", 35, None, 0, 630, 0),
+        ("unknown-unit", "red", "", 35, None, 0, 630, 0),
+        ("unknown-yard", "", "blue", 35, None, 0, 630, 0),
+    ] {
+        let mut v = scenario(2, 1);
+        v["enemies"][0]["owner"] = json!(yard);
+        let unit = &mut v["enemies"][1];
+        unit["owner"] = json!(owner);
+        unit["x"] = json!(x);
+        unit["y"] = json!(20);
+        let w = World::read(&v).unwrap();
+        let g = Geography::default();
+        let ids = Registry::default().advance(&w, &book);
+        let policy = Default::default();
+        let mut intel = Intel::read(&w, &book, policy);
+        crate::memory::Memory::default().observe(&w, &g, &book, &mut intel, policy);
+        for c in intel.knowledge.contacts.iter_mut().filter(|c| !c.fixed) {
+            c.previous = previous.map(|p| Cell(p, 20));
+        }
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            map: &g,
+            book: &book,
+            intel: &intel,
+            policy,
+        };
+        let foes = forces::scan(&t, tank);
+        let target = foes.iter().find(|e| e.fixed).unwrap();
+        let enemy = forces::estimate(&t, &foes, tank, Some(target), 1800, None);
+        let r = &enemy.relief;
+        assert_eq!(
+            (r.local, r.reinforce, r.other_front, enemy.input.mobile),
+            (local, support, away, local + support),
+            "{case}: yard={yard}, owner={owner}, x={x}, previous={previous:?}"
+        );
     }
 }
 
@@ -2136,7 +2216,7 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
         };
         intel.directive.development.pomcp = pomcp;
         let mut planner = Commander::default();
-        let outlook = Outlook::default();
+        let activity = Activity::default();
         let market = Investment::default();
         let t = Turn {
             w: &w,
@@ -2146,7 +2226,7 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
             intel: &intel,
             policy,
         };
-        planner.plan(&t, &market, &outlook)
+        planner.plan(&t, &market, &activity)
     };
 
     // Baseline: 8 tanks (7 free after guard=1) vs 5 enemy tanks + GACNST -> required=7, assault=true.
@@ -2339,4 +2419,112 @@ fn gate_risk_safety_and_expedition_wave_gate_are_separate_parameters() {
     ]);
     assert!(half < full, "half={half} full={full}");
     assert_eq!(half, full / 2);
+}
+
+#[test]
+fn contested_neighbours_need_actual_pressure_to_recall_the_column() {
+    for (label, x, other_alive, allied, recall) in [
+        ("idle garrison", 25, true, false, false),
+        ("home breach", 14, true, false, true),
+        ("last rival", 25, false, false, true),
+        ("allied sight", 25, true, true, true),
+    ] {
+        let mut state = scenario(8, 1);
+        state["enemies"][1]["x"] = json!(x);
+        state["enemies"][1]["y"] = json!(20);
+        state["players"] = json!([{"name":"me","own":true},{"name":"red","own":false,"defeated":false},{"name":"blue","own":false,"defeated":!other_alive}]);
+        state["allies"] = if allied {
+            json!([{"owner":"blue"}])
+        } else {
+            json!([])
+        };
+        let row = Bench {
+            allow: true,
+            rush: true,
+            ..Default::default()
+        }
+        .step(&mut board(false), &state);
+        assert_eq!(row.events.contains(&"rush_defense"), recall, "{label}");
+    }
+}
+
+#[test]
+fn contested_home_pressure_follows_the_march_and_releases_on_retreat() {
+    let mut g = board(false);
+    let b = compile(
+        "[VehicleTypes]\n1=HTNK\n[HTNK]\nSpeed=6\nCost=900\nStrength=400\nArmor=heavy\nPrimary=Gun\n[BuildingTypes]\n1=NACNST\n[NACNST]\nConstructionYard=yes\nStrength=1000\nCost=3000",
+    );
+    let policy = Options::parse(with_legacy_gates(&[])).unwrap().policy;
+    let mut memory = crate::memory::Memory::default();
+    for (i, (x, near)) in [
+        (25, false),
+        (24, true),
+        (25, false),
+        (16, true),
+        (17, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut state = scenario(2, 1);
+        state["frame"] = json!(4800 + 16 * i);
+        state["tick"] = json!(300 + i);
+        state["players"] = json!([{"name":"me","own":true},{"name":"red","own":false,"defeated":false},{"name":"blue","own":false,"defeated":false}]);
+        state["allies"] = json!([]);
+        state["enemies"][1]["x"] = json!(x);
+        state["enemies"][1]["y"] = json!(20);
+        let w = World::read(&state).unwrap();
+        g.update(&w);
+        let mut intel = Intel::read(&w, &b, policy);
+        memory.observe(&w, &g, &b, &mut intel, policy);
+        assert_eq!(
+            intel.knowledge.enemies["red"].pressure > 0,
+            near,
+            "step {i}"
+        );
+    }
+}
+
+#[test]
+fn a_one_round_aircraft_cannot_repeat_a_strike_at_launcher_rof() {
+    // Compare with a conventional gun of identical damage and known cycle.
+    // A 0.3-minute pad cycle is 270 simulation frames, before travel.
+    let force = |general: &str, aircraft: &str, reload: i32| {
+        let b = compile(&format!(
+            "[General]\n{general}\n[A]\nPrimary=Strike\nStrength=200\nArmor=light\nCost=1000\n{aircraft}\n[Strike]\nProjectile=P\nDamage=200\nROF={reload}\nRange=6\nWarhead=WH"
+        ));
+        let plane = b.get("A", "aircraft", 0, None);
+        let tank = b.get("APOC", "vehicle", 0, None);
+        against(plane, tank, 100)
+    };
+    let pad = "AirportBound=yes\nAmmo=1";
+    let plain = force("", "Ammo=1", 10);
+    let slow = force("", "Ammo=1", 270);
+    assert!(plain > slow && slow > 0);
+    for (label, g, unit, expect) in [
+        ("pad", "ReloadRate=.3", pad, slow),
+        (
+            "aircraft override",
+            "ReloadRate=.5",
+            "AirportBound=yes\nAmmo=1\nReloadRate=.3",
+            slow,
+        ),
+        ("launcher slower", "ReloadRate=.001", pad, plain),
+        ("unknown rate", "", pad, plain),
+        ("mobile reload", "ReloadRate=.3", "Ammo=1", plain),
+        (
+            "unlimited",
+            "ReloadRate=.3",
+            "AirportBound=yes\nAmmo=-1",
+            plain,
+        ),
+        (
+            "multi-round",
+            "ReloadRate=.3",
+            "AirportBound=yes\nAmmo=4",
+            plain,
+        ),
+    ] {
+        assert_eq!(force(g, unit, 10), expect, "{label}");
+    }
 }

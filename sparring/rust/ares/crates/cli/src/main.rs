@@ -6,9 +6,12 @@ mod breach;
 mod calibration;
 mod campaign;
 mod capacity;
+mod chart;
+mod colony;
 mod combat;
 mod construction;
 mod disruption;
+mod duck;
 mod economy;
 mod emergency;
 mod evasion;
@@ -18,6 +21,7 @@ mod extension;
 mod fronts;
 mod geography;
 mod grand;
+mod headcount;
 mod infiltration;
 mod intercept;
 mod investment;
@@ -26,6 +30,7 @@ mod knowledge;
 mod launchers;
 mod learn;
 mod ledger;
+mod lurker;
 mod macro_budget;
 mod memory;
 mod navigation;
@@ -33,31 +38,37 @@ mod operations;
 mod options;
 mod outpost;
 mod params;
+mod playbook;
 mod posture;
 #[cfg(any(test, feature = "fixture"))]
 mod prelude;
 mod production;
 mod provenance;
 mod psychic;
+mod raiders;
 mod relay;
 mod room;
 mod rules;
 mod salvage;
+mod seats;
 mod shelters;
 mod skills;
 mod skirmishes;
 mod special;
 mod strategic;
 mod support;
+mod swarm;
 mod tactics;
 mod takeover;
 mod tap;
 mod territory;
 mod tower;
 mod tracking;
+mod trek;
 mod valuation;
 mod watch;
 mod world;
+mod zones;
 use serde_json::Value;
 use std::io::{self, Write};
 use world::*;
@@ -67,6 +78,7 @@ struct Bot {
     operations: operations::Commander,
     strategist: grand::development::Planner,
     fronts: fronts::Commander,
+    layout: Option<serde_json::Value>,
     home: Option<Cell>,
     acquired: takeover::Manager,
     relay: relay::Relay,
@@ -79,6 +91,7 @@ struct Bot {
     navigation: navigation::Navigation,
     posture: posture::Posture,
     director: campaign::Director,
+    playbook: playbook::Playbook,
     trade: grand::trade::Memory,
     evasion: evasion::Evasion,
     watch: watch::Watch,
@@ -87,12 +100,17 @@ struct Bot {
     memory: memory::Memory,
     production: production::Production,
     skills: skills::Manager,
+    swarm: swarm::Swarm,
+    raiders: raiders::Raiders,
     special: special::Special,
     spies: infiltration::CellTeam,
     investment: investment::Investment,
     outpost: outpost::Outpost,
     resources: macro_budget::Ledger,
     territory: territory::Survey,
+    zones: zones::Zones,
+    lurker: lurker::Lurker,
+    colony: colony::Colony,
     room: room::Room,
     mode_only: bool,
     registry: tracking::Registry,
@@ -107,6 +125,8 @@ struct Bot {
     clock: Option<(u32, u32)>,
     tactics: tactics::Tactics,
     map: geography::Geography,
+    chart: chart::Chart,
+    seats: seats::Seats,
     metrics: Option<std::fs::File>,
     learn_log: Option<learn::LearnLog>,
 }
@@ -122,7 +142,7 @@ impl LearnGuard {
         }
         Self { active }
     }
-    fn finish(mut self) -> ([u64; 3], learn::PredictionLedger) {
+    fn finish(mut self) -> (options::ModuleMask, learn::PredictionLedger) {
         self.active = false;
         (options::finish_module_trace(), learn::finish_ledger())
     }
@@ -154,15 +174,52 @@ impl Bot {
             return Ok(vec![]);
         }
         let learn_guard = LearnGuard::start(self.learn_log.is_some());
+        self.map.atlas.shells = self.airsea.shells();
+        self.map.atlas.finale = self.airsea.finale();
+        self.map.atlas.barred = self.airsea.barred(w.frame);
         if let Some(update) = v.get("matchInfo").filter(|v| !v.is_null()) {
             // Without --match-info retain the previous local rules and economy inputs.
             if !self.mode_only {
                 self.room
                     .apply(update, w.frame, &mut self.book, &mut self.policy)?;
             }
+            self.seats.announce(update);
+            self.playbook.announce(update);
+            if self.policy.knobs.on("map-book") && w.frame < 96 {
+                self.map.atlas.camp = self.playbook.camp(w.home);
+                self.playbook.brief = self.policy.knobs.on("short-haul");
+                self.map.atlas.heart = self.playbook.heart(w.home);
+                self.map.atlas.islets = self
+                    .playbook
+                    .islets(w.home, self.policy.knobs.on("seat-boats"));
+                self.map.atlas.wells = self.playbook.wells(w.home);
+                self.map.atlas.lodes = self.playbook.lodes();
+                for p in self.playbook.wells(w.home) {
+                    if self.policy.knobs.on("oil-page")
+                        && !self.map.atlas.sites.iter().any(|s| s.1 == p)
+                    {
+                        let code = crate::knowledge::OIL_DEFAULT.to_owned();
+                        self.map.atlas.sites.push((code, p));
+                    }
+                }
+            }
+            if self.policy.knobs.on("map-book") && self.policy.knobs.on("tech-page") && w.frame < 96
+            {
+                for (code, p) in self.playbook.tech(w.home) {
+                    if !self.map.atlas.sites.iter().any(|s| s.1 == p) {
+                        self.map.atlas.sites.push((code.to_owned(), p));
+                    }
+                    if !self.map.atlas.tech.contains(&p) {
+                        self.map.atlas.tech.push(p);
+                    }
+                }
+            }
             if update.get("mode").is_some() || update["baseRevision"].is_null() {
                 self.policy.mode = options::MatchMode::from_info(update);
             }
+        }
+        if self.policy.knobs.on("packed-factory") {
+            w.unpack(|o| self.book.profile(o).air);
         }
         if self.clock.is_none() {
             let start = w
@@ -201,7 +258,29 @@ impl Bot {
         }
         self.clock = Some((w.tick, w.frame));
         let mut plan = vec![];
+        let mut ledger = execute::ledger::Ledger::default();
+        self.map.surveyed = self.policy.knobs.on("site-flags");
+        self.map.edged = self.policy.knobs.on("map-edge");
         self.map.update(&w);
+        if self.policy.knobs.on("live-survey") {
+            self.chart.observe(&w, &self.book, &mut self.map.atlas);
+        }
+        self.map.atlas.oil_only = self.policy.knobs.on("map-book")
+            && self
+                .playbook
+                .oil_only(!w.ores.is_empty() || !self.map.atlas.fields.is_empty());
+        if self.policy.knobs.on("seat-belief") {
+            let knobs = self.policy.knobs;
+            let mut known = seats::Known::default();
+            if knobs.on("seat-list") && knobs.on("map-book") {
+                known.starts = self.playbook.starts(w.home);
+                known.sea = self.playbook.sea();
+                if knobs.on("usual-duel") {
+                    known.rival = self.playbook.rival(w.home);
+                }
+            }
+            self.seats.observe(&w, &self.book, &mut self.map, &known);
+        }
         self.registry.disable_motion = !self.policy.knobs.on("motion-track");
         mark("view");
         let tracks = self.registry.advance(&w, &self.book);
@@ -291,6 +370,13 @@ impl Bot {
         if !self.policy.knobs.on("projectiles") {
             intel.projectiles.clear();
         }
+        intel.lurker = self.lurker.observe(&w, &self.book, &intel);
+        intel.repelled = self.policy.knobs.on("landing-memory") && self.airsea.repelled();
+        intel.shore = self.airsea.shore();
+        intel.becalmed = self.airsea.becalmed();
+        if self.policy.knobs.on("seal-wave") {
+            intel.crowd = self.airsea.crowd(w.frame);
+        }
         let turn = combat::Turn {
             w: &w,
             map: &self.map,
@@ -305,6 +391,12 @@ impl Bot {
         mark("strategy");
         self.navigation.update(&turn);
         self.director.island = self.navigation.report.island;
+        if self.policy.knobs.on("map-book") && self.playbook.sea() {
+            self.director.island = Some(true);
+        }
+        self.policy.sealed = self.policy.knobs.on("sea-land") && self.director.island == Some(true);
+        self.policy.crowded = self.raiders.crowded;
+        self.policy.breach = self.swarm.breach;
         mark("navigation");
         self.production.observe(&turn);
         let grid = if self.policy.knobs.on("security") {
@@ -314,6 +406,7 @@ impl Bot {
         };
         self.outpost
             .observe(&turn, &self.investment, &mut tasks, &mut plan);
+        ledger.note(&plan, "outpost");
         self.investment.observe(&turn, &mut tasks);
         if self.policy.knobs.on("map-budget") {
             tasks.outlook = self
@@ -336,9 +429,16 @@ impl Bot {
             intel: &intel,
             policy: self.policy,
         };
-        intel.directive.operation = self
-            .operations
-            .plan(&turn, &self.investment, &tasks.outlook);
+        // Declare this turn's field demand before the campaign splits its force.
+        self.investment.prepare(
+            &turn,
+            &mut tasks,
+            &mut plan,
+            &self.production,
+            &mut self.navigation,
+        );
+        ledger.note(&plan, "investment");
+        intel.directive.operation = self.operations.plan(&turn, &self.investment, &tasks);
         if self.policy.knobs.on("amphibious") && intel.directive.operation.cut_off() {
             self.director.island = Some(true);
             intel.directive.opening = campaign::Opening::Island;
@@ -352,6 +452,8 @@ impl Bot {
             policy: self.policy,
         };
         mark("campaign");
+        self.colony.plan(&turn, &mut tasks, &mut plan);
+        ledger.note(&plan, "colony");
         self.investment.plan(
             &turn,
             &mut tasks,
@@ -359,6 +461,7 @@ impl Bot {
             &self.production,
             &mut self.navigation,
         );
+        ledger.note(&plan, "investment");
         mark("investment");
         intel.directive.development =
             self.strategist
@@ -375,13 +478,31 @@ impl Bot {
         tasks.expansion = self.investment.destination.or(self.investment.next_field);
         tasks.bridgehead = self.investment.bridgehead();
         self.construction.plan(&turn, &mut tasks, &mut plan);
+        ledger.note(&plan, "construction");
         mark("construction");
+        // Before anybody else sends an engineer away alone.
+        self.raiders
+            .plan(&turn, &self.fronts.network, &mut tasks, &mut plan);
+        ledger.note(&plan, "raiders");
+        self.swarm.plan(&turn, &mut tasks, &mut plan);
+        ledger.note(&plan, "swarm");
         self.acquired.plan(&turn, &mut tasks, &mut plan);
+        ledger.note(&plan, "takeover");
         if self.policy.knobs.on("specials") && self.policy.knobs.on("emergency") {
             self.emergency.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "emergency");
         }
         if self.policy.knobs.on("security") {
             self.watch.protect_posts(&turn, &mut tasks);
+        }
+        // Give the local claim the first pick only before a relay starts.
+        // The normal oil checks still protect a nearby yard capture.
+        let home_first = self.policy.entry == options::Entry::Adaptive
+            && self.relay.unstarted()
+            && tactics::home_oil_opening(&turn);
+        if home_first {
+            self.tactics.plan_income(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "tactics");
         }
         let relay = self.relay.plan(
             &turn,
@@ -390,8 +511,12 @@ impl Bot {
             &mut self.navigation,
             &mut plan,
         );
+        ledger.note(&plan, "relay");
         self.intercept.plan(&turn, &mut tasks, &mut plan);
+        ledger.note(&plan, "intercept");
         tasks.extension = extension::assess(&turn, &self.investment, &self.production);
+        tasks.zones = self.zones.plan(&turn, &mut tasks.events);
+        tasks.colony = self.colony.advise(&turn, |p| tasks.zones.risk(p));
         self.clearance.plan(
             &turn,
             &self.investment,
@@ -399,8 +524,12 @@ impl Bot {
             &mut tasks,
             &mut plan,
         );
+        ledger.note(&plan, "clearance");
         tasks.raid_rest = self.spies.resting(&turn);
-        self.tactics.plan_income(&turn, &mut tasks, &mut plan);
+        if !home_first {
+            self.tactics.plan_income(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "tactics");
+        }
         let capacity = economy::plan(
             &turn,
             &self.investment,
@@ -410,56 +539,94 @@ impl Bot {
             &mut tasks,
             &mut plan,
         );
+        ledger.note(&plan, "economy");
         if self.policy.knobs.on("specials") {
             self.skills.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "skills");
             self.airsea.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "airsea");
             self.special.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "special");
         }
         if self.policy.knobs.on("towers") {
             self.towers.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "towers");
         }
         if self.policy.knobs.on("security") {
             self.watch.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "watch");
         }
         if self.policy.knobs.on("crates") {
             self.salvage.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "salvage");
         }
         if self.policy.knobs.on("specials") && self.policy.knobs.on("infiltration") {
             self.spies.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "spies");
         }
         self.tactics.plan(&turn, &mut tasks, &mut plan);
+        ledger.note(&plan, "tactics");
         if self.policy.knobs.on("superweapons") {
             self.support.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "support");
         }
         if self.policy.knobs.on("projectiles") {
             self.evasion.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "evasion");
         }
         if self.policy.knobs.on("mind") {
             self.psychic.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "psychic");
+        }
+        if self.policy.knobs.on("fronts") {
+            self.fronts.hound(&turn, &mut tasks, &mut plan);
+            self.fronts.dig_in(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "trench");
         }
         if self.policy.knobs.on("micro") {
             self.posture.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "posture");
         }
         crate::outpost::fortify::plan(&turn, &mut tasks);
         if self.policy.knobs.on("spawn-control") {
             self.launchers.plan(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "launchers");
         }
         mark("skills");
         let coordinated = self.policy.knobs.on("fronts");
         if coordinated {
+            self.fronts.share(&self.tactics.desk);
             self.fronts.plan(&turn, &mut tasks);
+            self.investment.launch_race(&turn, &mut tasks, &mut plan);
+            self.investment.steer_haul(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "investment");
         }
         mark("fronts");
         let mut r = self.combat.plan(&turn, &mut tasks, &mut plan);
+        ledger.note(&plan, "combat");
         mark("combat");
         if coordinated {
             self.fronts
                 .follow(&turn, &tasks, &self.navigation, &mut plan);
+            ledger.note(&plan, "fronts");
+            self.fronts.eruption(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "fronts");
+            self.fronts.charge(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "fronts");
+            self.fronts.storm(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "fronts");
+            self.fronts.firing(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "fronts");
+            self.fronts.trample(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "fronts");
             self.fronts.march(&turn, &tasks, &mut plan);
+            ledger.note(&plan, "fronts");
         } else {
             self.tactics.march(&turn, &tasks, &mut plan);
+            ledger.note(&plan, "tactics");
         }
         construction::preserve_unload(&turn, &mut plan);
+        ledger.note(&plan, "construction");
         mark("march");
         let candidates = execute::paths::Candidates::default();
         watch::screen(&turn, &mut tasks, &mut plan);
@@ -468,10 +635,13 @@ impl Bot {
         if !turn.policy.knobs.on("spy-entry") {
             execute::withhold_entry(&mut plan);
         }
+        ledger.note(&plan, "screen");
         self.watch.routed(&turn, &plan);
         self.intercept.routed(&turn, &plan);
         mark("routes");
         let mut orders = r.resolve(&w, plan);
+        let verdict = ledger.settle(&w, &orders);
+        tasks.authors = ledger.authors(&turn, &verdict);
         let paths = candidates.apply(&turn, &mut orders);
         let dispatched = execute::dispatched(&turn, &orders);
         self.investment
@@ -532,7 +702,7 @@ impl Bot {
         if let Some(file) = &mut self.diagnostics {
             let forecast = self.production.forecast(&turn, 384);
             let n = &self.navigation.report;
-            let mut data = serde_json::json!({"frame":w.frame,"micros":start.elapsed().as_micros(),
+            let mut data = serde_json::json!({"frame":w.frame,"response":economy::response(&turn).label(),"micros":start.elapsed().as_micros(),
              "production":self.production.counts(),"forecast":{"committed":forecast.committed,"due":forecast.due,"income":forecast.income,
              "free":forecast.free,"shortfall":forecast.shortfall,"stalled":forecast.stalled},
              "visibleProjectiles":intel.projectiles.len(),"stableTrajectories":tasks.paths.len(),"publicTimers":intel.timers,
@@ -542,6 +712,9 @@ impl Bot {
              "opportunities":tasks.opportunities,"interrupted":tasks.interrupted,"verified":tasks.verified});
             if self.policy.record_economy {
                 data["forecast"]["arrivals"] = serde_json::json!(self.production.arrivals());
+                data["deployment"] =
+                    fronts::Commander::deployment(&turn, &tasks, &dispatched, &verdict);
+                data["proposals"] = serde_json::json!(ledger.census(&verdict));
                 data["continuity"] =
                     self.fronts
                         .journey_report(&turn, orders.len(), &dispatched, &paths);
@@ -578,6 +751,12 @@ impl Bot {
             }
             if w.frame % 128 == 0 || intel.directive.trade.active() || self.trade.flips > 0 {
                 data["tradeMemory"] = self.trade.diagnostic();
+            }
+            if let Some(layout) = tasks.layout.take() {
+                self.layout = Some(layout);
+            }
+            if let Some(layout) = &self.layout {
+                data["layout"] = layout.clone();
             }
             if let Some(table) = tasks.procurement.take() {
                 data["procurement"] = table;
@@ -679,6 +858,8 @@ impl Bot {
                     data["productionSearch"] = search;
                 }
                 data["extension"] = tasks.extension.diagnostic();
+                data["zones"] = tasks.zones.diagnostic();
+                data["colony"] = tasks.colony.diagnostic();
             }
             data["calibration"] = self.combat.calibration.diagnostics();
             if w.frame % 256 < 16 {
@@ -867,7 +1048,11 @@ fn run(
     output: impl io::Write,
     #[cfg(feature = "fixture")] mut setup: Option<prelude::Prelude>,
 ) -> io::Result<()> {
-    ares_protocol::run_mode(input, output, true, |v| {
+    let wishes = ares_protocol::Wishes {
+        match_info: true,
+        sites: bot.policy.knobs.on("full-sites"),
+    };
+    ares_protocol::run_mode(input, output, wishes, |v| {
         #[cfg(feature = "fixture")]
         if let Some(p) = &mut setup {
             if let Some(orders) = p.step(v)? {

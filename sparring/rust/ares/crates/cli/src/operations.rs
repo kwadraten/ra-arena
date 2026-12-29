@@ -4,7 +4,6 @@ use crate::{
     economy::*,
     fronts::Role,
     investment::Investment,
-    macro_budget::Outlook,
     params::P,
     rules::{Kind, Role as UnitRole, Stats},
     strategic::{SUPER, building, point, price},
@@ -17,17 +16,21 @@ use ares_strategy::campaign::{
 use serde_json::{Value, json};
 use std::{cmp::Reverse, rc::Rc};
 mod approach;
+pub(crate) mod balance;
 mod escort;
+pub(crate) use escort::{ESCORT_LIMIT, ESCORT_RADIUS2, Seat};
 mod forces;
 mod history;
 mod pressure;
 mod regions;
+mod riposte;
 mod targets;
 #[cfg(test)]
 mod tests;
 use forces::{Enemy, Sighting, against};
 pub(crate) use forces::{is_ours, power};
 use regions::{Board, Survey, View};
+pub(crate) use riposte::{home_odds, rivals};
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Return {
     pub step: Cell,
@@ -60,7 +63,28 @@ fn rush_defense(t: &Turn) -> Option<(Cell, Option<Cell>, Cell)> {
     let near = |p: Cell| {
         p.d(t.w.home) <= radius * radius || t.w.bases.iter().any(|b| b.pos.d(p) <= radius * radius)
     };
-    if t.intel.directive.local_pressure <= 0
+    let contested = t.w.multiple_rivals();
+    let focus = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| {
+            approaching(e, t)
+                && (!contested
+                    || crate::memory::in_striking_distance(t.w.home, e.center(), e.stats)
+                    || t.intel
+                        .knowledge
+                        .enemies
+                        .get(text(e.object.raw, "owner"))
+                        .is_some_and(|p| {
+                            p.strategy == crate::memory::Strategy::Rush && p.pressure > 0
+                        }))
+        })
+        .min_by_key(|e| (e.center().d(t.w.home), e.center()))
+        .map(|e| e.center());
+    if contested {
+        focus.filter(|p| near(*p))?;
+    } else if t.intel.directive.local_pressure <= 0
         && !t
             .intel
             .targets
@@ -69,13 +93,6 @@ fn rush_defense(t: &Turn) -> Option<(Cell, Option<Cell>, Cell)> {
     {
         return None;
     }
-    let focus = t
-        .intel
-        .targets
-        .iter()
-        .filter(|e| approaching(e, t))
-        .min_by_key(|e| (e.center().d(t.w.home), e.center()))
-        .map(|e| e.center());
     let toward = focus
         .or_else(|| t.intel.knowledge.primary().and_then(|p| p.capital))
         .or(t.map.atlas.opposite)
@@ -96,6 +113,10 @@ fn rush_defense(t: &Turn) -> Option<(Cell, Option<Cell>, Cell)> {
 #[derive(Clone, Debug, Default)]
 pub struct Directive {
     pub rush_defense: Option<RushDefense>,
+    /// The rush is spent and the balance allows to go after it right away.
+    pub riposte: bool,
+    /// Own and hostile numbers, odds and survivors behind that decision.
+    pub balance: Option<[i64; 4]>,
     pub sector: Option<Cell>,
     pub escort: Option<Cell>,
     pub required: usize,
@@ -147,6 +168,10 @@ pub struct Directive {
     pub wave_failures: u32,
 }
 impl Directive {
+    /// Public owner of the stronghold used to size the current assault.
+    pub(crate) fn target_owner(&self) -> Option<&str> {
+        (!self.enemy.owner.is_empty()).then_some(self.enemy.owner.as_str())
+    }
     pub(crate) fn homeward(&self, from: Cell) -> Option<Return> {
         self.board.as_ref()?.homeward(from)
     }
@@ -225,6 +250,7 @@ impl Directive {
                 "available":self.available,
                 "recall":self.recall,
                 "event":self.event,
+                "balance":self.balance,
                 "rushDefense":{
                     "anchor":[def.anchor.0,def.anchor.1],
                     "focus":def.focus.map(|p|[p.0,p.1]),
@@ -285,6 +311,8 @@ impl Directive {
         out["launches"] = self.launches.into();
         out["waves"] = self.waves.into();
         out["waveFailures"] = self.wave_failures.into();
+        out["riposte"] = self.riposte.into();
+        out["balance"] = json!(self.balance);
         out["rushDefense"] = self.rush_defense.map_or(Value::Null, |r| {
             json!({
                 "anchor":[r.anchor.0,r.anchor.1],
@@ -299,6 +327,8 @@ impl Directive {
 pub struct Commander {
     board: Board,
     history: history::Record,
+    riposte: bool,
+    balance: Option<[i64; 4]>,
     pressure: pressure::Memory,
     last: Option<u32>,
     stage: Option<Cell>,
@@ -322,7 +352,9 @@ pub struct Commander {
 
 // The resolver returns opaque IDs for offered attacks, request strings for
 // routes. Only count current, submitted orders belonging to this column.
-fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String]) -> bool {
+// `foreign` marks a command that the column did not ask for itself. Such a
+// march may dodge a shell or fall back, so it has to lead towards the goal.
+fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String], foreign: bool) -> bool {
     let near = |id: &str| {
         w.targets
             .get(id)
@@ -338,7 +370,14 @@ fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String]) -> bool {
             return false;
         }
         match kind {
-            Some("march" | "attack_march" | "march_path" | "attack_march_path") => true,
+            Some("march" | "attack_march" | "march_path" | "attack_march_path") => {
+                !foreign || {
+                    let mut axis = || p.next().and_then(|v| v.parse::<i32>().ok());
+                    axis()
+                        .zip(axis())
+                        .is_some_and(|(x, y)| Cell(x, y).d(goal) < u.pos.d(goal))
+                }
+            }
             Some("attack_move_target") => p.next().is_some_and(near),
             _ => false,
         }
@@ -426,6 +465,27 @@ fn latch(
     *hold
 }
 
+/// One definition of a live commitment, used for both departure and
+/// next-observation receipts. A specialist or a retreat preempts it.
+pub(crate) fn assigned_power<'a>(
+    t: &Turn<'_, 'a>,
+    a: &Activity,
+    id: ares_tasks::Actor,
+    tank: Stats,
+) -> Option<(Object<'a>, i32)> {
+    if a.breaking.contains(&id) || a.psychic.contains_key(&id) {
+        return None;
+    }
+    let u = t.ids.get(id).filter(|&u| is_ours(t, u))?;
+    let value = power(u, a.unit_profile(t, id, u), tank);
+    (value > 0).then_some((u, value))
+}
+
+/// Whether another module than the front commander moves this unit.
+fn foreign(t: &Turn, a: &Activity, id: ares_tasks::Actor) -> bool {
+    t.policy.knobs.on("order-source") && a.authors.get(&id).is_some_and(|name| *name != "fronts")
+}
+
 impl Commander {
     pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
         self.cover = None;
@@ -444,33 +504,21 @@ impl Commander {
             .iter()
             .any(|e| matches!(*e, "campaign_launch" | "campaign_sustain"));
         for (&id, job) in &a.assignments {
-            if !job.escort() && job.role != Role::Advance {
+            if !job.escort() && !job.main_advance() {
                 continue;
             }
-            let Some(u) = t.ids.get(id) else {
+            let Some((u, k)) = assigned_power(t, a, id, tank) else {
                 continue;
             };
-            if !is_ours(t, u) {
-                continue;
-            }
-            let k = power(u, t.book.profile(u), tank);
-            if k <= 0 {
-                continue;
-            }
             if job.escort() {
-                if !a.breaking.contains(&id)
-                    && let Some(active) = &mut cover
-                {
+                if let Some(active) = &mut cover {
                     active.allocate(id, u);
                 }
-            } else if marching
-                && !a.breaking.contains(&id)
-                && d.goal.is_some_and(|p| job.goal.d(p) <= 324)
-            {
+            } else if marching && d.goal.is_some_and(|p| job.goal.d(p) <= 324) {
                 primary += k;
                 line.note(t, u, k, job.goal);
                 arrivals.push((job.goal.d(u.pos).isqrt(), k));
-                if advance_order(t.w, u, job.goal, orders) {
+                if advance_order(t.w, u, job.goal, orders, foreign(t, a, id)) {
                     sent += 1;
                 }
             }
@@ -499,7 +547,8 @@ impl Commander {
         self.history
             .issued(t.w.frame, d, sent, primary, distance, line);
     }
-    pub fn plan(&mut self, t: &Turn, m: &Investment, b: &Outlook) -> Directive {
+    pub fn plan(&mut self, t: &Turn, m: &Investment, activity: &Activity) -> Directive {
+        let b = &activity.outlook;
         let d = &t.intel.directive;
         let w = t.w;
         let now = w.frame;
@@ -513,7 +562,15 @@ impl Commander {
         let Some(tank) = forces::reference(t) else {
             return Directive::default();
         };
-        if crate::campaign::rushing(t)
+        let rushing = crate::campaign::rushing(t);
+        self.balance = None;
+        self.riposte = rushing && {
+            let (open, balance) = riposte::due(t, self.riposte);
+            self.balance = balance;
+            open
+        };
+        if rushing
+            && !self.riposte
             && t.policy.knobs.get(crate::params::P::FrontsRushDefense) != 0
             && let Some((anchor, focus, toward)) = rush_defense(t)
         {
@@ -525,6 +582,7 @@ impl Commander {
                 }),
                 tank: Some(tank),
                 event: Some("rush_defense"),
+                balance: self.balance,
                 ..Default::default()
             };
         }
@@ -536,11 +594,16 @@ impl Commander {
         let unit = tank.price;
         let foes = forces::scan(t, tank);
         let survey = self.board.survey(t, &foes, tank);
-        let (escort, requested) = targets::escort_request(t, m);
+
         let mut army = 0;
         let mut positions = Vec::new();
-        for &u in w.units.iter().filter(|&&u| is_ours(t, u)).take(384) {
-            let value = power(u, t.book.profile(u), tank);
+        for &u in w
+            .units
+            .iter()
+            .filter(|&&u| is_ours(t, u) && activity.free_for_front(t.ids.id(u)))
+            .take(384)
+        {
+            let value = power(u, activity.unit_profile(t, t.ids.id(u), u), tank);
             if value == 0 {
                 continue;
             }
@@ -555,6 +618,16 @@ impl Commander {
             foes: &foes,
         }
         .choose(t, available, self.history.focus());
+        let race = activity.field_escort().filter(|_| {
+            m.field_reachable(t, blocked, |from, to| {
+                survey.as_ref().is_none_or(|s| s.view.connected(from, to))
+            })
+        });
+        // A blind start still has an escort to fund. No inferred enemy
+        // objective or permission to attack is created by this reference.
+        if race.is_some() && enemy.goal.is_none() {
+            enemy.input.reference = unit;
+        }
         self.history.stabilize(now, &mut enemy);
         let retry = self
             .history
@@ -567,6 +640,18 @@ impl Commander {
         else {
             return Directive::default();
         };
+        let emergency = d.local_pressure > d.field.max(1800) / 2;
+        let recall = emergency || retry.withdraw;
+        // A recalled field detail must not reappear as a regular convoy
+        // when investment releases its staging request later this turn.
+        let race = race.filter(|_| !recall);
+        let (escort, requested) = if let Some(r) = race {
+            (Some(r.escort.unwrap_or(r.goal)), Some(r.goal))
+        } else if activity.field_escort().is_some() {
+            (None, None)
+        } else {
+            targets::escort_request(t, m)
+        };
         let mut required = requirement.units;
         let risks = |p| survey.as_ref().map_or(0, |s| s.risk(p));
         let support = escort.map_or(0, |p| risks(p).max(requested.map_or(0, risks)));
@@ -574,6 +659,7 @@ impl Commander {
             (1 + (support / unit) as usize)
                 .clamp(1, 3)
                 .max(m.convoy_strength(t, at, unit))
+                .max(race.map_or(0, |r| r.demand))
         } else {
             0
         };
@@ -637,7 +723,6 @@ impl Commander {
             }
             .candidates(t)
         });
-        let emergency = d.local_pressure > d.field.max(1800) / 2;
         let recruits =
             if b.replacement > 0 && w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0 {
                 (960 / b.replacement).clamp(0, 16) as usize
@@ -852,11 +937,12 @@ impl Commander {
             .cover
             .as_ref()
             .zip(escort)
-            .map_or((0, 0), |(team, p)| team.present(t, p, tank));
+            .map_or((0, 0), |(team, p)| team.present(t, activity, p, tank));
         // Do not dissolve a paid-for assault when the *first* prospective
         // escort is requested for a still unfunded mine. Keep the request in
         // the next stage and recheck actual production and threat every tick.
-        let prospective = authorized
+        let prospective = race.is_none()
+            && authorized
             && retry.accepted
             && escort_need == 1
             && support == 0
@@ -980,6 +1066,8 @@ impl Commander {
         let enemy_prediction = enemy.prediction;
         Directive {
             rush_defense: None,
+            riposte: self.riposte,
+            balance: self.balance,
             sector,
             escort,
             required,
@@ -1005,7 +1093,7 @@ impl Commander {
                 / 100)
                 .clamp(1, 200),
             pause: retry.pause,
-            recall: emergency || retry.withdraw,
+            recall,
             reserve: (guard + split.escort + split.capture) as i32 * unit,
             risk: sector.map_or(0, risks),
             blocked,

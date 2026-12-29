@@ -2,17 +2,23 @@
 mod coast;
 mod districts;
 mod race;
+pub(crate) mod raids;
 mod transit;
 pub(crate) use race::RaceOrders;
+mod haul;
+pub(crate) use haul::{Haul, Leg};
 mod convoy;
+mod errand;
 mod expansion;
 mod forward;
 mod growth;
 mod mobile;
 mod recovery;
 mod safety;
+pub(crate) use safety::risk_at as miner_risk_at;
 #[cfg(test)]
 mod tests;
+mod unjam;
 mod unload;
 use crate::{
     atlas::Field,
@@ -186,9 +192,11 @@ pub struct Investment {
     ports: Vec<usize>,
     traffic: transit::Traffic,
     race: race::Race,
+    haul: haul::Log,
     recovery: recovery::Recovery,
     berth: unload::Berth,
     safety: safety::Safety,
+    errands: errand::Errands,
     convoy: convoy::Convoy,
     front: forward::Front,
     pub request: Option<(u8, &'static str)>,
@@ -196,6 +204,8 @@ pub struct Investment {
     pub stretch: Option<Cell>,
     pub destination: Option<Cell>,
     pub imminent: bool,
+    /// Bodies of enemies that have come to the base so far.
+    pub raids: raids::Raids,
     pub selling: bool,
     pub desired: usize,
     growth: growth::Budget,
@@ -223,6 +233,7 @@ struct Journey {
     coast: bool,
     returning: bool,
 }
+#[derive(Clone, Copy)]
 struct Miner {
     // A gap or a new actor must earn its own evidence of idleness.
     still_since: u32,
@@ -243,7 +254,7 @@ fn travel(a: Cell, b: Cell, speed: i32) -> i32 {
     }
     point(a).distance(point(b)) / speed
 }
-fn volume(atlas: &crate::atlas::Atlas, f: Field) -> (i64, i64) {
+pub(crate) fn volume(atlas: &crate::atlas::Atlas, f: Field) -> (i64, i64) {
     if let Some((ore, gems)) = atlas.bales(f.pos)
         && let Some(start) = atlas.fields.iter().find(|s| s.pos == f.pos && s.cells > 0)
     {
@@ -313,6 +324,7 @@ impl Investment {
                         .iter()
                         .any(|o| !TECH.contains(&o.code) && o.pos.d(t.center()) <= 81))
         }) || crate::campaign::rushing(turn);
+        self.raids.observe(turn);
         self.mines.observe(turn, tasks);
         self.active = if self.mines.enabled {
             w.bases
@@ -329,12 +341,16 @@ impl Investment {
         self.stretch = None;
         self.next_field = None;
         self.extension_gain = 0;
-        let refineries = w
+        // A crew mine supplies its own workers. Counting it again as a
+        // two-hauler dock would raise demand faster than new mines satisfy it.
+        let docks = w
             .bases
             .iter()
-            .filter(|o| turn.book.kind(o.code) == Kind::Refinery)
+            .filter(|o| turn.book.kind(o.code) == Kind::Refinery && !turn.book.mine_host(o.code))
             .count();
-        self.desired = if self.imminent {
+        self.desired = if turn.map.atlas.oil_only {
+            0
+        } else if self.imminent {
             2
         } else {
             let base = if turn.policy.style == Style::Economy {
@@ -342,7 +358,7 @@ impl Investment {
             } else {
                 4
             };
-            base.max(refineries.saturating_mul(2)).min(12)
+            base.max(docks.saturating_mul(2)).min(12)
         };
         self.dispatch.clear();
         self.ports.clear();
@@ -581,6 +597,25 @@ impl Investment {
             {
                 continue;
             }
+            let seen = *car;
+            if self.unjam(turn, out, id, &seen, &mut used) {
+                tasks.events.push("miner_unjam");
+                tasks.occupied.insert(id);
+                if let Some(car) = self.miners.get_mut(&id) {
+                    car.last = Some(w.frame);
+                }
+                continue;
+            }
+            if self.send_out(turn, tasks, out, id, &seen, &mut used) {
+                tasks.occupied.insert(id);
+                if let Some(car) = self.miners.get_mut(&id) {
+                    car.last = Some(w.frame);
+                }
+                continue;
+            }
+            let Some(car) = self.miners.get_mut(&id) else {
+                continue;
+            };
             if self.safety.rejoin(turn, tasks, out, id, car, &mut used) {
                 continue;
             }
@@ -865,6 +900,26 @@ impl Investment {
                 .find(|o| turn.book.yard_for(o.code).is_some())
                 .copied(),
         };
+        if w.frame < 96
+            && self.transfer.is_none()
+            && existing.is_none()
+            && let Some(goal) = turn.map.atlas.camp
+            && let Some(u) = mobile
+            && u.pos.d(goal) > 4
+        {
+            self.transfer = Some(Journey {
+                actor: Some(turn.ids.id(u)),
+                vehicle: u.code.to_owned(),
+                yard: u.pos,
+                goal,
+                until: w.frame + 1200 + u.pos.d(goal).isqrt() as u32 * 40,
+                mobile: true,
+                issued: None,
+                coast: true,
+                returning: false,
+            });
+            tasks.events.push("camp_march");
+        }
         let center_gem_opening = turn.policy.knobs.on("opening-mcv")
             && turn.policy.redeploy == Some(true)
             && w.count_codes(turn.book.codes_of_kind(Kind::Factory)) > 0
@@ -1084,6 +1139,7 @@ impl Investment {
                 tasks.deploying.push(u.pos);
                 if let Some(a) = w.actions(u).find(|a| a["kind"] == "deploy") {
                     out.push((255, Intent::Offered(a)));
+                    self.haul.asked = Some(w.frame);
                 } else if let Some(yard) = turn.book.yard_for(u.code)
                     && crate::construction::clearing(
                         turn,
@@ -1155,11 +1211,39 @@ impl Investment {
             && j.issued.is_none_or(|f| w.frame - f >= 192)
             && let Some(a) = w.actions(b).find(|a| a["kind"] == "undeploy")
         {
+            if first && j.issued.is_some() {
+                // No observed pack after an accepted order. Any further
+                // attempt must pass a new, live escort check.
+                self.release_pack();
+                return;
+            }
+            // The packed vehicle cannot deploy while infected. Keep this
+            // journey pending until the exit clears or its deadline expires.
+            let vehicle = turn.book.get(&j.vehicle, "vehicle", 0, None);
+            let (width, height) = forward::landing_shape(turn, b.code);
+            let shift = i32::from(width > 2 || height > 2);
+            let exit = point(Cell(b.pos.0 + shift, b.pos.1 + shift));
+            if turn.intel.targets.iter().any(|e| {
+                e.enemy
+                    && e.stats.can_parasite(&vehicle)
+                    && e.stats.selected(&vehicle).is_some_and(|weapon| {
+                        exit.distance(point(e.center()))
+                            <= weapon.range + e.stats.speed * (turn.book.builds + 48)
+                    })
+            }) {
+                tasks.events.push("mcv_wait_parasite");
+                return;
+            }
             out.push((251, Intent::Offered(a)));
             if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) <= 1 {
                 self.destination = Some(j.goal);
             }
         }
+    }
+    fn release_pack(&mut self) {
+        self.race.moving = false;
+        self.transfer = None;
+        self.destination = None;
     }
     fn guard_rush(&mut self, turn: &Turn<'_, '_>, tasks: &mut Activity) {
         if !crate::campaign::rushing(turn) {
@@ -1223,7 +1307,7 @@ impl Investment {
         }
     }
 
-    pub fn plan<'a>(
+    pub fn prepare<'a>(
         &mut self,
         turn: &Turn<'_, 'a>,
         tasks: &mut Activity,
@@ -1234,8 +1318,26 @@ impl Investment {
         self.growth = Default::default();
         self.guard_rush(turn, tasks);
         self.recovery.plan(turn, tasks, out, production);
+        self.race.staging = false;
         if self.recovery.lock.is_none() {
-            self.plan_race(turn, tasks, out, nav);
+            self.plan_race(turn, tasks, nav);
+        }
+    }
+
+    pub fn plan<'a>(
+        &mut self,
+        turn: &Turn<'_, 'a>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+        production: &crate::production::Production,
+        nav: &mut crate::navigation::Navigation,
+    ) {
+        if self.recovery.lock.is_none() {
+            let op = &turn.intel.directive.operation;
+            if self.race.staging && (op.escort.is_none() || op.recall) {
+                self.race.staging = false;
+                tasks.race = None;
+            }
             if self.race.committed() {
                 self.request = None;
                 self.release_fund();
@@ -1258,12 +1360,15 @@ impl Investment {
         self.redirect(turn, tasks, out, nav);
         self.distribute(turn, tasks, out);
         if self.recovery.lock.is_none() {
-            self.stage(turn, tasks, out);
+            if !self.race.staging {
+                self.stage(turn, tasks, out);
+            }
             if !self.race.committed() {
                 self.consider_sale(turn, tasks, out);
             }
             self.review_income(turn, tasks, production);
         }
+        self.track_haul(turn, tasks);
     }
     pub fn recovering(&self) -> Option<&'static str> {
         self.recovery.lock
@@ -1299,6 +1404,15 @@ impl Investment {
                     j.issued = Some(w.frame);
                 }
             }
+        }
+        if self.race.moving
+            && self
+                .transfer
+                .as_ref()
+                .is_some_and(|j| !j.mobile && j.issued.is_none())
+        {
+            // A parasite guard or the action limit can suppress undeploy.
+            self.release_pack();
         }
         for (&id, &u) in &turn.ids.units {
             if let Some(j) = &mut self.transfer

@@ -16,14 +16,27 @@ from openings import ROOT
 DEST=ROOT/"runtime/ares"
 
 
-def roster(sources):
-    rows=[]
-    for entry in sorted(sources.iterdir(),key=lambda d:d.name.casefold()):
+def submissions(folder):
+    """Yield submission directories below season and half folders.
+
+    A folder that holds sources without bot.json is still yielded, so roster
+    reports it instead of silently dropping an opponent.
+    """
+    for entry in sorted(folder.iterdir(),key=lambda d:d.name.casefold()):
         if not entry.is_dir():
             continue
-        if entry.is_symlink() or entry.resolve().parent!=sources.resolve():
-            raise ValueError("submission must be a direct directory")
-        row=dict(directory=entry.name,key=f"entrant{len(rows)+1:02d}")
+        if entry.is_symlink():
+            raise ValueError("submission must not be a link")
+        if (entry/"bot.json").is_file() or any(entry.glob("*.cpp")):
+            yield entry
+        else:
+            yield from submissions(entry)
+
+
+def roster(sources):
+    rows=[]
+    for entry in submissions(sources):
+        row=dict(directory=entry.relative_to(sources).as_posix(),key=f"entrant{len(rows)+1:02d}")
         try:
             meta=json.loads((entry/"bot.json").read_bytes().decode("utf8"))
             name,sides=meta["name"],meta["sides"]

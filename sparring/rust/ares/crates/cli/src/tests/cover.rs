@@ -215,3 +215,29 @@ fn controlled_foot_can_have_capability_but_not_entry() {
     v["units"].as_array_mut().unwrap().pop();
     assert!(b.decide(&v).unwrap().is_empty());
 }
+
+#[test]
+fn a_rivals_bunker_is_read_as_full_and_other_buildings_stay_as_they_are() {
+    let b = book("[E2]\nCost=100");
+    let site = b.get("NABNKR", "building", 0, None);
+    assert_eq!(crate::strategic::threat(site), 0, "no gun of its own");
+    let full = crate::strategic::garrisoned(&b, site);
+    assert!(crate::strategic::threat(full) > 0);
+    assert_eq!(full.full, site.full, "the walls are the same");
+    let soldier = b.get("E2", "infantry", 0, None);
+    let one = b.shelter.manned(site, soldier, 1);
+    assert!(full.primary.reload < one.primary.reload, "five of them");
+    // A tank bunker takes one tank, which nobody can guess from outside.
+    let tank = b.get("NATBNK", "building", 0, None);
+    assert_eq!(
+        crate::strategic::threat(crate::strategic::garrisoned(&b, tank)),
+        crate::strategic::threat(tank)
+    );
+    // A house that nobody may enter never shoots.
+    let b = book("[E2]\nCost=100\n[NABNKR]\nCanBeOccupied=no");
+    let site = b.get("NABNKR", "building", 0, None);
+    assert_eq!(
+        crate::strategic::threat(crate::strategic::garrisoned(&b, site)),
+        0
+    );
+}

@@ -6,11 +6,11 @@ use crate::{
     execute::{Intent, Plan},
     memory::Hazard,
     rules::{Kind, Role as UnitRole},
-    strategic::Target,
+    strategic::{Target, point},
     world::{Cell, Object, list, text},
 };
 use ares_tasks::Actor;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 const SCREEN: &[&str] = &["E1", "E2", "GGI", "FLAKT", "YURI", "INIT"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +33,11 @@ fn benefit(t: &Turn, x: Target) -> Option<Benefit> {
         return None;
     }
     classify(t, c, s)
+}
+
+/// A carrier may approach a useful spy target, but only the spy can enter.
+pub(crate) fn safe_destination(t: &Turn, from: Cell, x: Target) -> bool {
+    benefit(t, x).is_some() && !blocked(t, from, x.center())
 }
 
 fn classify(t: &Turn, c: &str, s: crate::rules::Stats) -> Option<Benefit> {
@@ -67,6 +72,32 @@ fn spy_profile(t: &Turn) -> crate::rules::Stats {
 fn screen(u: Object) -> bool {
     u.category == "infantry" && SCREEN.contains(&u.code) && u.hp.is_some_and(|h| h >= 40)
 }
+
+// A nearby specialist counts only after its own planner committed a relevant attack.
+fn supporting(t: &Turn, u: Object, target: Object) -> bool {
+    u.pos.d(target.pos) <= 49
+        && (target.category == "infantry" && crate::knowledge::SCOUT_CODES.contains(&u.code)
+            || target.category == "vehicle" && u.code == crate::knowledge::DRONE_CODE
+            || matches!(target.category, "infantry" | "vehicle")
+                && t.book.facts(u.code).is_crew_carrier
+                && t.book.profile(u).primary.base > 0)
+}
+
+fn open_door(t: &Turn, u: Object, x: Target) -> bool {
+    let s = t.book.profile(u);
+    u.pos.d(x.center()) <= 36
+        && t.w
+            .actions(u)
+            .any(|o| o["kind"] == "infiltrate" && o["target"] == x.object.id)
+        && !t.intel.targets.iter().filter(|e| e.enemy).any(|e| {
+            let h = e.stats.hit(&s);
+            h.damage > 0
+                && [u.pos, x.center()]
+                    .into_iter()
+                    .any(|p| point(e.center()).distance(point(p)) <= h.range)
+        })
+}
+
 pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     let w = t.w;
     if w.units.len() > 512
@@ -102,7 +133,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             .intel
             .targets
             .iter()
-            .any(|&x| benefit(t, x).is_some() && !blocked(t, x.center(), x.center()))
+            .any(|&x| safe_destination(t, x.center(), x))
     {
         return Vec::new();
     }
@@ -176,7 +207,8 @@ pub struct CellTeam {
     pending: Option<(String, Action)>,
     last: Option<u32>,
     cooldown: u32,
-    fighting: BTreeSet<Actor>,
+    fighting: BTreeMap<Actor, u32>,
+    unloading: BTreeMap<Actor, (u32, i32)>,
     screen_contact: Option<(Cell, u32)>,
 }
 
@@ -248,6 +280,9 @@ impl CellTeam {
         }
         self.last = Some(now);
         self.pending = None;
+        self.fighting.retain(|_, until| now <= *until);
+        self.unloading
+            .retain(|_, (at, _)| now.saturating_sub(*at) <= 96);
         if w.units.len() > 512 || t.intel.targets.len() > 256 {
             return;
         }
@@ -259,6 +294,26 @@ impl CellTeam {
     pub fn resting(&self, _t: &Turn) -> bool {
         false
     }
+
+    // An accepted unload and a smaller manifest allow a partial drop.
+    // Never carry passenger aliases across observations.
+    fn arrived(&self, t: &Turn, id: Actor, spy: Object) -> bool {
+        !t.ids.previous.contains_key(&id)
+            && self.unloading.iter().any(|(&car, &(_, count))| {
+                let Some(v) = t.ids.get(car) else {
+                    return false;
+                };
+                v.pos.d(spy.pos) <= 25
+                    && v.occupants().is_some_and(|n| n < count)
+                    && t.book.profile(v).may_board(&t.book.profile(spy))
+                    && !t.ids.units.iter().any(|(&other, u)| {
+                        other != id
+                            && u.pos.d(v.pos) <= 25
+                            && t.book.has_role(u.code, UnitRole::Spy)
+                    })
+            })
+    }
+
     fn covered<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
         let w = t.w;
         let now = w.frame;
@@ -313,7 +368,12 @@ impl CellTeam {
             .ids
             .units
             .iter()
-            .filter(|(k, v)| screen(**v) && v.pos.d(u.pos) <= 100 && !a.riders.contains_key(k))
+            .filter(|(k, v)| {
+                v.pos.d(u.pos) <= 100
+                    && !a.riders.contains_key(k)
+                    && (screen(**v)
+                        || self.fighting.contains_key(k) && v.hp.is_some_and(|h| h >= 40))
+            })
             .map(|(&k, &v)| (k, v))
             .collect::<Vec<_>>();
         // A defender leaving sight can also end the visible contact that
@@ -328,6 +388,7 @@ impl CellTeam {
         {
             self.screen_contact = Some((u.pos, now));
         }
+        let mut door = false;
         if self.run.is_none() {
             if now < self.cooldown {
                 if guards.len() >= 2
@@ -341,8 +402,14 @@ impl CellTeam {
                 }
                 return;
             }
-            if guards.len() < 2 || u.hp.unwrap_or(0) < 50 {
+            let landed = self.arrived(t, id, u);
+            if guards.len() < 2 && !landed || u.hp.unwrap_or(0) < 50 {
                 return;
+            }
+            if landed {
+                // A newly disembarked spy cannot fall through to a blind walk
+                // on the same step when the door is guarded or has no offer.
+                a.occupied.insert(id);
             }
             let grid = grid::Windows::read(t);
             let speed = t.book.profile(u).speed.max(1);
@@ -355,16 +422,19 @@ impl CellTeam {
                     let kind = benefit(t, x)?;
                     let goal = x.center();
                     let gap = u.pos.d(goal);
-                    if gap > 1600 || blocked(t, u.pos, goal) {
+                    if gap > 1600 || a.assault_sites.contains(&goal) || blocked(t, u.pos, goal) {
                         return None;
                     }
                     let forward = guards
                         .iter()
                         .filter(|(k, g)| {
-                            g.pos.d(goal) < gap || self.fighting.contains(k) || g.pos.d(goal) <= 144
+                            g.pos.d(goal) < gap
+                                || self.fighting.contains_key(k)
+                                || g.pos.d(goal) <= 144
                         })
                         .count();
-                    if forward < 2 {
+                    let entry = landed && open_door(t, u, x);
+                    if forward < 2 && !entry {
                         return None;
                     }
                     let close = guards.iter().filter(|(_, g)| g.pos.d(goal) <= 225).count();
@@ -372,10 +442,10 @@ impl CellTeam {
                     let eta = gap.isqrt() * ares_search::SCALE / speed;
                     let remote = grid.remote(kind, owner, goal, eta);
                     let value = utility(t, kind, owner, goal, close, remote) - gap / 2;
-                    (value > 0).then_some((value, x, kind, remote))
+                    (value > 0).then_some((value, x, kind, remote, entry))
                 })
-                .max_by_key(|(v, x, _, _)| (*v, x.center()));
-            let Some((_, x, kind, remote)) = best else {
+                .max_by_key(|(v, x, _, _, entry)| (*entry, *v, x.center()));
+            let Some((_, x, kind, remote, entry)) = best else {
                 // Do not hand the same blocked offer to the fallback while a
                 // local group is facing a detector. No command is fabricated.
                 if t.intel.targets.iter().any(|x| {
@@ -393,6 +463,7 @@ impl CellTeam {
             if remote {
                 a.events.push("cell_remote_power");
             }
+            door = entry;
             self.run = Some(Run {
                 id,
                 since: now,
@@ -455,7 +526,7 @@ impl CellTeam {
         if r.sent.is_some_and(|f| now - f < 160) {
             return;
         }
-        if guards.len() < 2 && !(r.sent.is_some() && gap <= 36) {
+        if !door && guards.len() < 2 && !(r.sent.is_some() && gap <= 36) {
             if u.can("stop") {
                 out.push((239, Intent::Stance(u, "stop")));
             }
@@ -481,7 +552,8 @@ impl CellTeam {
                 return;
             }
         }
-        if r.mask.is_none()
+        if !door
+            && r.mask.is_none()
             && let Some((order, model)) = w
                 .actions(u)
                 .filter(|o| o["kind"] == "disguise")
@@ -519,7 +591,7 @@ impl CellTeam {
             .count();
         let engaged = guards
             .iter()
-            .any(|(k, v)| self.fighting.contains(k) && v.pos.d(dest) <= 256);
+            .any(|(k, v)| self.fighting.contains_key(k) && v.pos.d(dest) <= 256);
         let mixed = nearby >= 2
             && (engaged
                 || t.intel.targets.iter().any(|q| {
@@ -534,7 +606,8 @@ impl CellTeam {
             && self
                 .screen_contact
                 .is_some_and(|(p, f)| now - f <= 96 && u.pos.d(p) <= 16);
-        let go = recent
+        let go = door
+            || recent
             || (mixed && gap <= 225 && (r.mask.is_some() || gap <= 36))
             || (r.sent.is_some() && gap <= 36);
         if go
@@ -544,6 +617,9 @@ impl CellTeam {
         {
             self.pending = Some((text(o, "id").to_owned(), Action::Enter));
             out.push((239, Intent::Offered(o)));
+            if door {
+                a.events.push("cell_unload_entry");
+            }
             a.events.push("cell_infiltrate");
             return;
         }
@@ -576,24 +652,34 @@ impl CellTeam {
         }
     }
 
-    pub fn submitted(&mut self, t: &Turn, orders: &[String], _dispatch: &crate::execute::Dispatch) {
-        self.fighting.clear();
-        if t.w.units.len() <= 512
-            && t.w
-                .units
-                .iter()
-                .any(|u| t.book.has_role(u.code, UnitRole::Spy))
+    pub fn submitted(&mut self, t: &Turn, orders: &[String], dispatch: &crate::execute::Dispatch) {
+        if !t.policy.knobs.on("specials")
+            || !t.policy.knobs.on("infiltration")
+            || t.w.units.len() > 512
         {
-            for (&id, &u) in &t.ids.units {
-                if screen(u)
-                    && t.w.actions(u).any(|o| {
-                        o["kind"] == "attack"
-                            && t.w.enemy(text(o, "target"))
-                            && orders.iter().any(|x| x == text(o, "id"))
-                    })
-                {
-                    self.fighting.insert(id);
-                }
+            return;
+        }
+        for (&id, cmd) in dispatch {
+            if !matches!(cmd, crate::execute::Issued::Other) {
+                continue;
+            }
+            let Some(u) = t.ids.get(id) else { continue };
+            let Some(o) =
+                t.w.actions(u)
+                    .find(|o| orders.iter().any(|k| k == text(o, "id")))
+            else {
+                continue;
+            };
+            if o["kind"] == "unload"
+                && let Some(n) = u.occupants().filter(|&n| n > 0)
+            {
+                self.unloading.insert(id, (t.w.frame, n));
+            } else if o["kind"] == "attack"
+                && let Some(e) = t.intel.by_id(text(o, "target")).filter(|e| e.enemy)
+                && (screen(u) || supporting(t, u, e.object))
+            {
+                let window = if screen(u) { 16 } else { 64 };
+                self.fighting.insert(id, t.w.frame.saturating_add(window));
             }
         }
         if let Some((key, action)) = self.pending.take()

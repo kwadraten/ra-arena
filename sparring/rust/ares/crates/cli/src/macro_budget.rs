@@ -41,7 +41,7 @@ impl Region {
 #[derive(Default)]
 pub struct Ledger {
     regions: Vec<Region>,
-    prepared: bool,
+    prepared: Option<u32>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -102,11 +102,12 @@ fn family(t: &Turn) -> usize {
 
 impl Ledger {
     fn prepare(&mut self, t: &Turn) {
-        if self.prepared {
+        let g = t.map;
+        if self.prepared == Some(g.atlas.revision) {
             return;
         }
-        self.prepared = true;
-        let g = t.map;
+        self.prepared = Some(g.atlas.revision);
+        self.regions.clear();
         if g.atlas.fields.is_empty() {
             return;
         }

@@ -4,6 +4,7 @@ use crate::{
     combat::{Activity, Turn},
     economy::{SCOUT, TANK},
     execute::{Intent, Plan},
+    playbook::WELL,
     world::{Cell, Object, text},
 };
 use ares_tasks::Actor;
@@ -12,13 +13,13 @@ use std::collections::BTreeSet;
 fn already_ordered(u: Object, out: &Plan) -> bool {
     out.iter().any(|(_, i)| match i {
         Intent::Offered(a) => text(a, "unit") == u.id || text(a, "target") == u.id,
-        Intent::Route(o, ..) | Intent::Stance(o, ..) => o.id == u.id,
+        Intent::Route(o, ..) | Intent::Stance(o, ..) | Intent::Shell(o, _) => o.id == u.id,
         Intent::Interact(o, _, t) => o.id == u.id || t.id == u.id,
         Intent::Drop(..) => false,
     })
 }
 
-fn water_step_toward(t: &Turn, from: Cell, goal: Cell) -> Option<Cell> {
+pub(super) fn water_step_toward(t: &Turn, from: Cell, goal: Cell) -> Option<Cell> {
     use std::collections::{BTreeMap, VecDeque};
     // Bounded water BFS (step 2 cells) navigates cleanly around islands and peninsulas.
     if t.policy.maritime() && water(t.map, from) {
@@ -113,6 +114,7 @@ pub(super) fn reveal_shore<'a>(
         return;
     }
     let home = t.w.home;
+    let lookout = crate::economy::harbour::lookout(t);
     let exploring_perimeter = t.policy.maritime()
         && !island
         && !cut_off
@@ -120,7 +122,7 @@ pub(super) fn reveal_shore<'a>(
         && t.policy.knobs.on("runtime-island")
         && t.w.frame < 3600
         && (t.policy.megawealth() || super::has_coast(t));
-    if !island && !cut_off && !exploring_perimeter {
+    if !island && !cut_off && !exploring_perimeter && lookout.is_none() {
         return;
     }
     let port_available = if t.policy.maritime() {
@@ -130,11 +132,13 @@ pub(super) fn reveal_shore<'a>(
             .iter()
             .any(|o| o["kind"] == "produce" && PORT.contains(&text(o, "type")))
     };
-    if (island || cut_off) && port_available {
+    // The first look belongs to the cash that the map book promises.
+    let lookout = well(t).or(lookout);
+    if (island || cut_off) && port_available && lookout.is_none() {
         return;
     }
-    let mut shore_target: Option<Cell> = None;
-    for b in &t.w.bases {
+    let mut shore_target = lookout;
+    for b in t.w.bases.iter().filter(|_| lookout.is_none()) {
         for dy in -14..=14 {
             for dx in -14..=14 {
                 let c = Cell(b.pos.0 + dx, b.pos.1 + dy);
@@ -231,6 +235,27 @@ pub(super) fn reveal_shore<'a>(
         tasks.events.push("amphibious_reveal_shore");
         out.push((205, Intent::Route(u, goal, false)));
     }
+}
+
+/// The closest listed derrick on the home island that nobody has seen yet. An
+/// engineer leaves only for a derrick whose surroundings are known.
+fn well(t: &Turn) -> Option<Cell> {
+    if t.w.bases.is_empty() || t.w.frame > 6_000 {
+        return None;
+    }
+    t.map
+        .atlas
+        .sites
+        .iter()
+        .filter(|(k, p)| {
+            t.book.kind(k) == crate::rules::Kind::Oil
+                && p.d(t.w.home) <= WELL * WELL
+                && !t.map.visible(*p)
+                && !t.w.targets.values().any(|e| e.pos == *p)
+                && !t.w.bases.iter().any(|b| b.pos == *p)
+        })
+        .map(|x| x.1)
+        .min_by_key(|&p| (p.d(t.w.home), p))
 }
 
 fn explored_water_frontiers(t: &Turn, from: Cell, visited: &BTreeSet<(i32, i32)>) -> Vec<Cell> {

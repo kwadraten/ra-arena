@@ -208,6 +208,8 @@ def play(args,task):
                 opts+=["--tune",param]
             if args.params:
                 opts+=["--params",str(args.params)]
+            if getattr(args,"response_from",0):
+                opts+=["--response-from",str(args.response_from)]
             if getattr(args,"tap",False):
                 opts+=["--tap",str(d/"ares.tap")]
             if getattr(args,"learn_log",False):
@@ -359,6 +361,7 @@ def cli():
     p.add_argument("--params",type=Path,help="JSON params file for the Ares seat, passed to --params")
     p.add_argument("--tap",action="store_true",help="record stdin/stdout of the Ares seat per game (gzipped)")
     p.add_argument("--learn-log",action="store_true",help="record structured per-step learning log for the Ares seat (gzipped)")
+    p.add_argument("--response-from",type=int,default=0,help="first frame to allow the Ares early-response module")
     p.add_argument("--director-tau",type=int,default=0,help="director softmax exploration temperature in 0..100000")
     p.add_argument("--director-seed",type=int,default=0,help="director softmax exploration RNG seed (>= 0)")
     p.add_argument("--shroud",action=argparse.BooleanOptionalAction,default=True)
@@ -426,6 +429,8 @@ def cli():
         p.error("choose --seat or --swap")
     if len(set(a.ablate))!=len(a.ablate):
         p.error("duplicate ablation")
+    if not 0<=a.response_from<=0xffffffff or a.response_from and "baseline" in a.planner:
+        p.error("--response-from needs a valid u32 frame and a current Ares planner")
     if not 0<=a.director_tau<=100_000:
         p.error("--director-tau must be in 0..100000")
     if a.director_seed<0:
@@ -519,7 +524,7 @@ def main():
                                   entrants=a.roster,waypoints=a.waypoints,fixture=a.fixture,
                                   seat=seat,tune=a.tune,ablate=a.ablate,interval=16,mode=a.mode,entry=a.entry,
                                   record_economy=a.record_economy,public_defender=a.public_defender,focus=a.focus,
-                                  tap=a.tap,learn_log=a.learn_log,
+                                  tap=a.tap,learn_log=a.learn_log,response_from=getattr(a,"response_from",0),
                                   director_tau=a.director_tau,director_seed=a.director_seed,
                                   nodes=a.nodes,max_frames=a.frames,superweapons=a.superweapons,short_game=a.short_game,
                                   starting_credits=a.credits,units=a.units,redeploy=a.redeploy,crates=a.crates,

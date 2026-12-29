@@ -153,6 +153,7 @@ impl Events {
     /// mutually exclusive hypotheses as two observed game events.
     fn merge(&mut self, other: Self) {
         self.kites = self.kites.min(other.kites);
+        self.unsupported = self.unsupported.max(other.unsupported);
         self.clocks = self.clocks.max(other.clocks);
         self.delayed = self.delayed.max(other.delayed);
         self.incoming = self.incoming.max(other.incoming);
@@ -169,6 +170,7 @@ impl Events {
     }
     pub fn record(&self, s: &mut Stats) {
         s.calibrated = self.clocks;
+        s.unsupported_fire_cost = self.unsupported;
         s.delayed = self.delayed;
         s.incoming = self.incoming;
         s.controls = self.controls;

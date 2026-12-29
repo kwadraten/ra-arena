@@ -2,10 +2,10 @@ use super::*;
 use crate::{geography::Geography, memory::Memory, options::Policy, tracking::Registry};
 use serde_json::{Value, json};
 
-fn board() -> Value {
+pub(in crate::investment) fn board() -> Value {
     let buildings=["NACNST","NAWEAP","NAREFN","NAHAND","NAPOWR"].iter().enumerate().map(|(i,c)|json!({"id":format!("b{i}"),"type":c,"category":"building","x":8+4*i,"y":20,"health":100})).collect::<Vec<_>>();
-    json!({"frame":3200,"tick":200,"rally":[8,20],"buildings":buildings,
-        "units":[{"id":"tank","type":"HTNK","category":"vehicle","x":13,"y":24,"health":100},
+    json!({"frame":3200,"exploredTerrain":[],"tick":200,"rally":[8,20],"buildings":buildings,
+        "units":[{"id":"tank","type":"HTNK","category":"vehicle","capabilities":["march","attack_march"],"x":13,"y":24,"health":100},
         {"id":"miner","type":"HARV","category":"vehicle","x":16,"y":24,"health":100}],
         "actions":[{"kind":"undeploy","unit":"b0","id":"up"},{"kind":"sell","unit":"b0","id":"sell"},
         {"kind":"produce","type":"HTNK","category":"vehicle","id":"tank1"}],
@@ -13,15 +13,28 @@ fn board() -> Value {
         "economy":{"credits":4800,"powerOutput":400,"powerDrain":100}})
 }
 
-fn scenario(
+pub(in crate::investment) fn scenario(
     v: &Value,
     other: i32,
     flat: bool,
     prev: Option<i32>,
     test: impl FnOnce(&Turn, &mut Investment, &mut Activity, Plan),
 ) {
+    scenario_without(&[], v, other, flat, prev, test);
+}
+
+fn scenario_without(
+    off: &[&str],
+    v: &Value,
+    other: i32,
+    flat: bool,
+    prev: Option<i32>,
+    test: impl FnOnce(&Turn, &mut Investment, &mut Activity, Plan),
+) {
+    let options = off.iter().flat_map(|name| ["--ablate", name]);
+    let options = crate::options::Options::parse(options.map(std::ffi::OsString::from)).unwrap();
     let book = crate::rules::tests::compile_art(
-        "[General]\nBaseUnit=SMCV\n[VehicleTypes]\n5=HTNK\n6=SMCV\n[BuildingTypes]\n3=NAWEAP\n4=NAREFN\n5=NACNST\n6=NAPOWR\n7=NAHAND\n[NACNST]\nConstructionYard=yes\nCost=3000\nUndeploysInto=SMCV\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[NAPOWR]\nPower=150\n[NAHAND]\nFactory=InfantryType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\nFreeUnit=HARV\n[HARV]\nSpeed=4\nCost=1400\nStorage=40\nHarvester=yes\nDock=NAREFN\n[HTNK]\nSpeed=6\nCost=900\nPrimary=Gun\n[SMCV]\nCost=3000\nSpeed=4\nDeploysInto=NACNST",
+        "[General]\nBaseUnit=SMCV\n[VehicleTypes]\n5=HTNK\n6=SMCV\n[BuildingTypes]\n3=NAWEAP\n4=NAREFN\n5=NACNST\n6=NAPOWR\n7=NAHAND\n8=NALASR\n[NALASR]\nCost=500\nStrength=400\nIsBaseDefense=yes\nPrimary=Gun\n[NACNST]\nConstructionYard=yes\nCost=3000\nUndeploysInto=SMCV\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[NAPOWR]\nPower=150\n[NAHAND]\nFactory=InfantryType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\nFreeUnit=HARV\n[HARV]\nSpeed=4\nCost=1400\nStorage=40\nHarvester=yes\nDock=NAREFN\n[InfantryTypes]\n4=E2\n[E2]\nArmor=none\nStrength=100\nSpeed=4\nCost=100\nPrimary=Gun\n[HTNK]\nStrength=400\nArmor=heavy\nSpeed=6\nCost=900\nPrimary=Gun\n[SMCV]\nCost=3000\nSpeed=4\nDeploysInto=NACNST",
         "[NACNST]\nFoundation=4x4",
     );
     let mut map = Geography::default();
@@ -45,7 +58,7 @@ fn scenario(
     map.import(&json!({"schema":1,"source":map.atlas.map_hash,"rules":map.atlas.rules_hash,"theater":"TEST","rows":rows})).unwrap();
     let policy = Policy {
         redeploy: Some(true),
-        ..Policy::default()
+        ..options.policy
     };
     let mut memory = Memory::default();
     if let Some(x) = prev {
@@ -76,8 +89,18 @@ fn scenario(
     let mut inv = Investment::default();
     inv.observe(&t, &mut a);
     let mut plan = vec![];
-    inv.plan_race(&t, &mut a, &mut plan, &mut nav);
-    inv.stage(&t, &mut a, &mut plan);
+    inv.plan_race(&t, &mut a, &mut nav);
+    intel.directive.operation = crate::operations::Commander::default().plan(&t, &inv, &a);
+    let t = Turn {
+        w: &w,
+        book: &book,
+        map: &map,
+        intel: &intel,
+        ids: &ids,
+        policy,
+    };
+    crate::fronts::Commander::default().plan(&t, &mut a);
+    inv.launch_race(&t, &mut a, &mut plan);
     test(&t, &mut inv, &mut a, plan);
 }
 #[test]
@@ -223,7 +246,7 @@ fn deployed_opponent_is_a_pressure_target_not_a_sale() {
     v["units"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"t2","type":"HTNK","category":"vehicle","x":14,"y":24,"health":100}));
+        .push(json!({"id":"t2","type":"HTNK","category":"vehicle","capabilities":["march","attack_march"],"x":14,"y":24,"health":100}));
     scenario(&v, 100, true, None, |_, i, a, _| {
         assert!(
             a.events.contains(&"field_contest"),
@@ -233,7 +256,7 @@ fn deployed_opponent_is_a_pressure_target_not_a_sale() {
         );
         let r = a.race.unwrap();
         assert_eq!(r.focus, Some(r.goal));
-        assert!(r.escort.is_some() && !i.selling);
+        assert!(a.assignments.values().any(|o| o.escort()) && !i.selling);
     });
 }
 #[test]
@@ -282,4 +305,96 @@ fn posterior_never_combines_funds_and_capacity_from_different_worlds() {
     e.belief.hypotheses[1].income900 = 900;
     assert_eq!(reinforcement(&e, 900), 550);
     assert_eq!(reinforcement(&e, -50), 100);
+}
+
+#[test]
+fn immobile_tank_does_not_authorize_the_yard_to_pack() {
+    let mut v = board();
+    v["units"][0]["mode"] = json!("repair");
+    scenario(&v, 100, true, None, |_, i, a, _| {
+        assert!(
+            i.race.staging && !i.race.moving && i.transfer.is_none(),
+            "{:?}",
+            a.events
+        );
+    });
+}
+
+#[test]
+fn mixed_escort_must_reach_the_yard_or_walk_ahead_in_time() {
+    let mut v = board();
+    v["enemies"] = json!([{"id":"e","owner":"alpha","category":"building","type":"NACNST","x":55,"y":32,"health":100}]);
+    for i in 0..4 {
+        v["units"].as_array_mut().unwrap().push(json!({"id":format!("i{i}"),"type":"E2","category":"infantry","capabilities":["march"],"x":36,"y":24,"health":100}));
+    }
+    // Twenty-eight cells ahead the men will be at the new place first.
+    let cases: [(i32, bool, &[&str]); 3] = [
+        (36, true, &[]),
+        (36, false, &["vanguard"]),
+        (12, true, &["vanguard"]),
+    ];
+    for (x, ready, off) in cases {
+        for u in v["units"].as_array_mut().unwrap().iter_mut().skip(2) {
+            u["x"] = json!(x);
+        }
+        scenario_without(off, &v, 100, true, None, |t, i, a, orders| {
+            let op = &t.intel.directive.operation;
+            assert_eq!(op.escort, Some(Cell(8, 20)));
+            assert_eq!(op.escort_count, 2);
+            let guard = a
+                .assignments
+                .iter()
+                .filter(|(_, job)| job.escort())
+                .map(|(&id, _)| t.ids.get(id).unwrap().code)
+                .collect::<Vec<_>>();
+            assert!(
+                guard.contains(&"E2") && guard.contains(&"HTNK"),
+                "{guard:?}"
+            );
+            assert_eq!(i.race.moving, ready, "x={x} {:?}", a.events);
+            assert_eq!(
+                orders
+                    .iter()
+                    .any(|(_, i)| matches!(i,Intent::Offered(v) if v["id"]=="up")),
+                ready
+            );
+        });
+    }
+}
+
+#[test]
+fn a_preempted_pack_needs_a_new_escort_check() {
+    scenario(&board(), 100, true, None, |t, i, a, _| {
+        assert!(i.race.moving);
+        i.submitted(t, &[]);
+        assert!(!i.race.moving && i.transfer.is_none() && i.destination.is_none());
+        a.assignments.clear();
+        i.plan_race(t, a, &mut Navigation::default());
+        let mut orders = vec![];
+        i.launch_race(t, a, &mut orders);
+        assert!(i.race.staging && i.transfer.is_none() && orders.is_empty());
+    });
+}
+
+#[test]
+fn riflemen_who_come_too_late_do_not_release_the_yard() {
+    let mut v = board();
+    v["enemies"] = json!([{"id":"e","owner":"alpha","category":"building","type":"NACNST","x":55,"y":32,"health":100}]);
+    for i in 0..4 {
+        v["units"].as_array_mut().unwrap().push(json!({"id":format!("i{i}"),"type":"E2","category":"infantry","capabilities":["march"],"x":36,"y":24,"health":100}));
+    }
+    scenario(&v, 100, true, None, |t, i, a, _| {
+        assert!(i.race.moving);
+        i.race.finish(t.w.frame, false);
+        i.race = Race {
+            site: i.race.site,
+            staging: true,
+            ..Race::default()
+        };
+        i.transfer = None;
+        i.race.site.as_mut().unwrap().eta = 20;
+        let mut orders = vec![];
+        i.launch_race(t, a, &mut orders);
+        assert!(i.race.staging && i.transfer.is_none() && orders.is_empty());
+    });
 }

@@ -33,6 +33,8 @@ pub struct BeliefConfig {
     pub default_production_late900: i64,
     pub production_split_frame: u32,
     pub coverage_dark_pct: u32,
+    /// Frames of production that can stand at home unseen, at most.
+    pub hoard_frames: u32,
 }
 
 impl BeliefConfig {
@@ -59,6 +61,7 @@ impl BeliefConfig {
         default_production_late900: 1_400,
         production_split_frame: 1_800,
         coverage_dark_pct: 70,
+        hoard_frames: BUILD_UP,
     };
 }
 
@@ -66,6 +69,17 @@ impl Default for BeliefConfig {
     fn default() -> Self {
         Self::DEFAULT
     }
+}
+
+/// Frames until a house owns its first war factory and a barracks.
+const BUILD_UP: u32 = 3_600;
+
+/// Frames of production that an unseen army is made of. Somebody who gathers
+/// his tanks at home owns those of all the time since his factory stands: a
+/// house was expected to own four of them for ever, and met eleven.
+fn production_window(frame: u32, hoard: u32) -> u32 {
+    let steady = frame.min(BUILD_UP);
+    steady.max(frame.saturating_sub(BUILD_UP).min(hoard))
 }
 
 /// Income axis. Starting funds are a separate axis (see [`Funding`]).
@@ -437,7 +451,7 @@ impl BeliefFilter {
 
             // Constrain hidden army by BOTH remaining unspent cash AND feasible production time.
             let cash_cap = raw_unspent * h.posture.army_share_bps() / i64::from(SCALE_BPS);
-            let active_prod_frames = i64::from(obs.frame.clamp(0, 3_600));
+            let active_prod_frames = i64::from(production_window(obs.frame, config.hoard_frames));
             let time_prod_cap = (h.capacity900 * active_prod_frames / 900
                 - obs.observed_field
                 - self.cum_losses / 2)
@@ -856,6 +870,15 @@ mod tests {
             summary.hypotheses.iter().map(|h| h.prob_bps).sum::<u32>(),
             SCALE_BPS
         );
+    }
+
+    #[test]
+    fn an_army_that_nobody_meets_keeps_growing_up_to_a_limit() {
+        assert_eq!(production_window(1_600, 9_000), 1_600);
+        assert_eq!(production_window(7_200, 9_000), 3_600, "as before");
+        assert_eq!(production_window(10_800, 9_000), 7_200);
+        assert_eq!(production_window(40_000, 9_000), 9_000);
+        assert_eq!(production_window(40_000, BUILD_UP), 3_600, "off");
     }
 
     #[test]

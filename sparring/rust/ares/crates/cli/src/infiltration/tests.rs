@@ -43,6 +43,14 @@ DetectDisguise=yes
 Cost=200
 Strength=100
 Speed=8
+[VehicleTypes]
+9=HTK
+[HTK]
+Passengers=5
+SizeLimit=2
+Speed=8
+Strength=180
+Primary=TestAttack
 [BuildingTypes]
 5=NAREFN
 6=NAPOWR
@@ -157,6 +165,12 @@ impl Scene {
             a.occupied.insert(ids.id(w.units[1]));
             plan.push((240, Intent::Offered(&v["actions"][1])));
         }
+        if mode == "unload" {
+            plan.push((240, Intent::Offered(&v["actions"][0])));
+        }
+        if mode == "engineer" {
+            a.assault_sites.insert(Cell(13, 10));
+        }
         if mode == "shared" {
             self.skills.plan(&t, &mut a, &mut plan);
         }
@@ -176,6 +190,94 @@ impl Scene {
                 .submitted(&t, &orders, &crate::execute::dispatched(&t, &orders));
         }
         (orders, a)
+    }
+}
+
+#[test]
+fn a_nearby_dog_drone_or_armed_car_must_actually_engage_to_screen() {
+    for (code, domain, foe) in [
+        ("DOG", "infantry", "infantry"),
+        ("DRON", "vehicle", "vehicle"),
+        ("HTK", "vehicle", "infantry"),
+    ] {
+        let mut s = Scene::new();
+        let contact = |i| {
+            let mut v = view(i);
+            v["units"][1]["type"] = json!(code);
+            v["units"][1]["category"] = json!(domain);
+            v["enemies"][1]["category"] = json!(foe);
+            v
+        };
+        assert!(s.run(contact(0), "").0.is_empty(), "{code}");
+        assert_eq!(s.run(contact(1), "attack").0, ["hit"], "{code}");
+        let (orders, a) = s.run(contact(2), "");
+        assert_eq!(orders, ["in"], "{code} {:?}", a.events);
+        assert_eq!(a.occupied.len(), 1);
+        assert_eq!(a.verified, 0);
+    }
+}
+
+#[test]
+fn near_door_entry_needs_an_observed_drop_and_a_fresh_safe_offer() {
+    for case in [
+        "first",
+        "last",
+        "unknown",
+        "same",
+        "dog",
+        "no_offer",
+        "busy",
+        "not_sent",
+        "old",
+        "engineer",
+        "contradiction",
+        "ambiguous",
+        "gun",
+        "far",
+    ] {
+        let mut s = Scene::new();
+        let mut before = view(0);
+        let car = json!({"id":"car","type":"HTK","category":"vehicle","x":11,"y":10,
+            "health":100,"occupants":2});
+        before["units"] = json!([car]);
+        before["actions"] = json!([{"id":"out","kind":"unload","unit":"car"}]);
+        let _ = s.run(before, if case == "not_sent" { "" } else { "unload" });
+        let mut after = view(if case == "old" { 8 } else { 1 });
+        after["units"] = json!([after["units"][0], car]);
+        after["units"][1]["id"] = json!("next");
+        after["units"][1]["occupants"] = json!(1);
+        after["enemies"][0]["x"] = json!(13);
+        after["enemies"].as_array_mut().unwrap().truncate(1);
+        after["actions"].as_array_mut().unwrap().truncate(1);
+        match case {
+            "last" => {
+                after["units"][1]["occupants"] = Value::Null;
+                after["units"][1]["passengers"] = json!([]);
+            }
+            "unknown" => after["units"][1]["occupants"] = Value::Null,
+            "contradiction" => after["units"][1]["passengers"] = json!([]),
+            "same" => after["units"][1]["occupants"] = json!(2),
+            "far" => after["enemies"][0]["x"] = json!(17),
+            "ambiguous" => after["units"].as_array_mut().unwrap().push(
+                json!({"id":"s2","type":"SPY","category":"infantry","x":12,"y":10,"health":100}),
+            ),
+            "gun" => after["enemies"].as_array_mut().unwrap().push(
+                json!({"id":"v","type":"APOC","category":"vehicle","owner":"red","x":14,"y":10}),
+            ),
+            "dog" => after["enemies"].as_array_mut().unwrap().push(
+                json!({"id":"d","type":"DOG","category":"infantry","owner":"red","x":12,"y":10}),
+            ),
+            "no_offer" => after["actions"] = json!([]),
+            _ => {}
+        }
+        let (orders, a) = s.run(after, if case == "busy" { "occupied" } else { case });
+        if matches!(case, "first" | "last") {
+            assert_eq!(orders, ["in"], "{case} {:?}", a.events);
+            assert_eq!(a.occupied.len(), 1);
+        } else {
+            assert!(orders.is_empty(), "{case} {orders:?}");
+        }
+        assert_eq!(a.verified, 0);
     }
 }
 

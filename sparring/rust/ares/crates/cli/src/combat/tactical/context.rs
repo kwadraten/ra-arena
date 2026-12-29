@@ -321,6 +321,7 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
     let links = &t.intel.knowledge.links;
     let mut c = p::Context {
         frame: t.w.frame,
+        fire_cycles: flags.on("fire-cycles") && flags.on("formation"),
         weights: weights(t, &input.objects[b.friendly..]),
         crush_crowd_min: t.policy.knobs.get(P::CrushCrowdMin),
         crush_overload_pct: t.policy.knobs.get(P::CrushOverloadPct),
@@ -361,6 +362,32 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
             .and_then(|a| a.group)
             .map_or(0, u64::from);
         c.squads.push(group);
+        if let Some(f) = input.slots.get(i) {
+            let mut order = p::Orders::default();
+            if group != 0
+                && flags.on("squads")
+                && flags.on("formation")
+                && !s.air
+                && !s.naval
+                && s.primary.effect == Effect::Damage
+                && !s.primary.suicide
+                && !input.tasks.braced.contains(&f.id)
+                && let Some(job) = input.tasks.assignments.get(&f.id)
+                && !matches!(
+                    job.role,
+                    crate::fronts::Role::Withdraw | crate::fronts::Role::Scout
+                )
+            {
+                order.mutual_fire = flags.on("mutual-fire");
+                if flags.on("squad-position") && !job.hard_trade && !job.bypass {
+                    order.post = job
+                        .combat_post()
+                        .filter(|&p| t.map.atlas.inside(p))
+                        .map(point);
+                }
+            }
+            c.orders.push(order);
+        }
         if !active {
             continue;
         }
@@ -400,7 +427,9 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
         {
             c.protected.push(i);
         }
-        if let Some(kind) = objective(t.book, s, u) {
+        if let Some(kind) = objective(t.book, s, u)
+            && !(kind == ObjectiveKind::Miner && i < input.slots.len() && t.map.atlas.oil_only)
+        {
             c.objectives.push(p::Objective { actor: i, kind });
         }
         if repairable(input, b, i) {
@@ -443,6 +472,59 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
                         phase: data.phase,
                     });
                 }
+            }
+        }
+    }
+    if c.joint && flags.on("squads") && flags.on("formation") && flags.on("squad-march") {
+        let mut lines = BTreeMap::<_, Vec<_>>::new();
+        for (i, f) in input.slots.iter().enumerate() {
+            if c.squads[i] == 0
+                || c.protected.contains(&i)
+                || !f.stats.speed.is_positive()
+                || f.stats.naval
+                || input.tasks.braced.contains(&f.id)
+                || input.tasks.site_defense.contains_key(&f.id)
+                || !input.tasks.assignments[&f.id].advancing()
+                || miners::active(t, f)
+            {
+                continue;
+            }
+            let Act::Pursue(j) = b.menus[i].scripts[0] else {
+                continue;
+            };
+            if !t.w.enemy(input.objects[j].id)
+                || !b.actors[j].mobile
+                || input.profiles[j].air
+                || b.hit(i, j).damage == 0
+            {
+                continue;
+            }
+            lines.entry(c.squads[i]).or_default().push((
+                i,
+                f.id,
+                f.u,
+                f.stats,
+                input.objects[j].pos,
+            ));
+        }
+        for members in lines.values().filter(|v| v.len() > 1) {
+            crate::fronts::firing_line(members, &mut c.orders);
+        }
+    }
+    // Borrow the nearest exposed file for this rollout only. Unassigned
+    // pairs use a scene-local tag outside the real u32 squad namespace.
+    if c.formation && t.map.atlas.oil_only {
+        for (i, f) in input
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| miners::active(t, f))
+        {
+            if let Some(k) = miners::relief(input, b, f) {
+                if c.squads[k] == 0 {
+                    c.squads[k] = (1_u64 << 32) + k as u64;
+                }
+                c.squads[i] = c.squads[k];
             }
         }
     }

@@ -192,3 +192,16 @@ fn guard_factory_and_predictive_economy_gates() {
     assert!(!better_mobile(Some((2000, 250)), 200, 240));
     assert!(!value::affordable(5000, 3100, 600, 2000));
 }
+
+#[test]
+fn vehicles_need_the_eastern_side_of_the_factory() {
+    let r = geometry::Rect {
+        at: Cell(10, 10),
+        size: (5, 3),
+    };
+    let east = r.gateway("NAWEAP", true);
+    assert_eq!(east, [Cell(15, 10), Cell(15, 11), Cell(15, 12)]);
+    // Barracks and the frozen layout keep the side below the footprint.
+    assert!(r.gateway("NAHAND", true).iter().all(|p| p.1 == 13));
+    assert!(r.gateway("NAWEAP", false).iter().all(|p| p.1 == 13));
+}

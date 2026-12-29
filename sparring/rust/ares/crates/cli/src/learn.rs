@@ -182,7 +182,7 @@ impl LearnLog {
         intel: &Intel,
         policy: Policy,
         orders: &[String],
-        modules_mask: [u64; 3],
+        modules_mask: crate::options::ModuleMask,
         ledger: &PredictionLedger,
     ) -> io::Result<()> {
         let include_meta = w.tick == 0 && !self.wrote_meta;
@@ -225,7 +225,7 @@ pub fn build_step(
     intel: &Intel,
     policy: Policy,
     orders: &[String],
-    modules_mask: [u64; 3],
+    modules_mask: crate::options::ModuleMask,
     ledger: &PredictionLedger,
     include_meta: bool,
 ) -> Value {
@@ -427,6 +427,13 @@ mod tests {
         ))
     }
 
+    /// A mask in which one word is set, whatever the number of switches.
+    fn mask(word: usize, value: u64) -> crate::options::ModuleMask {
+        let mut m = crate::options::ModuleMask::default();
+        m[word] = value;
+        m
+    }
+
     #[test]
     fn inactive_ledger_is_noop_and_active_caps_at_limit() {
         let mut inactive = PredictionLedger::new(false);
@@ -503,7 +510,7 @@ mod tests {
 
         let mut log = LearnLog::create_new(path.clone()).unwrap();
         let ledger = PredictionLedger::new(true);
-        log.record_step(&w0, &book, &intel0, policy, &[], [1, 0, 0], &ledger)
+        log.record_step(&w0, &book, &intel0, policy, &[], mask(0, 1), &ledger)
             .unwrap();
         log.record_step(
             &w1,
@@ -511,7 +518,7 @@ mod tests {
             &intel1,
             policy,
             &["act1".to_owned()],
-            [0, 2, 0],
+            mask(1, 2),
             &ledger,
         )
         .unwrap();
@@ -532,7 +539,7 @@ mod tests {
         assert_eq!(lines[0]["state"]["power_use"], 20);
         assert_eq!(lines[0]["state"]["own_tanks"], 1);
         assert_eq!(lines[0]["state"]["own_bases"], 1);
-        assert_eq!(lines[0]["modules_mask"], json!([1, 0, 0]));
+        assert_eq!(lines[0]["modules_mask"], json!(mask(0, 1)));
         assert_eq!(lines[0]["director"]["active"], false);
         assert_eq!(lines[0]["director"]["chosen_idx"], 5);
         assert_eq!(lines[0]["director"]["propensity"], 1.0);
@@ -595,7 +602,7 @@ mod tests {
         intel.directive.development.director_input = di;
 
         let ledger = PredictionLedger::new(true);
-        let step = build_step(&w, &book, &intel, policy, &[], [1, 0, 0], &ledger, false);
+        let step = build_step(&w, &book, &intel, policy, &[], mask(0, 1), &ledger, false);
         assert_eq!(step["director"]["active"], true);
         assert!(step["director"]["input"].is_object());
         assert_eq!(

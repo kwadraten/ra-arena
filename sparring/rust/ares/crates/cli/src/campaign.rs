@@ -132,8 +132,11 @@ impl Directive {
 }
 pub(crate) fn rushing(t: &crate::combat::Turn<'_, '_>) -> bool {
     let horizon = t.policy.knobs.get(P::BeliefRushFrame).max(0) as u32;
+    // The graded style belief replaces the yes-or-no signal, which takes six
+    // soldiers for a rush. It reaches this point through the counter.
     t.intel.directive.counter == Strategy::Rush
-        || (t.w.frame <= horizon
+        || (!t.policy.knobs.on("style-belief")
+            && t.w.frame <= horizon
             && t.intel.knowledge.primary().is_some_and(|p| {
                 p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
                     && p.belief.inferred_aggression_bps >= 6_000

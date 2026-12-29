@@ -123,7 +123,7 @@ impl Approach<'_> {
         &self,
         t: &Turn,
         available: usize,
-        focus: Option<Cell>,
+        focus: Option<history::Focus<'_>>,
     ) -> (Enemy, i32, bool) {
         let capital = forces::objective(t, self.foes, None);
         let mut main = self.assess(t, capital);
@@ -138,9 +138,9 @@ impl Approach<'_> {
             .map_or(129, |n| n.units);
         main.0.capital = Some(center);
         main.0.capital_requirement = main_need;
-        if let Some(site) = focus
-            && let Some(target) = forces::objective(t, self.foes, Some(site))
-            && target.pos.d(site) < 324
+        if let Some(prior) = focus
+            && let Some(target) = forces::objective(t, self.foes, focus)
+            && prior.matches(target)
         {
             if target.pos == center {
                 return main;
@@ -208,5 +208,59 @@ impl Approach<'_> {
         selected.0.capital_requirement = main_need;
         selected.0.alternatives = considered.len();
         selected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        geography::Geography, rules::tests::compile, strategic::Intel, tracking::Registry,
+    };
+
+    #[test]
+    fn operation_owner_prevents_a_neighbor_inheriting_a_wave() {
+        let view = json!({"tick":301,"frame":4816,"rally":[10,10],"maxOrdersPerStep":64,
+        "buildings":[{"id":"base","type":"NACNST","category":"building","x":5,"y":10}],
+        "units":[],"actions":[],"production":[],"terrain":[],"exploredTerrain":[],
+        "neutralBuildings":[],"enemies":[
+            {"id":"side","type":"NAPOWR","owner":"blue","category":"building","x":43,"y":20,"health":100},
+            {"id":"yard","type":"NACNST","owner":"green","category":"building","x":72,"y":20,"health":100}
+        ]});
+        let w = World::read(&view).unwrap();
+        let b = compile(
+            "[BuildingTypes]\n20=NACNST\n21=NAPOWR\n[NACNST]\nConstructionYard=yes\nStrength=1000\nCost=3000\n[NAPOWR]\nStrength=600\nCost=500\nPower=150\n[VehicleTypes]\n20=HTNK\n[HTNK]\nSpeed=6\nStrength=400\nCost=900\nPrimary=Gun",
+        );
+        let ids = Registry::default().advance(&w, &b);
+        let intel = Intel::read(&w, &b, Default::default());
+        let t = Turn {
+            w: &w,
+            book: &b,
+            ids: &ids,
+            intel: &intel,
+            map: &Geography::default(),
+            policy: Default::default(),
+        };
+        let tank = b.get("HTNK", "vehicle", 0, None);
+        let foes = forces::scan(&t, tank);
+        let approach = Approach {
+            tank,
+            army: &[],
+            survey: None,
+            foes: &foes,
+        };
+        assert_eq!(approach.choose(&t, 4, None).0.owner, "green");
+        for (owner, expected) in [("red", "green"), ("blue", "blue"), ("", "blue")] {
+            let mut history = history::Record::default();
+            let mut order = Directive {
+                assault: true,
+                goal: Some(Cell(42, 20)),
+                ..Default::default()
+            };
+            order.enemy.owner = owner.to_owned();
+            history.issued(4800, &order, 1, 3600, 22, Default::default());
+            let (enemy, _, _) = approach.choose(&t, 4, history.focus());
+            assert_eq!(enemy.owner, expected, "previous owner {owner:?}");
+        }
     }
 }

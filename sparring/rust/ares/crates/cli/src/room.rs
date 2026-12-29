@@ -21,6 +21,20 @@ fn term(v: &Value, k: &str, min: i32) -> io::Result<Option<i32>> {
             .ok_or_else(|| bad("matchInfo value range"))?,
     ))
 }
+/// The box around the cells that a house covers. They are listed as offsets
+/// from the cell it is placed at, so holes and odd shapes are possible.
+fn footprint(row: &Value) -> Option<(i32, i32)> {
+    let cells = row["foundation"].as_array()?;
+    let mut size = (0, 0);
+    for pair in cells.chunks(2) {
+        let (x, y) = (pair[0].as_i64()?, pair.get(1)?.as_i64()?);
+        if !(0..8).contains(&x) || !(0..8).contains(&y) {
+            return None;
+        }
+        size = (size.0.max(x as i32 + 1), size.1.max(y as i32 + 1));
+    }
+    (size != (0, 0)).then_some(size)
+}
 impl Room {
     pub fn apply(&mut self, v: &Value, frame: u32, b: &mut Book, p: &mut Policy) -> io::Result<()> {
         let rev = num(v, "revision")
@@ -63,6 +77,7 @@ impl Room {
                 price: term(row, "price", 0)?,
                 frames: term(row, "buildFrames", 0)?,
                 power: term(row, "power", -100000)?,
+                footprint: footprint(row),
             };
             tech.insert(code, row)?;
             quotes.insert(code.to_owned(), q);
@@ -84,6 +99,16 @@ impl Room {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_foundation_gives_the_size_of_a_house() {
+        let size = |v: Value| footprint(&json!({"foundation": v}));
+        assert_eq!(size(json!([0, 0, 1, 0, 0, 1, 1, 1, 2, 0])), Some((3, 2)));
+        assert_eq!(size(json!([])), None);
+        assert_eq!(size(Value::Null), None, "an old referee sends nothing");
+        assert_eq!(size(json!([0, 0, 1])), None, "half a pair");
+        assert_eq!(size(json!([-1, 0])), None, "the anchor is a corner here");
+        assert_eq!(size(json!([0, 0, 9, 0])), None);
+    }
     #[test]
     fn missed_snapshot_can_recover_without_stale_types() {
         let mut b = Book::default();

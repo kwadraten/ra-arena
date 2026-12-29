@@ -19,7 +19,7 @@ pub enum Style {
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct Overrides {
     pub params: crate::params::Params,
-    disabled: [u64; MODULES.len().div_ceil(64)],
+    disabled: ModuleMask,
 }
 pub const MODULES: &[&str] = &[
     "mind",
@@ -157,17 +157,253 @@ pub const MODULES: &[&str] = &[
     "runtime-island",
     "megawealth",
     "island-rocketeer",
+    "live-survey",
+    "seat-belief",
+    "muster",
+    "industry",
+    "miner-unjam",
+    "dock-lane",
+    "muster-rush",
+    "early-barracks",
+    "rush-sentries",
+    "crowd-counter",
+    "mass-defense",
+    "rush-thrift",
+    "first-wave",
+    "style-belief",
+    "firing-line",
+    "site-plan",
+    "open-doors",
+    "rush-refinery",
+    "harvester-crush",
+    "rush-bunkers",
+    "riposte",
+    "live-lanes",
+    "two-lines",
+    "storm",
+    "prospect",
+    "industry-odds",
+    "growth-parity",
+    "crowd-memory",
+    "specialist-first",
+    "queue-focus",
+    "queue-margin",
+    "slip-order",
+    "lane-order",
+    "few-seals",
+    "wake-robots",
+    "first-ferry",
+    "boat-rounds",
+    "tech-page",
+    "poor-trip",
+    "oil-purse",
+    "walk-aboard",
+    "tank-ashore",
+    "beach-watch",
+    "yard-order",
+    "yard-busy",
+    "brisk-march",
+    "dock-turn",
+    "radar-claim",
+    "long-floor",
+    "bulwark",
+    "siege-mass",
+    "blackout",
+    "air-siege",
+    "yard-duck",
+    "stand-fast",
+    "hollow-base",
+    "rifle-rush",
+    "pack-patience",
+    "guard-hunt",
+    "trip-memory",
+    "reactor-reach",
+    "reactor-prize",
+    "full-wing",
+    "siege-muster",
+    "ship-first",
+    "deck-detour",
+    "deck-stuck",
+    "sweep-lesson",
+    "blockade-fire",
+    "rich-decks",
+    "rush-wall",
+    "last-mile",
+    "shore-prior",
+    "ore-prior",
+    "ore-memory",
+    "ore-colony",
+    "idle-money",
+    "fort-weight",
+    "seal-wave",
+    "horde-escort",
+    "direct-attack",
+    "sea-remnant",
+    "queue-finish",
+    "late-trip",
+    "blind-fire",
+    "site-flags",
+    "map-edge",
+    "deck-nerve",
+    "seat-list",
+    "usual-duel",
+    "dropped-attack",
+    "sea-scout",
+    "one-sale",
+    "lifeline",
+    "orphan-pack",
+    "hover-prey",
+    "fresh-berth",
+    "deck-lane",
+    "deck-cull",
+    "finale",
+    "last-storm",
+    "last-sale",
+    "dead-wells",
+    "oil-raid",
+    "counter-battery",
+    "siege-chase",
+    "deck-first",
+    "seat-boats",
+    "robot-power",
+    "yard-shelter",
+    "lurker-hunt",
+    "landing-memory",
+    "yard-patience",
+    "zone-guard",
+    "zone-risk",
+    "zone-yard",
+    "halt-clock",
+    "lean-landing",
+    "wave-reach",
+    "crowd-specialist",
+    "specialist-insurance",
+    "no-airstrike",
+    "packed-factory",
+    "eruption",
+    "rad-hunt",
+    "bomb-charge",
+    "lull-growth",
+    "clinic",
+    "riposte-clock",
+    "field-caution",
+    "armor-gap",
+    "shock-troops",
+    "missile-line",
+    "last-miner",
+    "split-guard",
+    "loss-audit",
+    "armor-forecast",
+    "engine-storm",
+    "hostile-bunkers",
+    "engine-workers",
+    "line-first",
+    "cash-in",
+    "lean-garrison",
+    "home-call",
+    "line-assault",
+    "commando-ride",
+    "liquidate",
+    "depot-repair",
+    "full-sites",
+    "sea-land",
+    "sea-chain",
+    "dolphins",
+    "robot-tanks",
+    "sea-landing",
+    "sea-pack",
+    "dolphin-ram",
+    "dolphin-depth",
+    "ship-repair",
+    "pack-muster",
+    "divers-first",
+    "dock-stand",
+    "order-source",
+    "convoy-hold",
+    "vanguard",
+    "ore-guard",
+    "haul-purse",
+    "armor-prior",
+    "armor-lane",
+    "camera-plane",
+    "armor-early",
+    "spare-yard",
+    "close-ranks",
+    "cheap-line",
+    "tank-match",
+    "long-stock",
+    "first-look",
+    "early-miner",
+    "more-hands",
+    "cash-flow",
+    "idle-barracks",
+    "early-ranks",
+    "men-anyway",
+    "dig-in",
+    "hounds",
+    "short-haul",
+    "kennel",
+    "rocket-hunt",
+    "near-side",
+    "airship",
+    "one-line",
+    "shore-walk",
+    "small-raid",
+    "hover-start",
+    "sail-together",
+    "flank-crossing",
+    "drone-works",
+    "call-back",
+    "fallen-houses",
+    "hover-muster",
+    "fine-search",
+    "rush-surplus",
+    "rush-wells",
+    "beheaded",
+    "hover-scout",
+    "sea-roof",
+    "siege-first",
+    "spare-control",
+    "sea-blockade",
+    "deck-shore",
+    "deck-volley",
+    "sea-shelling",
+    "sea-eye",
+    "shore-cannon",
+    "robot-crush",
+    "robot-guard",
+    "sea-forming",
+    "sea-search",
+    "sea-commandos",
+    "sea-storm",
+    "sea-miners",
+    "sea-oil",
+    "jet-hunt",
+    "robot-rush",
+    "seal-raid",
+    "fort-siege",
+    "sea-decks",
+    "map-book",
+    "oil-page",
+    "adaptive-opponent",
+    "early-response",
+    "squad-position",
+    "mutual-fire",
+    "fire-cycles",
+    "squad-march",
 ];
+/// One bit per module.
+pub type ModuleMask = [u64; MODULES.len().div_ceil(64)];
 thread_local! {
-    static MODULE_TRACE: std::cell::Cell<Option<[u64; 3]>> = const { std::cell::Cell::new(None) };
+    static MODULE_TRACE: std::cell::Cell<Option<ModuleMask>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn start_module_trace() {
-    MODULE_TRACE.with(|cell| cell.set(Some([0; 3])));
+    MODULE_TRACE.with(|cell| cell.set(Some(Default::default())));
 }
 
-pub fn finish_module_trace() -> [u64; 3] {
-    MODULE_TRACE.with(|cell| cell.replace(None).unwrap_or([0; 3]))
+pub fn finish_module_trace() -> ModuleMask {
+    MODULE_TRACE.with(|cell| cell.replace(None).unwrap_or_default())
 }
 
 impl Overrides {
@@ -329,13 +565,19 @@ impl Policy {
 
     // Megawealth shares the island and transport tactics, but not the naval-only economy.
     pub fn maritime(&self) -> bool {
-        self.mode == MatchMode::NavalWar || self.megawealth()
+        self.mode == MatchMode::NavalWar || self.megawealth() || self.sealed
     }
 }
 
 #[derive(Default, Clone, Copy)]
 pub struct Policy {
     pub mode: MatchMode,
+    /// Water parts the seats, whatever the mode is called.
+    pub sealed: bool,
+    /// The engine's player keeps his conscripts at home.
+    pub crowded: bool,
+    /// Our riflemen stand before the walls in his base.
+    pub breach: bool,
     pub entry: Entry,
     pub focus: Focus,
     pub record_economy: bool,
@@ -347,6 +589,8 @@ pub struct Policy {
     pub redeploy: Option<bool>,
     pub short_game: Option<bool>,
     pub experimental_entry: bool,
+    /// Observe from the start but delay the experimental decisions.
+    pub response_from: u32,
     pub director_tau: u32,
     pub director_seed: u64,
 }
@@ -427,6 +671,11 @@ impl Options {
                 "--terrain" => o.terrain = Some(read()?.into()),
                 "--diagnostics" => o.diagnostics = Some(read()?.into()),
                 "--learn-log" => o.learn_log = Some(read()?.into()),
+                "--response-from" => {
+                    o.policy.response_from = string(read()?)?
+                        .parse()
+                        .map_err(|_| bad("response-from must be a frame in 0..4294967295"))?
+                }
                 "--director-tau" => {
                     o.policy.director_tau = string(read()?)?
                         .parse()
@@ -726,7 +975,7 @@ mod tests {
 
     #[test]
     fn learn_log_director_flags_and_module_trace() {
-        assert!(MODULES.len() <= 192);
+        assert!(MODULES.len() <= 64 * ModuleMask::default().len());
         let o = Options::parse(
             "--learn-log out.jsonl --director-tau 100000 --director-seed 9876543210"
                 .split(' ')
@@ -746,6 +995,9 @@ mod tests {
         assert_eq!(def.policy.director_seed, 0);
 
         for bad_args in [
+            "--response-from -1",
+            "--response-from 4294967296",
+            "--response-from 20 --response-from 30",
             "--director-tau 100001",
             "--director-tau -1",
             "--director-tau abc",
@@ -766,14 +1018,14 @@ mod tests {
         }
 
         // Module trace starts inactive and yields zeroes if finished before starting.
-        assert_eq!(finish_module_trace(), [0; 3]);
+        assert_eq!(finish_module_trace(), ModuleMask::default());
         let mut knobs = Overrides::default();
         knobs.ablate("fronts").unwrap();
         assert_eq!(knobs.disabled_modules(), vec!["fronts"]);
 
         // Inactive trace records nothing.
         assert!(knobs.on("memory"));
-        assert_eq!(finish_module_trace(), [0; 3]);
+        assert_eq!(finish_module_trace(), ModuleMask::default());
 
         // Active trace records enabled module consults and ignores disabled ones.
         start_module_trace();
@@ -790,6 +1042,6 @@ mod tests {
 
         // Finished trace is inactive again.
         assert!(knobs.on("economy"));
-        assert_eq!(finish_module_trace(), [0; 3]);
+        assert_eq!(finish_module_trace(), ModuleMask::default());
     }
 }

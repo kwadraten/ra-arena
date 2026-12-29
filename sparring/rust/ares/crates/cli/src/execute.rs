@@ -1,3 +1,4 @@
+pub mod ledger;
 pub mod paths;
 use crate::world::*;
 use serde_json::Value;
@@ -10,6 +11,8 @@ pub enum Intent<'a> {
     Route(Object<'a>, Cell, bool),
     Stance(Object<'a>, &'static str),
     Interact(Object<'a>, &'static str, Object<'a>),
+    /// Fire at a cell in range, seen or not.
+    Shell(Object<'a>, Cell),
     Drop(&'a str, Cell),
 }
 pub type Plan<'a> = Vec<(u8, Intent<'a>)>;
@@ -129,6 +132,23 @@ fn encode<'a>(w: &World, i: Intent<'a>) -> Option<(Channel<'a>, String)> {
                 format!("r:{}:{k}:{}:{}", w.tick, u.id, t.id),
             )
         }
+        Intent::Shell(u, Cell(x, y)) => {
+            let k = if w.bases.iter().any(|b| b.id == u.id) {
+                "turret_fire"
+            } else if w.units.iter().any(|o| o.id == u.id) {
+                "fire_ground"
+            } else {
+                return None;
+            };
+            let map = 0..512;
+            if !u.can(k) || !map.contains(&x) || !map.contains(&y) || u.pos == Cell(x, y) {
+                return None;
+            }
+            (
+                ("actor", u.id),
+                format!("r:{}:{k}:{}:{x}:{y}", w.tick, u.id),
+            )
+        }
         Intent::Drop(code, Cell(x, y)) => {
             if !valid(code)
                 || !(0..512).contains(&x)
@@ -230,4 +250,29 @@ pub fn dispatched(t: &crate::combat::Turn, orders: &[String]) -> Dispatch {
         }
     }
     result
+}
+
+#[cfg(test)]
+#[test]
+fn a_blind_shot_needs_the_ability_and_another_cell() {
+    let can = serde_json::json!(["fire_ground", "turret_fire"]);
+    let v = serde_json::json!({"tick":4,"frame":64,"rally":[5,5],"actions":[],"enemies":[],
+        "neutralBuildings":[],"production":[],"terrain":[],
+        "units":[{"id":"v","type":"V3","category":"vehicle","x":5,"y":5,"health":100,"capabilities":can},
+            {"id":"w","type":"HTNK","category":"vehicle","x":6,"y":5,"health":100,"capabilities":[]}],
+        "buildings":[{"id":"g","type":"GTGCAN","category":"building","x":9,"y":9,"health":100,"capabilities":can}]});
+    let w = World::read(&v).unwrap();
+    let shot = |u: Object, p| encode(&w, Intent::Shell(u, p)).map(|x| x.1);
+    let (v3, tank, gun) = (w.units[0], w.units[1], w.bases[0]);
+    assert_eq!(
+        shot(v3, Cell(20, 8)).as_deref(),
+        Some("r:4:fire_ground:v:20:8")
+    );
+    assert_eq!(
+        shot(gun, Cell(20, 8)).as_deref(),
+        Some("r:4:turret_fire:g:20:8")
+    );
+    assert_eq!(shot(tank, Cell(20, 8)), None);
+    assert_eq!(shot(v3, v3.pos), None);
+    assert_eq!(shot(v3, Cell(512, 8)), None);
 }

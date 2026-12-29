@@ -1,14 +1,27 @@
-//! Carry a single engineer. A missing passenger alone never proves boarding.
+//! Carry one engineer. With a confirmed own manifest, an idle unit at the
+//! door may share the ride to counter a visible guard or infiltrate nearby.
 use super::*;
+#[cfg(test)]
+mod tests;
 pub(super) enum Status {
     Working,
     Passenger(Actor),
     Failed,
 }
+struct Guest {
+    actor: Actor,
+    alias: String,
+    sent: Option<u32>,
+    aboard: bool,
+}
 pub(super) struct Ride {
     car: Actor,
     rider: Actor,
     code: String,
+    // The own-unit manifest returns the same passenger alias on exit.
+    // Use it for identification only. Orders always use the current view.
+    engineer: Option<String>,
+    guest: Option<Guest>,
     pub(super) goal: Cell,
     began: u32,
     sent: Option<u32>,
@@ -31,8 +44,7 @@ pub(super) fn car(t: &Turn, u: Object) -> bool {
         && t.book.yard_for(u.code).is_none()
         && u.can("march")
         && u.hp.unwrap_or(100) >= 55
-        && text(u.raw, "mode") != "repair"
-        && !t.w.actions(u).any(|v| v["kind"] == "unload")
+        && !t.w.loaded(u)
 }
 pub(super) fn order(t: &Turn) -> Option<&'static str> {
     let s = t.book.get("ENGINEER", "infantry", 0, None);
@@ -53,6 +65,112 @@ pub(super) fn order(t: &Turn) -> Option<&'static str> {
                     .any(|v| v["kind"] == "produce" && v["type"] == k)
         })
 }
+fn counters(t: &Turn, u: Object, x: Target) -> bool {
+    if !x.enemy || x.stats.air || !t.book.known(x.object.code) {
+        return false;
+    }
+    let s = t.book.profile(u);
+    if SCOUT.contains(&u.code) {
+        x.object.category == "infantry"
+            && !x.stats.spy
+            && !x.stats.engineer
+            && (x.stats.primary.base > 0 || SCOUT.contains(&x.object.code))
+            && s.primary.damage(&x.stats) > 0
+    } else {
+        u.code == crate::knowledge::DRONE_CODE
+            && x.object.category == "vehicle"
+            && !x.miner
+            && x.stats.primary.base > 0
+            && s.can_parasite(&x.stats)
+    }
+}
+
+fn companion<'a>(
+    t: &Turn<'_, 'a>,
+    a: &Activity,
+    v: Object,
+    goal: Cell,
+) -> Option<(Actor, Object<'a>, &'a serde_json::Value)> {
+    if !t.policy.knobs.on("escort")
+        || a.rear_alarm.is_some()
+        || t.intel.knowledge.provenance.alert.is_some()
+        || v.pos.d(goal) <= 25
+        || v.hp? < 55
+        || v.occupants()? != 1
+    {
+        return None;
+    }
+    let car = t.book.profile(v);
+    let free = car
+        .seats
+        .min(num(v.raw, "capacity")?)
+        .saturating_sub(num(v.raw, "passengerSizeUsed").unwrap_or(1).max(1));
+    if free < 1 {
+        return None;
+    }
+    let site = t
+        .intel
+        .targets
+        .iter()
+        .find(|&&x| x.center() == goal && asset(t, x))?;
+    let owner = text(site.object.raw, "owner");
+    let near = || {
+        t.intel
+            .targets
+            .iter()
+            .filter(|x| x.enemy && x.center().d(goal) <= 64)
+    };
+    t.ids
+        .units
+        .iter()
+        .filter_map(|(&id, &u)| {
+            if !(SCOUT.contains(&u.code)
+                || u.code == crate::knowledge::DRONE_CODE
+                || t.book.has_role(u.code, Role::Spy))
+                || u.pos.d(v.pos) > 4
+                || a.occupied.contains(&id)
+                || a.riders.contains_key(&id)
+                || u.hp? < 60
+                || u.raw["moving"] == true
+                || !matches!(text(u.raw, "mission"), "" | "None" | "Guard" | "Area_Guard")
+            {
+                return None;
+            }
+            let s = t.book.profile(u);
+            if s.size > free || !car.may_board(&s) {
+                return None;
+            }
+            let board =
+                t.w.actions(u)
+                    .find(|o| o["kind"] == "board" && o["target"] == v.id)?;
+            let priority = if s.spy && t.book.has_role(u.code, Role::Spy) {
+                if !t.policy.knobs.on("infiltration")
+                    || owner.is_empty()
+                    || defended(t, goal)
+                    || near().any(|x| {
+                        !t.book.known(x.object.code) || x.stats.detector || x.stats.primary.base > 0
+                    })
+                    || !near().any(|&x| {
+                        x.center() != goal
+                            && text(x.object.raw, "owner") == owner
+                            && crate::infiltration::safe_destination(t, goal, x)
+                    })
+                {
+                    return None;
+                }
+                65
+            } else {
+                near()
+                    .filter(|&&x| counters(t, u, x))
+                    .map(|x| x.center().d(goal))
+                    .min()?
+            };
+            Some(((priority, u.pos.d(v.pos), id), u, board))
+        })
+        .min_by_key(|q| q.0)
+        .map(|((_, _, id), u, o)| (id, u, o))
+}
+
 fn can_screen(t: &Turn, v: Object) -> bool {
     let s = t.book.profile(v);
     s.crusher()
@@ -131,6 +249,8 @@ impl Ride {
             car,
             rider,
             code: code.to_owned(),
+            engineer: None,
+            guest: None,
             goal,
             began: t.w.frame,
             sent: None,
@@ -210,6 +330,72 @@ impl Ride {
     pub(super) fn retarget(&mut self, goal: Cell) {
         self.goal = goal;
     }
+    fn waiting_for_guest(&mut self, t: &Turn, v: Object, a: &mut Activity) -> bool {
+        let Some(g) = &mut self.guest else {
+            return false;
+        };
+        if g.aboard {
+            return false;
+        }
+        if let Some(at) = g.sent {
+            if list(v.raw, "passengers").iter().any(|id| id == &g.alias) {
+                g.aboard = true;
+                a.events.push("relay_guest_aboard");
+                return false;
+            }
+            if t.w.frame.saturating_sub(at) < 64
+                && v.hp.is_some_and(|hp| hp >= 55)
+                && t.ids
+                    .get(g.actor)
+                    .is_some_and(|u| u.id == g.alias && u.pos.d(v.pos) <= 4)
+                && !a.riders.contains_key(&g.actor)
+                && a.occupied.insert(g.actor)
+            {
+                return true;
+            }
+        }
+        // One offer only. A lost arbitration or a slow board must not keep
+        // the engineer parked, nor cause a different passenger to be counted.
+        self.guest = None;
+        a.events.push("relay_guest_released");
+        false
+    }
+    fn dismount<'a>(&mut self, t: &Turn<'_, 'a>, v: Object, a: &mut Activity, out: &mut Plan<'a>) {
+        let Some(g) = &self.guest else {
+            return;
+        };
+        let Some((&id, &u)) = t.ids.units.iter().find(|(_, u)| u.id == g.alias) else {
+            return;
+        };
+        self.guest = None;
+        // Leave spies to infiltration. Guards only engage fresh, nearby
+        // blockers; other targets and follow-up actions belong to tactics.
+        if self.retreat
+            || a.occupied.contains(&id)
+            || a.riders.contains_key(&id)
+            || u.pos.d(v.pos) > 25
+            || !(SCOUT.contains(&u.code) || u.code == crate::knowledge::DRONE_CODE)
+        {
+            return;
+        }
+        if let Some((_, o)) = t
+            .intel
+            .targets
+            .iter()
+            .filter_map(|&x| {
+                let d = x.center().d(u.pos);
+                if d > 36 || x.center().d(self.goal) > 64 || !counters(t, u, x) {
+                    return None;
+                }
+                Some((d, crate::tower::direct(t.w, u, x)?))
+            })
+            .min_by_key(|q| q.0)
+        {
+            out.push((240, Intent::Offered(o)));
+            a.occupied.insert(id);
+            a.events.push("relay_guest_screen");
+        }
+    }
     pub(super) fn advance<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
@@ -221,12 +407,18 @@ impl Ride {
         let now = t.w.frame;
         let Some(v) = t.ids.get(self.car) else {
             let near = t.ids.get(self.rider).map_or(t.w.home, |u| u.pos);
-            if let Some((&id, _)) = t
-                .ids
-                .units
-                .iter()
-                .filter(|(_, u)| t.book.facts(u.code).is_crew_carrier && u.pos.d(near) <= 64 * 64)
-                .min_by_key(|(_, u)| u.pos.d(near))
+            if !self.aboard
+                && let Some((&id, _)) = t
+                    .ids
+                    .units
+                    .iter()
+                    .filter(|(id, u)| {
+                        !a.occupied.contains(id)
+                            && t.book.facts(u.code).is_crew_carrier
+                            && car(t, **u)
+                            && u.pos.d(near) <= 64 * 64
+                    })
+                    .min_by_key(|(_, u)| u.pos.d(near))
             {
                 self.car = id;
                 self.sent = None;
@@ -251,12 +443,39 @@ impl Ride {
         }
         let unload = t.w.actions(v).find(|x| x["kind"] == "unload");
         let seated = t.w.loaded(v);
+        let listed = v.raw["passengers"]
+            .as_array()
+            .zip(self.engineer.as_ref())
+            .map(|(ids, alias)| ids.iter().any(|id| id == alias));
+        if self.aboard && self.unloaded.is_none() && listed == Some(false) {
+            a.events.push("relay_fail_no_rider");
+            return Status::Failed;
+        }
         let rider = t.ids.get(self.rider);
         if !self.aboard {
-            if rider.is_none() && self.sent.is_some_and(|f| now.saturating_sub(f) <= 160) && seated
+            if rider.is_none()
+                && self.sent.is_some_and(|f| now.saturating_sub(f) <= 160)
+                && listed.unwrap_or(seated)
             {
                 self.aboard = true;
                 a.events.push("relay_aboard_inferred");
+                if listed == Some(true)
+                    && let Some((id, u, order)) = companion(t, a, v, live.unwrap_or(self.goal))
+                {
+                    self.guest = Some(Guest {
+                        actor: id,
+                        alias: u.id.to_owned(),
+                        sent: None,
+                        aboard: false,
+                    });
+                    a.occupied.extend([self.car, id]);
+                    out.push((231, Intent::Offered(order)));
+                    a.events.push("relay_guest_candidate");
+                    return Status::Working;
+                }
+                if listed.is_none() {
+                    self.engineer = None;
+                }
             } else if let Some(u) = rider {
                 if now.saturating_sub(self.began)
                     > t.policy
@@ -315,6 +534,9 @@ impl Ride {
             }
         }
         a.occupied.insert(self.car);
+        if self.waiting_for_guest(t, v, a) {
+            return Status::Working;
+        }
         if hold {
             if v.pos.d(self.goal) > 4 {
                 if self.moving.is_none_or(|m| now.saturating_sub(m) >= 80)
@@ -328,12 +550,14 @@ impl Ride {
             return Status::Working;
         }
         if let Some(f) = self.unloaded {
-            if !seated {
+            self.dismount(t, v, a, out);
+            if !listed.unwrap_or(seated) {
                 let mut nearby = t.ids.units.iter().filter(|(id, u)| {
                     u.code == self.code
+                        && self.engineer.as_ref().is_none_or(|alias| u.id == alias)
                         && !a.occupied.contains(id)
                         && u.pos.d(v.pos) <= 25
-                        && !t.ids.previous.contains_key(id)
+                        && (self.engineer.is_some() || !t.ids.previous.contains_key(id))
                 });
                 if let Some((&id, _)) = nearby.next()
                     && nearby.next().is_none()
@@ -351,7 +575,7 @@ impl Ride {
                     return Status::Failed;
                 }
             }
-            if now.saturating_sub(f) < 112 {
+            if now.saturating_sub(f) < 112 || text(v.raw, "mission") == "Unload" {
                 return Status::Working;
             }
         }
@@ -411,14 +635,29 @@ impl Ride {
     }
     pub(super) fn submitted(&mut self, t: &Turn, orders: &[String], a: &mut Activity) {
         let w = t.w;
-        if let Some(u) = t.ids.get(self.rider)
-            && w.actions(u)
-                .any(|o| o["kind"] == "board" && orders.iter().any(|s| o["id"] == *s))
-        {
-            self.sent = Some(w.frame);
-            a.events.push("relay_board_sent");
-        }
         if let Some(v) = t.ids.get(self.car) {
+            let boarded = |u| {
+                w.actions(u).any(|o| {
+                    o["kind"] == "board"
+                        && o["target"] == v.id
+                        && orders.iter().any(|s| o["id"] == *s)
+                })
+            };
+            if !self.aboard
+                && let Some(u) = t.ids.get(self.rider)
+                && boarded(u)
+            {
+                self.sent = Some(w.frame);
+                self.engineer = Some(u.id.to_owned());
+                a.events.push("relay_board_sent");
+            }
+            if let Some(g) = &mut self.guest
+                && g.sent.is_none()
+                && t.ids.get(g.actor).is_some_and(boarded)
+            {
+                g.sent = Some(w.frame);
+                a.events.push("relay_guest_sent");
+            }
             if self.aboard
                 && let Some(target) = orders.iter().find_map(|s| {
                     let mut fields = s.split(':');

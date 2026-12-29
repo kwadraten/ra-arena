@@ -79,7 +79,76 @@ fn assign(
     result
 }
 
+/// Soldiers that are worth being divided at all.
+const SQUAD: usize = 4;
+/// Squared cells between two districts that one group cannot cover.
+const APART: i32 = 400;
+/// Value of a district that deserves guards of its own.
+const DEAR: i32 = 2_400;
+
+/// The districts that need their own guards: the dearest first, and none that
+/// the guards of another one reach in time.
+fn separate(hubs: &[(Cell, i32)]) -> Vec<Post> {
+    let mut posts = Vec::<Post>::new();
+    for &(pos, value) in hubs {
+        if value >= DEAR && posts.iter().all(|p| p.pos.d(pos) >= APART) {
+            let need = value.min(6_000);
+            posts.push(Post { pos, need });
+        }
+    }
+    posts
+}
+
 impl Commander {
+    /// Divides the soldiers who guard the base in a calm hour. They follow the
+    /// construction yard to its new place, and all of them used to stay there:
+    /// two desolators then sat down between the refineries and the factory,
+    /// forty cells behind nine riflemen.
+    pub(super) fn divide(
+        &self,
+        t: &Turn,
+        a: &mut Activity,
+        members: &[Member],
+        hubs: &[response::Hub],
+    ) {
+        if !t.policy.knobs.on("split-guard") || t.policy.maritime() || hubs.len() < 2 {
+            return;
+        }
+        let values: Vec<_> = (hubs.iter())
+            .map(|h| (h.pos, h.value - h.support / 2))
+            .collect();
+        let posts = separate(&values);
+        let guards: Vec<Guard> = (members.iter())
+            .filter(|m| !m.core() && m.u.category == "infantry" && m.s.primary.base > 0)
+            .filter(|m| {
+                a.assignments.get(&m.id).is_some_and(|o| {
+                    o.role == Role::Cover
+                        && o.focus.is_none()
+                        && posts.iter().any(|p| p.pos.d(o.goal) < APART / 2)
+                })
+            })
+            .map(|m| Guard {
+                id: m.id,
+                pos: m.u.pos,
+                prior: (self.stable.get(&m.id))
+                    .filter(|v| v.0 == Role::Cover)
+                    .map(|v| v.2),
+            })
+            .collect();
+        if posts.len() < 2 || guards.len() < SQUAD {
+            return;
+        }
+        let safe = |p: Cell, q: Cell| !t.intel.knowledge.avoid(p, q);
+        for (n, (id, post)) in assign(&guards, &posts, safe).into_iter().enumerate() {
+            let stays = (a.assignments.get(&id)).is_some_and(|o| o.goal.d(post) < APART / 2);
+            if !stays {
+                a.assignments
+                    .insert(id, Assignment::new(Role::Cover, post, n, 0));
+                a.events.push("guard_divided");
+            }
+        }
+    }
+
     pub(super) fn district_cover(
         &self,
         t: &Turn,
@@ -208,5 +277,21 @@ mod tests {
         assert_eq!(jobs[&Actor(2)], A);
         let jobs = assign(&guards, &[post(A)], |_, _| true);
         assert!(jobs.values().all(|&v| v == A));
+    }
+
+    #[test]
+    fn distant_districts_get_guards_and_close_ones_share_them() {
+        // The factory with two refineries, the new yard, and a lone derrick.
+        let old = (Cell(90, 37), 8_736);
+        let yard = (Cell(89, 77), 3_600);
+        let places =
+            |hubs: &[(Cell, i32)]| -> Vec<Cell> { separate(hubs).iter().map(|p| p.pos).collect() };
+        assert_eq!(places(&[old, yard, (Cell(20, 20), 780)]), [old.0, yard.0]);
+        assert_eq!(places(&[old, (Cell(90, 55), 3_600)]), [old.0], "close by");
+        let posts = separate(&[old, yard]);
+        let men: Vec<_> = (0..9).map(|i| guard(i, yard.0, Some(yard.0))).collect();
+        let jobs = assign(&men, &posts, |_, _| true);
+        let back = jobs.values().filter(|p| **p == old.0).count();
+        assert_eq!(back, 6, "most of them where most of it stands");
     }
 }

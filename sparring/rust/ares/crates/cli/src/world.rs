@@ -35,6 +35,11 @@ pub fn valid(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// An alias of the referee, or an order that the client spells out itself.
+fn order(s: &str) -> bool {
+    valid(s) || s.len() <= 96 && s.starts_with("r:") && s[2..].split(':').all(valid)
+}
+
 #[derive(Clone, Copy)]
 pub struct Object<'a> {
     pub id: &'a str,
@@ -45,6 +50,27 @@ pub struct Object<'a> {
     pub raw: &'a Value,
 }
 impl Object<'_> {
+    /// Current own-cargo observation. Missing fields do not mean an empty
+    /// vehicle. A manifest counts passengers, not the space they consume.
+    pub(crate) fn occupants(self) -> Option<i32> {
+        let listed = self.raw["passengers"]
+            .as_array()
+            .and_then(|v| i32::try_from(v.len()).ok());
+        match num(self.raw, "occupants") {
+            Some(n) => (n >= 0 && listed.is_none_or(|v| v == n)).then_some(n),
+            None => listed,
+        }
+    }
+
+    /// Whether the unit really goes for this target. Whoever breaks off for a
+    /// repair keeps the target in mind but stands on guard, and then it neither
+    /// drives up nor fires.
+    pub(crate) fn pursues(self, id: &str) -> bool {
+        text(self.raw, "target") == id
+            && !(matches!(text(self.raw, "mission"), "Guard" | "Area_Guard" | "Sleep")
+                && self.raw["targetInRange"] == false)
+    }
+
     pub fn can(self, kind: &str) -> bool {
         list(self.raw, "capabilities").iter().any(|s| s == kind)
     }
@@ -65,7 +91,13 @@ pub struct World<'a> {
     pub ores: Vec<(Cell, bool)>,
     pub view: &'a Value,
     pub limit: usize,
+    /// The view has room for 384 orders at a target, and the oldest units take
+    /// theirs first. Once it is full, a missing order says nothing about what a
+    /// unit may shoot at.
+    pub rationed: bool,
 }
+/// Orders at a target from which on the view counts as full.
+const ROOM: usize = 380;
 pub fn bad(s: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
@@ -146,7 +178,7 @@ impl<'a> World<'a> {
         let mut ids = BTreeSet::new();
         for a in list(v, "actions") {
             let id = text(a, "id");
-            if !valid(id) || !ids.insert(id) {
+            if !order(id) || !ids.insert(id) {
                 return Err(bad("invalid action ID"));
             }
             let actor = text(a, "unit");
@@ -165,6 +197,10 @@ impl<'a> World<'a> {
         // Keep the full public observation, with logarithmic point queries.
         ores.sort_unstable();
         ores.dedup_by_key(|p| p.0);
+        let aimed = list(v, "actions")
+            .iter()
+            .filter(|a| a["target"].is_string());
+        let rationed = aimed.count() >= ROOM;
         let e = &v["economy"];
         Ok(Self {
             frame,
@@ -184,15 +220,19 @@ impl<'a> World<'a> {
             ores,
             view: v,
             limit,
+            rationed,
         })
     }
     pub fn actions(&self, u: Object) -> impl Iterator<Item = &'a Value> + '_ {
         self.by_actor.get(u.id).into_iter().flatten().copied()
     }
-    /// A transport carries a passenger when it offers an unload or is in a
-    /// repair/garrison mode. Both are public hints, not a manifest.
+    /// An unload offer can disappear while a multi-passenger exit is still
+    /// in progress. Prefer current own-cargo evidence, retaining legacy hints.
     pub fn loaded(&self, o: Object) -> bool {
-        self.actions(o).any(|a| a["kind"] == "unload") || text(o.raw, "mode") == "repair"
+        num(o.raw, "occupants").is_some_and(|n| n > 0)
+            || !list(o.raw, "passengers").is_empty()
+            || self.actions(o).any(|a| a["kind"] == "unload")
+            || text(o.raw, "mode") == "repair"
     }
     pub fn ore_at(&self, p: Cell) -> Option<bool> {
         self.ores
@@ -216,7 +256,111 @@ impl<'a> World<'a> {
             .filter(|u| codes.iter().any(|c| c.as_str() == u.code))
             .count()
     }
+    /// Use the public roster only while at least two rivals remain.
+    pub(crate) fn multiple_rivals(&self) -> bool {
+        let players = list(self.view, "players");
+        self.view["allies"].is_array()
+            && list(self.view, "allies").is_empty()
+            && players.iter().any(|p| p["own"] == true)
+            && players
+                .iter()
+                .filter(|p| p["own"] == false && p["defeated"] == false)
+                .nth(1)
+                .is_some()
+    }
     pub fn enemy(&self, id: &str) -> bool {
         self.hostile.contains(id)
+    }
+    /// Ground vehicles never share a cell in the open. Several of them in one
+    /// are parked inside a factory whose gate is blocked. They neither drive
+    /// nor fight, yet counted as an army they would hold back every attack.
+    /// One of them stays, because the first in the queue may get out.
+    pub fn unpack(&mut self, flies: impl Fn(Object<'a>) -> bool) -> usize {
+        let mut cells = BTreeSet::new();
+        let packed = self
+            .targets
+            .values()
+            .filter(|o| self.hostile.contains(o.id) && o.category == "vehicle" && !flies(**o))
+            .filter(|o| !cells.insert(o.pos))
+            .map(|o| o.id)
+            .collect::<Vec<_>>();
+        for id in &packed {
+            self.targets.remove(id);
+            self.hostile.remove(id);
+        }
+        packed.len()
+    }
+}
+
+#[cfg(test)]
+mod orders {
+    use super::order;
+
+    #[test]
+    fn spelled_out_orders_pass_and_broken_ones_do_not() {
+        for ok in ["a12", "place-3", "r:260:place:GAAIRC:58:107"] {
+            assert!(order(ok), "{ok}");
+        }
+        for bad in ["", "r:", "r:1::2", "a:1", "r:1:pl ace", "r:1:é"] {
+            assert!(!order(bad), "{bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod packed {
+    use super::*;
+
+    fn view(enemies: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"tick":1,"frame":9000,"rally":[5,5],"units":[],"buildings":[],"actions":[],
+            "enemies":enemies,"neutralBuildings":[],"production":[],"terrain":[]})
+    }
+
+    #[test]
+    fn a_temporary_unload_gap_does_not_empty_a_transport() {
+        use serde_json::json;
+        // The manifest counts riders even if one of them occupies two seats.
+        for (count, passengers, want, loaded) in [
+            (json!(2), json!(["e", "d"]), Some(2), true),
+            (json!(1), json!(null), Some(1), true),
+            (json!(null), json!(["e"]), Some(1), true),
+            (json!(0), json!([]), Some(0), false),
+            (json!(null), json!(null), None, false),
+            (json!(0), json!(["e"]), None, true),
+            (json!(-1), json!(null), None, false),
+        ] {
+            let mut v = view(json!([]));
+            v["units"] = json!([{"id":"v","category":"vehicle","type":"HTK","x":20,"y":25,"occupants":count,"passengers":passengers}]);
+            if want == Some(2) {
+                v["units"][0]["passengerSizeUsed"] = json!(3);
+            }
+            let w = World::read(&v).unwrap();
+            assert_eq!(w.units[0].occupants(), want, "{count} {passengers}");
+            assert_eq!(w.loaded(w.units[0]), loaded, "{count} {passengers}");
+        }
+    }
+
+    #[test]
+    fn a_blocked_factory_holds_no_army() {
+        let car = |id, code, category, x| serde_json::json!({"id":id,"type":code,"category":category,"x":x,"y":98,"health":100,"owner":"foe"});
+        let v = view(serde_json::json!([
+            car("e1", "MTNK", "vehicle", 80),
+            car("e2", "MTNK", "vehicle", 80),
+            car("e3", "HARV", "vehicle", 80),
+            car("e4", "MTNK", "vehicle", 81),
+            // Three soldiers do fit into a cell, and aircraft cross it.
+            car("e5", "E1", "infantry", 82),
+            car("e6", "E1", "infantry", 82),
+            car("e7", "ZEP", "vehicle", 83),
+            car("e8", "ZEP", "vehicle", 83),
+        ]));
+        let mut w = World::read(&v).unwrap();
+        assert_eq!(w.unpack(|o| o.code == "ZEP"), 2);
+        assert_eq!(
+            w.targets.keys().copied().collect::<Vec<_>>(),
+            ["e1", "e4", "e5", "e6", "e7", "e8"]
+        );
+        assert!(!w.enemy("e2") && w.enemy("e1"));
+        assert_eq!(w.unpack(|_| false), 1, "the second airship");
     }
 }

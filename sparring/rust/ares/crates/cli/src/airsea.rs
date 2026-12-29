@@ -15,11 +15,27 @@ use ares_tasks::Actor;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod basin;
+mod beach;
+mod blackout;
+mod blockade;
+mod blow;
 mod cover;
+mod decks;
 mod ferry;
+mod finale;
+mod fuse;
+mod ground;
+pub(crate) mod landing;
 mod naval;
+pub(crate) mod outing;
+mod pack;
+mod strand;
+pub(crate) mod swimmers;
 #[cfg(test)]
 mod tests;
+mod wing;
+pub(crate) use wing::urgent;
 
 const DECK: &[&str] = crate::knowledge::DECK_CODES;
 const PORT: &[&str] = crate::knowledge::PORT_CODES;
@@ -32,8 +48,28 @@ const AIR_RAID: &[&str] = crate::knowledge::AIR_RAID_CODES;
 const AIR_THREAT: &[&str] = crate::knowledge::AIR_THREAT_CODES;
 const ESCORT: &[&str] = crate::knowledge::SEA_ESCORT_CODES;
 const SCREEN: &[&str] = crate::knowledge::SEA_SCREEN_CODES;
+/// Enemy ships that a gun on land or on a hovering tank can hit.
+pub(crate) const HULLS: &[&str] = &["DEST", "AEGIS", "HYD", "DRED", "CARRIER"];
+/// Ships that shell a base from beyond the sight of its guns. One of them alone
+/// burns every house within six thousand frames.
+pub(crate) const BESIEGERS: &[&str] = &["DRED", "CARRIER"];
+/// Cells around an own building from which such a ship fires, and a little more
+/// so that the answer is already on its way.
+const BARRAGE: i32 = 28;
+
+/// Whether this enemy ship is about to shell a building or does so already.
+fn besieges(t: &Turn, code: &str, at: Cell) -> bool {
+    t.policy.knobs.on("siege-first")
+        && BESIEGERS.contains(&code)
+        && t.w.bases.iter().any(|b| b.pos.d(at) <= BARRAGE * BARRAGE)
+}
 const CAPITAL: &[&str] = crate::knowledge::SEA_CAPITAL_CODES;
 const WARSHIPS: &[&str] = crate::knowledge::SEA_WARSHIPS_CODES;
+/// Tanks that Korea has before it starts to collect planes. With one tank in
+/// place of four it won the same twelve games a little later.
+const EARLY: usize = 4;
+/// Cash with which the next plane of a wing is begun.
+const DOWN: i32 = 300;
 const SORTIE: &[&str] = crate::knowledge::SEA_SORTIE_CODES;
 const HEAVY_AIR: &[&str] = crate::knowledge::HEAVY_AIR_CODES;
 pub(crate) const FERRY_ARMOR: &[&str] = crate::knowledge::FERRY_ARMOR_CODES;
@@ -247,6 +283,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         return result;
     }
     let airport = count(DECK);
+    let mut eagles = None;
     let defended = t
         .intel
         .targets
@@ -305,6 +342,20 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             ask(if siege { 228 } else { 218 }, AIR_RAID);
         }
     }
+    // The way of the wing is checked gun by gun, so a crowd of rockets on the
+    // other side of the base does not ground it.
+    if airport > 0
+        && (defended < max_aa || !korea)
+        && count(TANK) >= EARLY
+        && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 1
+    {
+        let pads = (w.bases.iter())
+            .filter(|o| DECK.contains(&o.code))
+            .map(|b| t.book.profile(*b).docks.clamp(0, 32) as usize)
+            .sum::<usize>()
+            .min(8);
+        eagles = wing::shopping(t, korea, count(PLANES), pads);
+    }
     let neutral_oil = w
         .targets
         .values()
@@ -330,7 +381,8 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     {
         ask(238, eng_codes);
     }
-    if island || cut_off || sea || (mw && has_coast(t)) {
+    let chained = crate::economy::harbour::active(t) && t.policy.knobs.on("dolphins");
+    if !chained && (island || cut_off || sea || (mw && has_coast(t))) {
         let fleet_cap = if (island || cut_off) && t.policy.knobs.on("amphibious") {
             10
         } else {
@@ -385,6 +437,11 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                 }
             }
         }
+    }
+    // A plane is paid while it is built. Whoever waits for the whole price in
+    // cash never gets one, because the tanks take the money first.
+    if let Some(code) = eagles.filter(|&c| offered(c) && cash >= DOWN) {
+        result.push((232, code));
     }
     result.sort_unstable_by_key(|r| std::cmp::Reverse(r.0));
     let mut unique = BTreeSet::new();
@@ -519,6 +576,14 @@ struct Mission {
 pub struct AirSea {
     cover: cover::Cover,
     ferry: ferry::Ferry,
+    landing: landing::Landing,
+    finale: finale::Finale,
+    outing: outing::Outing,
+    beach: beach::Beach,
+    swimmers: swimmers::Swimmers,
+    wing: wing::Wing,
+    pack: pack::Pack,
+    strand: strand::Strand,
     frame: Option<u32>,
     live: BTreeMap<Actor, Mission>,
     cool: BTreeMap<Actor, u32>,
@@ -538,7 +603,7 @@ fn busy(id: Actor, u: Object, tasks: &Activity, out: &Plan) -> bool {
         || tasks.riders.contains_key(&id)
         || out.iter().any(|(_, i)| match i {
             Intent::Offered(a) => text(a, "unit") == u.id || text(a, "target") == u.id,
-            Intent::Route(o, ..) | Intent::Stance(o, ..) => o.id == u.id,
+            Intent::Route(o, ..) | Intent::Stance(o, ..) | Intent::Shell(o, _) => o.id == u.id,
             Intent::Interact(o, _, other) => o.id == u.id || other.id == u.id,
             Intent::Drop(..) => false,
         })
@@ -569,6 +634,40 @@ fn support(t: &Turn, p: Cell) -> bool {
 }
 
 impl AirSea {
+    /// Riflemen that the next landing has to reckon with.
+    pub(crate) fn crowd(&self, now: u32) -> usize {
+        self.landing.crowd(now)
+    }
+
+    /// Whether robots alone have failed on the other shore.
+    pub(crate) fn repelled(&self) -> bool {
+        self.landing.repelled()
+    }
+
+    pub(crate) fn shore(&self) -> Option<bool> {
+        self.landing.open()
+    }
+
+    /// Whether another carrier would only lie in front of a closed strait.
+    pub(crate) fn becalmed(&self) -> bool {
+        self.pack.becalmed()
+    }
+
+    /// Since when only a few houses of the enemy are left.
+    pub(crate) fn finale(&self) -> Option<u32> {
+        self.finale.since
+    }
+
+    /// Derricks that no boat goes to at the moment.
+    pub fn barred(&self, now: u32) -> Vec<Cell> {
+        self.outing.barred(now)
+    }
+
+    /// Whether dolphins have a house of the enemy within reach.
+    pub(crate) fn shells(&self) -> bool {
+        self.pack.shells()
+    }
+
     fn observe<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         let now = t.w.frame;
         self.cool
@@ -693,11 +792,31 @@ impl AirSea {
                     .insert((b.pos.0.div_euclid(8), b.pos.1.div_euclid(8)));
             }
         }
+        let last = self.finale.update(t);
+        self.landing.last = last;
+        self.pack.last = last;
+        if last {
+            tasks.events.push("finale");
+        }
+        self.outing.plan(t, tasks, out);
+        self.beach.plan(t, tasks, out);
         self.ferry
             .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
+        self.swimmers.plan(
+            t,
+            self.landing.shore().is_some() || last && swimmers::open(t),
+            self.landing.rally(),
+            tasks,
+            out,
+        );
+        self.strand.plan(t, tasks, out);
+        pack::hunt(t, tasks, out);
+        self.landing.plan(t, tasks, out);
+        self.pack.plan(t, self.landing.shore(), tasks, out);
         if t.policy.maritime() {
             self.island_rocketeers(t, tasks, out, island, cut_off);
         }
+        self.wing.plan(t, tasks, out);
         self.assign(t, tasks, out);
         self.raid(t, tasks, out);
         naval::reveal_shore(t, tasks, out, island, cut_off);
@@ -860,7 +979,7 @@ impl AirSea {
                 + i64::from(key) * 450
                 + i64::from(ground) * 350
                 + i64::from(urgent) * 500
-                + i64::from(total >= remaining) * 600
+                + i64::from(total >= remaining) * (600 + fuse::prize(t, object.code, p) / 4)
                 + (total.min(remaining) * 100 / remaining)
                 - i64::from(p.d(selected[0].unit.pos).min(20000)) / 64;
             if score > best {

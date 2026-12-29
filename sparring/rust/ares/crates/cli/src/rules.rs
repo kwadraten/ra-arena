@@ -14,7 +14,6 @@ type Ini = BTreeMap<String, Section>;
 mod catalog;
 mod clearance;
 mod utility;
-#[cfg(test)]
 pub use catalog::Lane;
 pub use catalog::{Catalog, Kind, Role, TypeFacts};
 pub use utility::{Channel, Service};
@@ -247,7 +246,12 @@ impl Slot {
                 .unwrap_or(0)
                 .clamp(0, 10000);
         }
-        let base = value(s, "Damage", 0);
+        let mut base = value(s, "Damage", 0);
+        if yes(s, "IsSonic", false) {
+            // The beam deals its ambient damage in every frame that it lies on
+            // the target: about four frames at full range and nine up close.
+            base = base.max(value(s, "AmbientDamage", 0) * 5);
+        }
         let flag = |k| yes(s, k, false) || yes(wh, k, false);
         let status = if flag("Psychedelic") {
             Status::Frenzy
@@ -344,6 +348,10 @@ impl Slot {
             effect,
         }
     }
+    /// Whether it hurts anything at all. The camera of a spy plane does not.
+    pub fn harms(self) -> bool {
+        self.base > 0 && self.verses.iter().any(|&v| v > 0)
+    }
     pub fn damage(self, d: &Stats) -> i32 {
         if self.flags & d.immune != 0 {
             return 0;
@@ -386,6 +394,8 @@ pub struct Stats {
     pub body_known: bool,
     pub docks: i32,
     pub ammo: i32,
+    /// Minimum pad service interval in simulation frames for a single-shot sortie.
+    pub pad_cycle: i32,
     pub deployer: bool,
     pub deploy_fire: bool,
     pub deployed: Slot,
@@ -784,6 +794,8 @@ pub struct Quote {
     pub price: Option<i32>,
     pub power: Option<i32>,
     pub frames: Option<i32>,
+    /// Width and height of a house.
+    pub footprint: Option<(i32, i32)>,
 }
 #[derive(Default)]
 pub struct Sources {
@@ -859,6 +871,7 @@ fn base_stats(s: &Section, building: bool, air: bool) -> Stats {
         detector: yes(s, "DetectDisguise", false),
         docks: value(s, "NumberOfDocks", 0).clamp(0, 32),
         ammo: value(s, "Ammo", -1).clamp(-1, 128),
+        pad_cycle: 0,
         deployer: yes(s, "Deployer", false) || yes(s, "IsSimpleDeployer", false),
         deploy_fire: (yes(s, "Deployer", false) || yes(s, "IsSimpleDeployer", false))
             && yes(s, "DeployFire", false),
@@ -1100,6 +1113,11 @@ impl Book {
                 }
                 let Some(s) = ini.get(code) else { continue };
                 let mut a = base_stats(s, reg == "BuildingTypes", reg == "AircraftTypes");
+                if a.aircraft && a.ammo == 1 && yes(s, "AirportBound", false) {
+                    // The docking timer uses minutes at 900 simulation frames/minute.
+                    a.pad_cycle = fixed(s, "ReloadRate", 900, fixed(g, "ReloadRate", 900, 0))
+                        .clamp(0, 90_000);
+                }
                 a.mode.infantry = reg == "InfantryTypes";
                 if let Some(crew) = crew::Crew::read(s, ini) {
                     book.crews.insert(code.clone(), crew);
@@ -1508,6 +1526,9 @@ impl Book {
                 s.power = p;
             }
             s.train_time = q.frames;
+            if let Some(size) = q.footprint {
+                s.footprint = size;
+            }
         }
         s
     }

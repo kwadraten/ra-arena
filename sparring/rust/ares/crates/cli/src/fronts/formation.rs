@@ -59,6 +59,9 @@ fn rear(m: &Member) -> i32 {
     let support = m.s.gunner || m.s.primary.effect == crate::rules::Effect::Control || m.s.deployer;
     ((reach - 5).max(0) + i32::from(support) + 2 * i32::from(health < 55)).clamp(0, 5)
 }
+fn screen_rank(m: &Member) -> i32 {
+    i32::from(m.u.category != "infantry")
+}
 fn occupied(t: &Turn) -> BTreeSet<Cell> {
     let mut taken = BTreeSet::new();
     for &b in
@@ -218,11 +221,7 @@ pub(super) fn place(
             (group.len().min(11) as i32).max(1)
         };
         let row = |m: &Member| {
-            if line {
-                i32::from(m.u.category != "infantry")
-            } else {
-                rear(m)
-            }
+            if line { screen_rank(m) } else { rear(m) }
         };
         // Keeping lateral order prevents units on opposite flanks from crossing.
         group.sort_by_key(|m| {
@@ -310,6 +309,87 @@ pub(super) fn place(
                 }
             }
             start += count;
+        }
+    }
+}
+
+/// Advance the local front one decision along the observed direction of
+/// contact. Reuse the same median, depth and lateral order as marching posts.
+/// The tactical planner will project these ideals onto the live legal menu.
+pub(crate) fn firing_line(
+    slots: &[(usize, Actor, Object, Stats, Cell)],
+    orders: &mut [ares_search::planning::Orders],
+) {
+    if slots.len() < 2 {
+        return;
+    }
+    let members: Vec<_> = slots
+        .iter()
+        .map(|&(_, id, u, s, _)| Member { id, u, s })
+        .collect();
+    let middle = center(&members);
+    let n = members.len() as i32;
+    let aim = Cell(
+        slots.iter().map(|x| x.4.0).sum::<i32>() / n,
+        slots.iter().map(|x| x.4.1).sum::<i32>() / n,
+    );
+    if middle.d(aim) < 4 {
+        return;
+    }
+    let heading = axis(middle, aim);
+    let mut speeds: Vec<_> = members.iter().map(|m| m.s.speed).collect();
+    speeds.sort_unstable();
+    let pace = (speeds[(speeds.len() - 1) / 2] * 16).clamp(SCALE / 2, 2 * SCALE);
+    let mut rows = Vec::new();
+    for (m, slot) in members.iter().zip(slots) {
+        let Cell(x, y) = Cell(m.u.pos.0 - middle.0, m.u.pos.1 - middle.1);
+        let side = y * heading.0 - x * heading.1;
+        let depth = rear(m).max(screen_rank(m));
+        // Long-range and wounded vehicles belong further back.
+        let forward = (x * heading.0 + y * heading.1) * (SCALE / 32) + depth * SCALE;
+        rows.push((
+            depth,
+            side,
+            m.id,
+            slot.0,
+            forward,
+            m.u.pos,
+            m.u.category == "infantry",
+            m.u.can("stop"),
+        ));
+    }
+    rows.sort_unstable();
+    let mut front: Vec<_> = rows.iter().map(|r| r.4).collect();
+    front.sort_unstable();
+    let file = front[(front.len() - 1) / 2];
+    for rank in rows.chunk_by(|a, b| a.0 == b.0) {
+        for (j, &(_, side, _, i, forward, at, foot, can_stop)) in rank.iter().enumerate() {
+            let gap = file + pace - forward;
+            // Let the screen keep one additional cell. Pace a fast vehicle
+            // once it has pulled at least one cell ahead of its rank.
+            let lead = forward - file >= if foot { 2 * SCALE } else { SCALE };
+            let stride = if lead {
+                0
+            } else {
+                ((gap + SCALE / 2) / SCALE).clamp(1, 2)
+            };
+            // Preserve existing width. Open only the gaps still missing.
+            let wing = 2 * j as i32 + 1 - rank.len() as i32;
+            let open = wing.signum() * ((wing.abs() * 32 - side.abs() + 16) / 32).clamp(0, 2);
+            let ideal = |lateral| point(offset(at, heading, lateral, -stride));
+            let step = ideal(0);
+            let spread = ideal(open);
+            let valid = |ares_search::Point(x, y)| {
+                (0..512 * SCALE).contains(&x) && (0..512 * SCALE).contains(&y)
+            };
+            if valid(step) && valid(spread) {
+                orders[i].line = Some(ares_search::planning::Line {
+                    step,
+                    spread,
+                    lead,
+                    can_stop,
+                });
+            }
         }
     }
 }

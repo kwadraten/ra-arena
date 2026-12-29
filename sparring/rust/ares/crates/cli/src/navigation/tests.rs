@@ -597,14 +597,22 @@ fn runtime_island_detection_and_connected_land_counterexample() {
             "runtime island must detect water moat"
         );
 
+        // A battle on the same island needs the same boats.
         let mut normal = Navigation::default();
         normal.update(&Turn {
             policy: Policy::default(),
             ..t
         });
+        assert_eq!(normal.report.island, Some(true));
+        let opts = crate::options::Options::parse(["--ablate".into(), "sea-land".into()]).unwrap();
+        let mut dry = Navigation::default();
+        dry.update(&Turn {
+            policy: opts.policy,
+            ..t
+        });
         assert_eq!(
-            normal.report.island, None,
-            "a moat alone must not enable the new strategy"
+            dry.report.island, None,
+            "without the switch a battle knows no islands"
         );
 
         // Ablated counterexample: disabling runtime-island stays None.

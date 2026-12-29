@@ -26,6 +26,12 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
     {
         return result;
     }
+    // Inside the home base the site plan arranges the guns as one line.
+    let apart = if t.policy.knobs.on("site-plan") {
+        18 * 18
+    } else {
+        7 * 7
+    };
     let active_sites = w
         .bases
         .iter()
@@ -35,7 +41,7 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
                 && (matches!(t.book.kind(b.code), Kind::ConYard | Kind::Refinery)
                     || t.book.profile(**b).base_normal)
         })
-        .filter(|b| b.pos.d(w.home) >= 7 * 7)
+        .filter(|b| b.pos.d(w.home) >= apart)
         .map(|b| b.pos)
         .take(32)
         .collect::<Vec<_>>();
@@ -177,7 +183,7 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
         {
             let Some(at) = Cell::at(v) else { continue };
             if !active_sites.iter().any(|p| at.d(*p) <= 144)
-                || at.d(w.home) < 7 * 7
+                || at.d(w.home) < apart
                 || !a.extension.accepts(t, v)
                 || w.bases.iter().any(|b| {
                     t.book.kind(b.code) == Kind::Refinery

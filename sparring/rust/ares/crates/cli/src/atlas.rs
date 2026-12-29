@@ -15,12 +15,40 @@ pub struct Atlas {
     pub map_hash: String,
     pub layer: Option<Value>,
     pub fields: Vec<Field>,
+    /// Positive evidence of no mineral income. Unsurveyed fields do not count.
+    pub(crate) oil_only: bool,
     pub(crate) bales_by_region: std::collections::BTreeMap<Cell, (i32, i32)>,
     pub sites: Vec<(String, Cell)>,
     geometry: Option<[i32; 5]>,
+    /// Announced width and height of the map, for matches without a snapshot.
+    pub(crate) rim: Option<(i32, i32)>,
     pub deposits: Vec<Cell>,
     pub objectives: Vec<Cell>,
     pub opposite: Option<Cell>,
+    /// The seat above is only a guess, and scouts should keep looking.
+    pub(crate) unsettled: bool,
+    /// Open hypotheses for that seat with the probability a visit settles.
+    pub(crate) leads: Vec<(Cell, u64)>,
+    /// Where the map book wants the first yard.
+    pub(crate) camp: Option<Cell>,
+    /// The field in the middle and the pad beside it, by the same book.
+    pub(crate) heart: Option<(Cell, Cell)>,
+    /// Derricks on the own ground that the same book lists.
+    pub(crate) wells: Vec<Cell>,
+    /// Other neutral buildings that the page lists.
+    pub(crate) tech: Vec<Cell>,
+    /// Derricks on other islets that the same book lists.
+    pub(crate) islets: Vec<Cell>,
+    /// Ore fields of the whole map with their value, by the same book.
+    pub(crate) lodes: Vec<(Cell, i64)>,
+    /// Dolphins have found an enemy house near the water.
+    pub(crate) shells: bool,
+    /// Since when only a few houses of the enemy are left.
+    pub(crate) finale: Option<u32>,
+    /// Derricks that our boats leave alone for the moment.
+    pub(crate) barred: Vec<Cell>,
+    /// Bumped when a live survey replaces the fields. Zero for a snapshot.
+    pub revision: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -165,6 +193,33 @@ impl Atlas {
         }
         Ok(result)
     }
+    /// Whether the resource layout came from a supplied static snapshot.
+    pub fn authored(&self) -> bool {
+        !self.map_hash.is_empty()
+    }
+    /// Replace the surveyed fields. A change below a fifth of the published
+    /// stock keeps the old revision, so cached distances are not rebuilt for
+    /// every mined cell.
+    pub(crate) fn publish(
+        &mut self,
+        fields: Vec<Field>,
+        bales: std::collections::BTreeMap<Cell, (i32, i32)>,
+    ) -> bool {
+        let same = self.fields.len() == fields.len()
+            && fields.iter().all(|f| {
+                self.fields
+                    .iter()
+                    .any(|o| o.pos == f.pos && (o.cells - f.cells).abs() * 5 <= o.cells)
+            });
+        if same {
+            return false;
+        }
+        self.deposits = fields.iter().map(|f| f.pos).collect();
+        self.fields = fields;
+        self.bales_by_region = bales;
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
     pub fn bales(&self, p: Cell) -> Option<(i32, i32)> {
         // The map packs density + 1 as the number of reduction steps.
         // The final zero-density overlay still blocks building, but yields
@@ -178,6 +233,11 @@ impl Atlas {
     }
     pub fn inside(&self, p: Cell) -> bool {
         self.at_height(p, 0, false)
+    }
+    /// Inside the announced diamond, less a margin for its hidden border.
+    pub(crate) fn within_rim(&self, Cell(x, y): Cell) -> bool {
+        self.rim
+            .is_some_and(|(w, h)| x + y > w + 4 && x + y <= w + 2 * h - 4 && (x - y).abs() < w - 4)
     }
     /// The map projects an elevated cell upward. A ramp can shift the
     /// near boundary by one more row. It has no effect on the far boundary.

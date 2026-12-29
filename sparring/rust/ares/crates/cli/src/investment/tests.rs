@@ -226,6 +226,7 @@ Speed=4
         let mut tasks = Activity::default();
         let mut out = vec![];
         let mut nav = crate::navigation::Navigation::default();
+        inv.prepare(&t, &mut tasks, &mut out, &Default::default(), &mut nav);
         inv.plan(&t, &mut tasks, &mut out, &Default::default(), &mut nav);
         (inv.request, crate::execute::resolve(&w, out), tasks.events)
     };
@@ -251,6 +252,77 @@ Speed=4
     let (req_off, ord_off, _) = run(&make_view(2500, true), true, true);
     assert!(req_off.is_none() && ord_off.is_empty());
 }
+#[test]
+fn repack_waits_for_a_parasite_that_can_reach_the_exit() {
+    let book = crate::rules::tests::compile_art(
+        "[General]\nBuildupTime=.04\n[BuildingTypes]\n3=HUB\n[VehicleTypes]\n4=RIG\n5=PEST\n\
+         [HUB]\nConstructionYard=yes\nUndeploysInto=RIG\n[RIG]\nDeploysInto=HUB\nArmor=heavy\n\
+         [PEST]\nSpeed=12\nPrimary=Jump\n[Jump]\nRange=2\nROF=60\n[I]\nEngineer=yes",
+        "[HUB]\nFoundation=4x4",
+    );
+    let mut inv = Investment {
+        transfer: Some(Journey {
+            actor: None,
+            vehicle: "RIG".into(),
+            yard: Cell(10, 10),
+            goal: Cell(60, 10),
+            until: 1000,
+            mobile: false,
+            issued: None,
+            coast: true,
+            returning: false,
+        }),
+        ..Default::default()
+    };
+    // The exit is (11,11). In 36 buildup + 48 reaction frames the jumper
+    // reaches 2 + 84*30/256 cells. A closer engineer cannot mask it.
+    for (case, frame, x, pack) in [
+        ("close", 256, Some(14), false),
+        ("edge", 272, Some(22), false),
+        ("outside", 288, Some(23), true),
+        ("returns", 304, Some(14), false),
+        ("gone", 336, None, true),
+        ("expired", 1008, None, false),
+    ] {
+        let mut v = json!({
+            "tick":frame/16, "frame":frame, "rally":[10,10], "units":[],
+            "buildings":[{"id":"base","type":"HUB","category":"building","x":10,"y":10}],
+            "actions":[{"id":format!("up{frame}"),"kind":"undeploy","unit":"base"}],
+            "enemies":[{"id":"eng","type":"I","category":"infantry","owner":"other","x":10,"y":9}],
+            "neutralBuildings":[], "production":[], "terrain":[]
+        });
+        if let Some(x) = x {
+            v["enemies"].as_array_mut().unwrap().push(
+                json!({"id":"bug","type":"PEST","category":"vehicle","owner":"other","x":x,"y":11}),
+            );
+        }
+        let w = World::read(&v).unwrap();
+        let t = Turn {
+            w: &w,
+            book: &book,
+            map: &Default::default(),
+            intel: &Intel::read(&w, &book, Default::default()),
+            ids: &crate::tracking::Registry::default().advance(&w, &book),
+            policy: Default::default(),
+        };
+        let mut out = vec![];
+        let mut tasks = Activity::default();
+        inv.stage(&t, &mut tasks, &mut out);
+        let orders = crate::execute::resolve(&w, out);
+        assert_eq!(orders.len(), usize::from(pack), "{case}: {orders:?}");
+        if frame >= 1000 {
+            assert!(inv.transfer.is_none(), "{case}");
+            assert!(tasks.events.contains(&"mcv_abort"), "{case}");
+            continue;
+        }
+        assert_eq!(tasks.events.contains(&"mcv_wait_parasite"), !pack, "{case}");
+        assert!(inv.transfer.as_ref().unwrap().issued.is_none(), "{case}");
+        if pack {
+            assert_eq!(orders, [format!("up{frame}")], "{case}");
+        }
+    }
+}
+
 #[test]
 fn unloading_capacity_is_parallel_but_bales_are_shared() {
     let p = Patch {

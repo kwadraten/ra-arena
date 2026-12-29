@@ -115,7 +115,7 @@ python -B -X utf8 -m unittest discover -s research/verification -p "test_tactics
 
 ### 可重复的单项消融
 
-`--ablate disengage` 关闭整个局部脱离与后续交接。`strike-exit` 只关闭单轮点杀后撤，保留射程内集火、立即撤退和持续交战。`peel` 关闭受损前排提前撤出。`motion-track` 关闭密集车辆的联合配对。`pursuit` 关闭局部任务的追击边界。`fragments` 去掉额外分裂伤害。`cadence` 去掉射击节奏的推断。`volley` 关闭跨场景伤害预留。切换 `safe-return` 单独检验归途风险绕行。
+`--ablate disengage` 关闭整个局部脱离与后续交接。`strike-exit` 只关闭单轮点杀后撤，保留射程内集火、立即撤退和持续交战。`peel` 关闭受损前排提前撤出。`motion-track` 关闭密集车辆和基础步兵的联合配对。`pursuit` 关闭局部任务的追击边界。`fragments` 去掉额外分裂伤害。`cadence` 去掉射击节奏的推断。`volley` 关闭跨场景伤害预留。切换 `safe-return` 单独检验归途风险绕行。
 
 单关 `outnumbered` 只关闭无远程压制时的新脱离评估。已开始撤退的队伍仍按相同规则评估部署防守者。`cover-exit` 只关闭撤退中的单拍射击。`mind-follow` 只关闭追加防御性接管。心控专项允许双方同时添加 `--ablate outnumbered` 以隔离护卫离开造成的干扰。
 

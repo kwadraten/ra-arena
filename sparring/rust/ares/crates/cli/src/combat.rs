@@ -15,6 +15,7 @@ use ares_search::{Act, Battle, Body, Hit, MAX_ACTORS, Menu, SCALE, search};
 use ares_tasks::Actor;
 mod disengage;
 mod fire;
+mod miners;
 mod opportunity;
 mod pursuit;
 mod refraction;
@@ -39,6 +40,11 @@ pub struct Activity {
     pub transit: BTreeMap<Actor, Cell>,
     pub braced: BTreeSet<Actor>,
     pub race: Option<crate::investment::RaceOrders>,
+    /// The yard on wheels, and how soon it is shot at if its guards will lose.
+    pub haul: Option<crate::investment::Haul>,
+    pub peril: Option<i32>,
+    /// One opening budget per observation, shared by every consumer.
+    pub wave: std::cell::OnceCell<Option<WaveGoal>>,
     /// Regroup coordinates requested by the local controller for current squads.
     pub breaks: BTreeMap<u32, Cell>,
     pub breaking: BTreeSet<Actor>,
@@ -51,10 +57,14 @@ pub struct Activity {
     pub psychic: BTreeMap<Actor, String>,
     pub drops: crate::provenance::DropStatus,
     pub extension: crate::extension::Extension,
+    pub zones: crate::zones::Advice,
+    pub colony: crate::colony::Advice,
     /// Only this decision's high-priority, in-range fire. Never confirms damage.
     pub static_damage: BTreeMap<String, i32>,
     pub static_cells: BTreeSet<Cell>,
     pub assignments: BTreeMap<Actor, crate::fronts::Assignment>,
+    /// Whose proposal each unit carries out. Known once the orders are settled.
+    pub authors: BTreeMap<Actor, &'static str>,
     pub bridgehead: Option<Cell>,
     pub outlook: crate::macro_budget::Outlook,
     pub screen: crate::intercept::Screen,
@@ -67,11 +77,14 @@ pub struct Activity {
     pub air_targets: BTreeMap<String, i32>,
     pub travel: Option<serde_json::Value>,
     pub procurement: Option<serde_json::Value>,
+    pub layout: Option<serde_json::Value>,
     pub reserve: bool,
     pub retiring: BTreeSet<Cell>,
     pub forward: Option<Cell>,
     pub assault_sites: BTreeSet<Cell>,
     pub occupied: BTreeSet<Actor>,
+    /// Units on a raid. They go into his guns on purpose.
+    pub daring: BTreeSet<Actor>,
     pub deploying: Vec<Cell>,
     pub riders: BTreeMap<Actor, String>,
     pub positions: BTreeMap<Cell, Stats>,
@@ -80,6 +93,19 @@ pub struct Activity {
     pub interrupted: usize,
     pub verified: usize,
 }
+impl Activity {
+    /// Selection, departure and combat must agree on the weapon of a
+    /// confirmed gunner. Unknown passengers give no speculative bonus.
+    pub(crate) fn unit_profile(&self, t: &Turn, id: Actor, u: Object) -> Stats {
+        t.book.get(
+            u.code,
+            u.category,
+            num(u.raw, "veterancy").unwrap_or(0),
+            self.riders.get(&id).map(String::as_str),
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct Report {
     pub forecast: tactical::Trace,
@@ -422,6 +448,7 @@ fn crossing<'a>(
         return None;
     }
     let from = f.u.pos;
+    let miner = miners::active(turn, f);
     let reach = i64::from(turn.policy.knobs.get(P::CrushReachCells).max(0));
     let t = turn
         .intel
@@ -443,6 +470,7 @@ fn crossing<'a>(
                         && t.center().d(p.goal) <= 2
                 })
                 && turn.map.can_cross(from, t.center())
+                && (!miner || turn.w.enemy(t.object.id) && miners::safe(turn, f.u, t.center()))
         })
         .min_by_key(|t| (from.d(t.center()), Reverse(t.danger), t.center()))?;
     let p = t.center();
@@ -453,6 +481,7 @@ fn crossing<'a>(
     }
     if f.u.can("march")
         && turn.map.can_cross(p, through)
+        && (!miner || miners::safe(turn, f.u, through))
         && !turn
             .w
             .bases
@@ -626,7 +655,8 @@ fn local<'a>(
                 target: best.t.object.id,
                 aim,
                 hit: best.h,
-                special: tactical::special(f.stats, best.t, turn.policy, best.d),
+                special: miners::active(turn, f)
+                    || tactical::special(f.stats, best.t, turn.policy, best.d),
                 speed: f.stats.speed,
                 ready: f.ready,
                 urgency: turn.intel.pressure(f.u.pos) * 2 + i32::from(best.d <= best.h.range) * 2,
@@ -826,10 +856,11 @@ fn simulate_scene<'a>(
             let mut h = s.hit(d);
             if i < slots.len() && j >= b.friendly {
                 h.no_auto = !s.passive
-                    || !slots[i]
-                        .targets
-                        .iter()
-                        .any(|v| v.t.enemy && v.t.object.id == hostiles[j - b.friendly].object.id);
+                    || !slots[i].targets.iter().any(|v| {
+                        v.t.enemy
+                            && !matches!(v.intent, Intent::Stance(..))
+                            && v.t.object.id == hostiles[j - b.friendly].object.id
+                    });
             }
             if i >= b.friendly && !hostiles[i - b.friendly].enemy {
                 h = Hit::default();
@@ -878,21 +909,40 @@ fn simulate_scene<'a>(
             .filter_map(|(_, k, j)| targets.insert(j).then_some(k))
             .collect::<BTreeSet<_>>()
     };
+    let inputs = tactical::Inputs {
+        turn,
+        tasks,
+        objects: &objects,
+        profiles: &profiles,
+        slots: &slots,
+    };
     for (i, f) in slots.iter().enumerate() {
         let duty = pursuit::Duty::for_actor(turn, tasks, f.id, f.stats);
         let hard_trade = tasks.assignments.get(&f.id).is_some_and(|o| o.hard_trade);
-        let Some((mut m, mut bind)) = menu(
-            turn,
-            f,
-            &indices,
-            &combat.passes,
-            duty,
-            &mut report.forecast.pursuit,
-            MenuMode {
-                braced: tasks.braced.contains(&f.id),
-                hard_trade,
-            },
-        ) else {
+        let proposal = if miners::active(turn, f) {
+            Some(miners::menu(
+                turn,
+                f,
+                &indices,
+                &combat.passes,
+                chosen.contains(&f.id),
+                miners::relief(&inputs, &b, f).is_some(),
+            ))
+        } else {
+            menu(
+                turn,
+                f,
+                &indices,
+                &combat.passes,
+                duty,
+                &mut report.forecast.pursuit,
+                MenuMode {
+                    braced: tasks.braced.contains(&f.id),
+                    hard_trade,
+                },
+            )
+        };
+        let Some((mut m, mut bind)) = proposal else {
             report.reason = Some("omitted_target");
             return result;
         };
@@ -905,19 +955,12 @@ fn simulate_scene<'a>(
         b.menus.push(m);
         bindings.push(bind);
     }
-    let inputs = tactical::Inputs {
-        turn,
-        tasks,
-        objects: &objects,
-        profiles: &profiles,
-        slots: &slots,
-    };
     let decision = match tactical::solve(
         combat,
         &b,
         scene.budget,
         &inputs,
-        &bindings,
+        &mut bindings,
         &mut report.forecast,
     ) {
         Ok(d) => d,
@@ -973,6 +1016,12 @@ impl Combat {
     ) -> Report {
         let mut report = Report::default();
         let w = turn.w;
+        // Disengagement is already a consumer of reload estimates.
+        self.last.retain(|&id, c| {
+            turn.ids.get(id).is_some()
+                && !turn.ids.slot_only(id)
+                && w.frame.saturating_sub(c.frame) < 512
+        });
         self.fire.observe(turn, tasks);
         self.cadence.observe(turn);
         disengage::plan(self, turn, tasks, &mut report, out);
@@ -1017,8 +1066,6 @@ impl Combat {
             tasks.occupied.insert(id);
             true
         });
-        self.last
-            .retain(|k, c| turn.ids.get(*k).is_some() && w.frame.saturating_sub(c.frame) < 512);
         let core =
             w.count(TANK) + w.count(crate::knowledge::code_set(crate::knowledge::CodeSet::Army));
         let threshold = match turn.policy.style {
@@ -1041,12 +1088,7 @@ impl Combat {
             {
                 continue;
             }
-            let s = turn.book.get(
-                u.code,
-                u.category,
-                num(u.raw, "veterancy").unwrap_or(0),
-                tasks.riders.get(&id).map(String::as_str),
-            );
+            let s = tasks.unit_profile(turn, id, u);
             if turn.policy.knobs.on("spawn-control")
                 && turn.book.spawn(u.code).is_some()
                 && s.primary.spawner
@@ -1201,22 +1243,50 @@ impl Combat {
             )
         });
         let siege = siege::Recommendation::prepare(turn, tasks, &mut fighters, &mut report);
+        let regular = fighters.len();
+        miners::extend(self, turn, tasks, &mut fighters);
         let mut plan = local(self, turn, &fighters, tasks, &mut report);
         let joint = plan
             .iter()
             .filter(|(id, _)| report.forecast.paired(**id))
             .map(|(&id, &intent)| (id, intent))
             .collect::<Vec<_>>();
-        siege.apply(turn, &fighters, &mut plan, tasks);
+        siege.apply(turn, &fighters[..regular], &mut plan, tasks);
         // Restore atomic pairs before reserving overkill damage. Otherwise a
         // later restoration would invalidate every other shooter's budget.
         plan.extend(joint);
-        volley::allocate(self, turn, &fighters, &mut plan, &siege, tasks, &mut report);
+        volley::allocate(
+            self,
+            turn,
+            &fighters[..regular],
+            &mut plan,
+            &siege,
+            tasks,
+            &mut report,
+        );
         if !report.crossings.is_empty() {
             tasks.opportunities += 1;
             tasks.events.push("cross_selected");
         }
-        for f in fighters {
+        for (index, f) in fighters.into_iter().enumerate() {
+            let miner = index >= regular;
+            if miner {
+                // Unallocated reserves still belong to fronts::trample.
+                let Some(action) = plan.get(&f.id) else {
+                    continue;
+                };
+                tasks.events.push(if report.crossings.contains_key(&f.id) {
+                    "miner_cross"
+                } else if report.forecast.paired(f.id) {
+                    "miner_rotation"
+                } else {
+                    match action {
+                        Intent::Offered(o) if o["kind"] != "move" => "miner_aim",
+                        Intent::Stance(..) => "miner_hold",
+                        _ => "miner_step",
+                    }
+                });
+            }
             tasks.occupied.insert(f.id);
             let mut selected = plan.remove(&f.id).unwrap_or_else(|| {
                 report.fallback += 1;
@@ -1225,7 +1295,8 @@ impl Combat {
             // A firing window includes reacquiring the same opponent. Do not
             // let repeated long Move options carry a kiting unit out of range.
             let hard_trade = tasks.assignments.get(&f.id).is_some_and(|o| o.hard_trade);
-            let micro = !tasks.braced.contains(&f.id)
+            let micro = !miner
+                && !tasks.braced.contains(&f.id)
                 && !hard_trade
                 && turn.policy.knobs.on("micro")
                 && turn.policy.knobs.on("kiting");

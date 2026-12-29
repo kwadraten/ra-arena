@@ -11,6 +11,15 @@ const HORIZON: i64 = 10800;
 const LIMIT: usize = 2;
 const WALK: u8 = 185;
 
+/// Only on uncharted land with several active opponents and no allies.
+/// Missing rosters do not establish a free-for-all.
+pub(crate) fn home_oil_opening(t: &Turn) -> bool {
+    t.w.frame < 3800
+        && !t.policy.maritime()
+        && t.map.atlas.sites.is_empty()
+        && t.w.multiple_rivals()
+}
+
 #[derive(Default)]
 pub(super) struct Claims {
     running: BTreeMap<Actor, Job>,
@@ -73,9 +82,16 @@ pub(super) fn approach(t: &Turn, from: Cell, site: Cell, building: Stats) -> Opt
         t.map.in_playfield(p)
             && !t.map.obstruction(p)
             && (!t.map.has_terrain()
+                // Nobody has looked yet. The map book says that a road leads there.
+                || !t.map.atlas.authored() && !t.map.visible(p) && listed(t, site)
                 || t.map.walk(p) && (island || t.intel.directive.operation.connected(from, p)))
             && !t.intel.knowledge.avoid(from, p)
     })
+}
+
+/// Whether the map book lists this derrick for our start.
+fn listed(t: &Turn, site: Cell) -> bool {
+    t.policy.knobs.on("oil-page") && t.map.atlas.wells.contains(&site)
 }
 
 pub(super) fn danger(t: &Turn, site: Cell, engineer: &Stats) -> bool {
@@ -214,11 +230,11 @@ impl Claims {
         if !["specials", "economy", "oil-race"]
             .iter()
             .all(|k| t.policy.knobs.on(k))
-            || (!t.policy.maritime() && t.map.atlas.sites.is_empty())
             || t.book.codes_of_kind(Kind::Oil).is_empty()
         {
             return 0;
         }
+        let local = home_oil_opening(t);
         let mut sites: Vec<Cell> = t
             .map
             .atlas
@@ -228,7 +244,29 @@ impl Claims {
             .map(|&(_, p)| p)
             .take(32)
             .collect();
-        if t.policy.maritime() {
+        if local {
+            // On uncharted land the ordinary engineer handles remote targets.
+            // Claim only the first visible well on our side of the two yards.
+            if w.count_codes(t.book.codes_of_kind(Kind::Oil)) == 0
+                && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
+            {
+                let nearest = w
+                    .targets
+                    .values()
+                    .filter(|e| !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil)
+                    .filter(|e| w.home.d(e.pos) <= 9 * 9)
+                    .min_by_key(|e| (w.home.d(e.pos), e.pos));
+                if let Some(e) = nearest
+                    && !t.intel.targets.iter().any(|q| {
+                        q.enemy
+                            && t.book.kind(q.object.code) == Kind::ConYard
+                            && q.center().d(e.pos) <= w.home.d(e.pos)
+                    })
+                {
+                    sites.push(e.pos);
+                }
+            }
+        } else if t.policy.maritime() {
             if t.map.has_observed_terrain(w.home) {
                 for e in w.targets.values() {
                     if !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil {
@@ -243,7 +281,8 @@ impl Claims {
             }
         }
         let captured = self.advance(t, a);
-        if w.frame > 28000 && self.running.is_empty()
+        if sites.is_empty()
+            || w.frame > 28000 && self.running.is_empty()
             || w.units.len() > 512
             || w.bases.len() > 256
             || t.intel.directive.trade.active()
@@ -322,7 +361,8 @@ impl Claims {
                 continue;
             }
             if !self.running.contains_key(&id)
-                && (self.running.len() >= LIMIT
+                && (local && u.pos.d(w.home) > 12 * 12
+                    || self.running.len() >= LIMIT
                     || w.frame > 28000
                     || w.actions(u).any(|q| {
                         q["kind"] == "capture"

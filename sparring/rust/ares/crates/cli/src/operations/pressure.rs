@@ -80,7 +80,7 @@ impl Memory {
                 continue;
             }
             body += k;
-            sent |= advance_order(t.w, u, post.step, orders);
+            sent |= advance_order(t.w, u, post.step, orders, foreign(t, a, id));
             if u.pos.d(post.step) <= 64 {
                 around += 1;
                 present += k;
@@ -317,8 +317,14 @@ impl Front<'_> {
             "producer" | "miner" => {
                 // Stay on the supply side, with the exposed asset already
                 // within the reference vehicle's ordinary range.
-                let stand = (self.tank.primary.range / SCALE - 2).clamp(2, 6);
-                towards(target, t.w.home, stand)
+                let (range, blast) = self
+                    .foes
+                    .iter()
+                    .find(|e| e.fixed && e.seen && e.pos == target && e.stats.explodes)
+                    .map_or((self.tank.primary.range, 0), |e| {
+                        (self.tank.hit(&e.stats).range, e.stats.death.radius)
+                    });
+                firing_post(target, t.w.home, range, blast)?
             }
             "field" | "site" => towards(target, t.w.home, 3),
             _ => target,
@@ -410,4 +416,40 @@ fn crossing(t: &Turn, a: Cell, b: Cell) -> bool {
 fn towards(a: Cell, b: Cell, r: i32) -> Cell {
     let n = a.d(b).isqrt().max(r);
     Cell(a.0 + (b.0 - a.0) * r / n, a.1 + (b.1 - a.1) * r / n)
+}
+
+fn firing_post(target: Cell, home: Cell, range: i32, blast: i32) -> Option<Cell> {
+    let stand = (range / SCALE - 2).clamp(2, 6);
+    if blast <= 0 {
+        return Some(towards(target, home, stand));
+    }
+    // Parking on the producer makes its destruction cost more than it
+    // earns. Check actual cell distances after rounding a diagonal.
+    let aim = towards(target, home, range / SCALE);
+    (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |y| Cell(aim.0 + x, aim.1 + y)))
+        .filter(|&p| {
+            let d = point(p).distance(point(target));
+            blast < d && d <= range && p.d(home) < target.d(home)
+        })
+        .max_by_key(|&p| (p.d(target), Reverse(p.d(home))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_producer_is_in_gun_range_but_the_post_is_outside_the_blast() {
+        let target = Cell(50, 50);
+        let range = SCALE * 23 / 4;
+        for home in [Cell(10, 50), Cell(21, 20), Cell(71, 82), Cell(13, 57)] {
+            let post = firing_post(target, home, range, 4 * SCALE).unwrap();
+            assert!((17..=33).contains(&target.d(post)), "{home:?} {post:?}");
+            assert!(home.d(post) < home.d(target), "{home:?} {post:?}");
+        }
+        let home = Cell(10, 50);
+        assert_eq!(firing_post(target, home, 4 * SCALE, 4 * SCALE), None);
+        assert_eq!(firing_post(target, home, range, 0), Some(Cell(47, 50)));
+    }
 }

@@ -11,8 +11,29 @@ use crate::{
     world::*,
 };
 
+mod armor;
+mod clinic;
+mod counter;
 mod district;
+pub(crate) mod engine;
+pub(crate) mod flak;
+mod focus;
+mod frugal;
+mod grid;
+pub(crate) mod harbour;
+mod industry;
+mod insurance;
+mod kennel;
+mod lifeline;
+mod liquidate;
+mod muster;
+pub(crate) mod specialist;
+pub(crate) use armor::{believed, stops_tanks};
+pub(crate) use engine::{Reply, conscripts, mechanical, response, soviet, soviets};
+pub(crate) use frugal::calm;
+pub(crate) use muster::{WaveGoal, wave_opposition};
 mod schedule;
+pub(crate) mod site;
 
 pub const YARD: &[&str] = crate::knowledge::YARD_CODES;
 pub const POWER: &[&str] = crate::knowledge::ECONOMY_POWER_CODES;
@@ -40,6 +61,20 @@ fn role_codes(book: &Book, role: Role) -> Vec<&str> {
 }
 fn count_kind(w: &World, book: &Book, kind: Kind) -> usize {
     w.count_codes(book.codes_of_kind(kind))
+}
+
+/// A stopped mobile mine normally needs a replacement after its relocation
+/// grace. With no ore to find it still satisfies PROC for as long as it lives.
+fn parked_proc(t: &Turn) -> bool {
+    let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
+    t.map.atlas.oil_only
+        && t.policy.knobs.on("slave-mining")
+        && t.book.mines.alternate
+        && t.book.mine_host(yuri.refinery)
+        && t.w
+            .units
+            .iter()
+            .any(|u| u.code == yuri.worker && u.hp != Some(0))
 }
 
 /// Policy thresholds that the registry can tune. Algorithm clamps and
@@ -147,7 +182,48 @@ impl EconomyPolicy {
     }
 }
 
-fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
+/// Cells of a haulage lane that a building at `at` would cover. A refinery
+/// needs the two columns beside its pad, or departing and arriving haulers
+/// share a single file and lock each other out.
+fn lane_overlap(turn: &Turn, code: &str, at: Cell) -> i32 {
+    let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).refinery;
+    let size = |code: &str| {
+        let (w, h) = turn.book.get(code, "building", 0, None).footprint;
+        (w.max(1), h.max(1))
+    };
+    let depot = |code: &str| turn.book.kind(code) == Kind::Refinery && code != yuri;
+    // Both rectangles are given as corner plus size.
+    let shared = |a: Cell, (aw, ah): (i32, i32), b: Cell, (bw, bh): (i32, i32)| {
+        let w = (a.0 + aw).min(b.0 + bw) - a.0.max(b.0);
+        let h = (a.1 + ah).min(b.1 + bh) - a.1.max(b.1);
+        w.max(0) * h.max(0)
+    };
+    let lane = |code: &str, at: Cell| {
+        let (w, h) = size(code);
+        (Cell(at.0 + w, at.1), (2, h))
+    };
+    let mut covered = 0;
+    for b in &turn.w.bases {
+        if depot(b.code) {
+            let (corner, extent) = lane(b.code, b.pos);
+            covered += shared(corner, extent, at, size(code));
+        }
+        if depot(code) {
+            let (corner, extent) = lane(code, at);
+            covered += shared(corner, extent, b.pos, size(b.code));
+        }
+    }
+    covered
+}
+
+fn placement(
+    turn: &Turn,
+    market: &Investment,
+    layout: Option<&site::Plan>,
+    shore: Option<Cell>,
+    code: &str,
+    at: Cell,
+) -> i32 {
     let w = turn.w;
     let map = turn.map;
     let s = turn.book.get(code, "building", 0, None);
@@ -176,6 +252,9 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
             }
         }
     }
+    if turn.policy.knobs.on("dock-lane") {
+        penalty += lane_overlap(turn, code, at) * 900;
+    }
     if turn.book.kind(code) == Kind::Refinery {
         let gate = crate::knowledge::unloading_pad(turn.book, code, at);
         if code != crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).refinery
@@ -190,6 +269,17 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
                 .map(|o| o.pos.d(p))
                 .min()
         };
+        // With a layout the walking distance decides instead of a straight line.
+        if let Some(cost) = layout.and_then(|l| l.cost(turn, code, at)) {
+            return cost
+                + penalty
+                + threat * 3
+                + market.refinery_bias(gate)
+                + market
+                    .depot_goal
+                    .or(market.field_depot())
+                    .map_or(0, |p| gate.d(p).min(1600) * 3);
+        }
         let score = w
             .ores
             .iter()
@@ -241,7 +331,27 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
             return penalty + at.d(wp) * 2 + threat * 4;
         }
     }
+    if s.base_normal
+        && !s.naval
+        && let Some(shore) = shore
+    {
+        // The way to the water decides, but nobody is walled in for it.
+        penalty += layout.map_or(0, |l| l.traffic(turn, code, at));
+        return penalty + at.d(shore) * 2 + threat * 4;
+    }
     let front = map.atlas.opposite.unwrap_or(w.rally);
+    let stretching = s.base_normal
+        && s.adjacent > 0
+        && market.stretch.is_some_and(|p| w.home.d(p) <= 1600)
+        && (matches!(turn.book.kind(code), Kind::Barracks) || s.power > 0 && !s.explodes);
+    if let Some(layout) = layout {
+        if stretching && !layout.supplied() {
+            // The chain toward the ore decides, but must not close a lane.
+            penalty += layout.traffic(turn, code, at);
+        } else if let Some(cost) = layout.cost(turn, code, at) {
+            return penalty + cost + threat * 5;
+        }
+    }
     if s.primary.base > 0 || turn.book.facts(code).is_defense {
         let focus = turn
             .intel
@@ -295,6 +405,18 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
         return at.d(front) + penalty + threat * 5;
     }
     at.d(w.home) + penalty + threat * 6
+}
+
+/// A national bonus must not overturn a measured exchange. When the
+/// simulation has no comparable pair, leave the ordinary quota in charge.
+fn national_tank(
+    country: crate::campaign::Country,
+    prices: &crate::exchange::procurement::Table,
+    best_line: Option<&str>,
+) -> Option<&'static str> {
+    let code = country.signature().filter(|c| TANK.contains(c))?;
+    let measured = prices.rows.get(code).is_some_and(|r| r.targets > 0);
+    (!measured || best_line == Some(code)).then_some(code)
 }
 
 fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'static str> {
@@ -519,6 +641,18 @@ pub fn plan<'a>(
         tasks,
         production.forecast(turn, 384).free.min(cash),
     );
+    let layout = (turn.policy.knobs.on("site-plan")
+        && w.offers.iter().any(|a| a["kind"] == "place"))
+    .then(|| site::Plan::draw(turn));
+    if let Some(layout) = &layout {
+        tasks.layout = Some(layout.diagnostic());
+    }
+    let shore = w
+        .offers
+        .iter()
+        .any(|a| a["kind"] == "place")
+        .then(|| harbour::shore(turn))
+        .flatten();
     for cat in ["building", "defense"] {
         if cat == "defense"
             && let Some(a) = battery.place
@@ -528,7 +662,11 @@ pub fn plan<'a>(
             out.push((250, Offered(a)));
             continue;
         }
-        if cat == "defense" && tasks.reserve && !market.field_staging() {
+        if cat == "defense"
+            && tasks.reserve
+            && !market.field_staging()
+            && !crate::raiders::besieged(turn)
+        {
             continue;
         }
         if let Some(a) = w
@@ -540,22 +678,43 @@ pub fn plan<'a>(
             .min_by_key(|a| {
                 let p = Cell::at(a).expect("placement");
                 let code = text(a, "type");
-                placement(turn, market, code, p)
+                placement(turn, market, layout.as_ref(), shore, code, p)
                     + district::bias(turn, market, code, p)
                     + tasks.screen.bias(turn, code, p)
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)
-                    + crate::outpost::fortify::bias(turn, market, code, p)
+                    + tasks.zones.bias(turn, code, p)
+                    + tasks.colony.bias(code, p)
+                    + harbour::shelter(turn, code, p)
+                    + if layout.is_some() {
+                        0
+                    } else {
+                        crate::outpost::fortify::bias(turn, market, code, p)
+                    }
             })
         {
             out.push((250, Offered(a)));
         }
     }
+    liquidate::plan(turn, market, production, tasks, out);
+    lifeline::plan(turn, market, production, tasks, out);
+    lifeline::worker(turn, market, production, tasks, out);
+    harbour::release(turn, market, tasks, out);
+    armor::clear_lane(turn, tasks, out);
+    armor::clear_belt(turn, tasks, out);
+    flak::clear_slip(turn, tasks, out);
+    let plant = grid::plan(turn, market, production, tasks, out);
+    let focus = focus::plan(turn, market, production, tasks, out);
     for &a in &w.offers {
         if a["kind"] == "resume"
+            && focus
+                .as_ref()
+                .is_none_or(|free| free.contains(&text(a, "category")))
             && market
                 .recovering()
-                .map_or(cash > 250, |code| a["type"] == code && cash > 0)
+                .map_or(cash > 250 || focus.is_some() && cash > 0, |code| {
+                    a["type"] == code && cash > 0
+                })
         {
             out.push((224, Offered(a)));
         }
@@ -565,6 +724,10 @@ pub fn plan<'a>(
         tasks.procurement = prices.diagnostic();
     }
     let mut requests = vec![];
+    requests.extend(plant.map(|code| Request {
+        priority: 246,
+        code,
+    }));
     if let Some((priority, code)) = battery.order {
         tasks.events.push("outpost_lane_request");
         requests.push(Request {
@@ -581,7 +744,8 @@ pub fn plan<'a>(
     for (priority, code) in crate::outpost::requests(turn, market) {
         requests.push(Request { priority, code });
     }
-    for (priority, code) in crate::outpost::fortify::requests(turn, market) {
+    let gathering = tasks.gathering(turn);
+    for (priority, code) in crate::outpost::fortify::requests(turn, market, gathering) {
         requests.push(Request { priority, code });
     }
     if turn.policy.knobs.on("security") {
@@ -618,6 +782,38 @@ pub fn plan<'a>(
                 });
             }
         }
+    }
+    // The seen crowd is the evidence that the procurement gate asks for.
+    if let Some((priority, code)) = specialist::request(turn, production) {
+        requests.push(Request { priority, code });
+    }
+    for (priority, code) in crate::swarm::requests(turn) {
+        requests.push(Request { priority, code });
+    }
+    for (priority, code) in crate::raiders::requests(turn) {
+        requests.push(Request { priority, code });
+    }
+    for (priority, code) in harbour::requests(turn, market) {
+        requests.push(Request { priority, code });
+    }
+    if let Some((priority, code)) = clinic::request(turn, market, production) {
+        requests.push(Request { priority, code });
+    }
+    if let Some((priority, code)) = insurance::request(turn, production) {
+        requests.push(Request { priority, code });
+    }
+    for (priority, code) in flak::requests(turn, production) {
+        requests.push(Request { priority, code });
+    }
+    if let Some(code) = kennel::wanted(turn).filter(|c| !production.requested(c)) {
+        let code = code.to_owned();
+        requests.push(Request {
+            priority: 246,
+            code,
+        });
+    }
+    if let Some((priority, code)) = armor::request(turn, production) {
+        requests.push(Request { priority, code });
     }
     let mut want = |priority, codes: &[&str]| {
         let mut choices: Vec<(&str, &str)> = Vec::new();
@@ -682,12 +878,25 @@ pub fn plan<'a>(
             code: chosen.to_owned(),
         });
     };
-    let refs = market.procurement_sites(turn);
+    let refs = market
+        .procurement_sites(turn)
+        .max(usize::from(parked_proc(turn)));
     if let Some(code) = market.income_order() {
         want(234, &[code]);
     }
     if let Some(code) = market.second_income_order() {
         want(231, &[code]);
+    }
+    if let Some(code) = &tasks.zones.need
+        && !market.imminent
+    {
+        // After the workers and before more tanks.
+        want(222, &[code.as_str()]);
+    }
+    if let Some(code) = &tasks.colony.need
+        && !market.imminent
+    {
+        want(243, &[code.as_str()]);
     }
     if let Some((priority, code)) = tasks.extension.request {
         want(priority, &[code]);
@@ -698,6 +907,9 @@ pub fn plan<'a>(
             && (book.role(code) == Role::Mcv || crate::knowledge::is_repair_depot(code)))
     {
         want(priority, &[code]);
+    }
+    for (priority, code) in industry::requests(turn, market, production) {
+        want(priority, &[code.as_str()]);
     }
     let built_refs = w.count(&refinery);
     let factories = n(&factory);
@@ -751,10 +963,11 @@ pub fn plan<'a>(
     use crate::campaign::{Country, Opening, Phase};
     use crate::memory::Strategy;
     let air = directive.counter == Strategy::Air
+        || flak::ships(turn) > 0
         || turn.intel.targets.iter().any(|t| {
             t.enemy
                 && t.stats.air
-                && (t.stats.primary.base > 0 || t.stats.seats > 0)
+                && flak::raider(&t.stats, flak::strict(turn))
                 && !crate::knowledge::transient(t.object.code)
         });
     let yuri_links = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
@@ -796,9 +1009,9 @@ pub fn plan<'a>(
         P::EconomyReserveCalm
     });
 
-    let primary = prices
-        .best_line()
-        .or_else(|| choose_tank(turn, &["HTNK", "MTNK", "LTNK", "TTNK", "TNKD", "APOC"]));
+    let best_line = prices.best_line();
+    let primary =
+        best_line.or_else(|| choose_tank(turn, &["HTNK", "MTNK", "LTNK", "TTNK", "TNKD", "APOC"]));
     let mut advice = if turn.policy.knobs.on("economy") && !market.selling {
         crate::capacity::assess(turn, production, primary, reserve)
     } else {
@@ -833,7 +1046,7 @@ pub fn plan<'a>(
             && n(&lab) == 0
         {
             &lab
-        } else if refs == 1 && tanks > 0 {
+        } else if refs == 1 && tanks > 0 && !map.atlas.oil_only {
             &refinery
         } else if n(&[crate::knowledge::siege_code()]) == 0
             && n(&radar) > 0
@@ -875,7 +1088,10 @@ pub fn plan<'a>(
             }
             want(246, &power);
         }
-        if n(&barracks) == 0 && (early || useful_tech || directive.early_entry(w.frame)) {
+        // Scouts and the first soldiers come half a minute earlier, while
+        // the refinery loses only the short barracks build time.
+        let prompt = turn.policy.knobs.on("early-barracks") && !mw && w.frame < 3000;
+        if n(&barracks) == 0 && (early || useful_tech || prompt || directive.early_entry(w.frame)) {
             want(245, &barracks);
         }
         if refs == 0 && !mw {
@@ -884,7 +1100,10 @@ pub fn plan<'a>(
         if n(&barracks) == 0 {
             want(242, &barracks);
         }
-        if factories == 0 {
+        if muster::restock(turn) {
+            want(241, &refinery);
+        }
+        if factories == 0 && !muster::thrift(turn, gathering) {
             want(240, &factory);
         }
         if island_mode && n(&radar) == 0 && cash >= 1000 {
@@ -1128,9 +1347,18 @@ pub fn plan<'a>(
             let air_frame = turn.policy.knobs.get(P::EconomyAirDefenseFrame).max(0) as u32;
             let air_early = air || air_frame > 0 && w.frame >= air_frame;
             let air_cash = turn.policy.knobs.get(P::EconomyAirDefenseCash).max(0);
-            let static_aa_cap = if air { 3 } else { 2 };
+            let static_aa_cap = match air {
+                true if flak::strict(turn) => flak::wanted(turn),
+                true => 3,
+                false => 2,
+            };
             if air_early && cash >= air_cash && n(&["NASAM", "NAFLAK", "YAGGUN"]) < static_aa_cap {
-                want(215, &["NASAM", "NAFLAK", "YAGGUN"]);
+                // Without current it does not shoot.
+                if flak::strict(turn) && slack < 50 {
+                    want(215, &power);
+                } else {
+                    want(215, &["NASAM", "NAFLAK", "YAGGUN"]);
+                }
             }
         }
     }
@@ -1198,8 +1426,24 @@ pub fn plan<'a>(
         {
             want(229, &[crate::knowledge::DRONE_CODE]);
         }
-        if tanks >= 3 && n(&["TTNK", "TNKD"]) < 1 + tanks / 6 && cash > 1300 {
-            want(227, &["TTNK", "TNKD"]);
+        if tanks >= 2
+            && let Some(code) = national_tank(directive.country, &prices, best_line)
+        {
+            let owned = n(&[code]);
+            if tanks >= 3 && owned < 1 + tanks / 6 && cash > 1300 {
+                want(227, &[code]);
+            } else if owned == 0
+                && directive.phase != Phase::Rebuild
+                && cash >= book.get(code, "vehicle", 0, None).price.max(200)
+                && (matches!(directive.counter, Strategy::Rush | Strategy::MassArmor)
+                    || turn
+                        .intel
+                        .targets
+                        .iter()
+                        .any(|t| t.enemy && TANK.contains(&t.object.code)))
+            {
+                want(225, &[code]);
+            }
         }
         if !(island_mode && has_port && w.count(crate::knowledge::SEA_CAPITAL_CODES) < 3)
             && tanks >= 2
@@ -1264,6 +1508,9 @@ pub fn plan<'a>(
                     3
                 }
             && cash < 4500;
+        if let Some((priority, code)) = counter::request(turn, primary) {
+            want(priority, &[code.as_str()]);
+        }
         if !ground_cap_reached {
             if let Some(c) = primary {
                 want(220, &[c]);
@@ -1333,14 +1580,6 @@ pub fn plan<'a>(
             let profile = turn.book.get(signature, "", 0, None);
             let applicable = match directive.country {
                 Country::Britain | Country::Iraq => seen_foot,
-                Country::Germany | Country::Russia => {
-                    matches!(directive.counter, Strategy::Rush | Strategy::MassArmor)
-                        || turn
-                            .intel
-                            .targets
-                            .iter()
-                            .any(|t| t.enemy && TANK.contains(&t.object.code))
-                }
                 Country::France => {
                     n(&radar) > 0
                         && slack >= 100
@@ -1355,7 +1594,8 @@ pub fn plan<'a>(
                     .targets
                     .iter()
                     .any(|t| t.enemy && profile.can_control(&t.stats)),
-                Country::Korea | Country::Unknown => false,
+                // Armor and aircraft are already ranked in their own queues.
+                Country::Korea | Country::Germany | Country::Russia | Country::Unknown => false,
             };
             if applicable
                 && cash >= profile.price.max(200)
@@ -1443,19 +1683,49 @@ pub fn plan<'a>(
                 &["E1", "E2", "INIT"][..]
             };
             want(if danger { 218 } else { 200 }, basic);
+        } else if let Some((priority, code)) = muster::request(turn, market, production, gathering)
+        {
+            want(priority, &[code.as_str()]);
         }
+    }
+    if frugal::worker(turn, market, production) {
+        want(251, &miner);
     }
     if market.field_staging() {
         want(250, &["HTNK", "MTNK", "LTNK"]);
+        // The yard waits for its escort. A refinery that starts now stands
+        // before it leaves, and the next one belongs to the field ahead.
+        let spare = turn.policy.knobs.on("yard-busy")
+            && refs == 1
+            && !map.atlas.oil_only
+            && market.idle_yard(w);
+        if spare {
+            want(249, &refinery);
+        }
         requests.retain(|r| {
             w.offers.iter().any(|a| {
                 a["kind"] == "produce"
                     && a["type"] == r.code.as_str()
-                    && matches!(text(a, "category"), "vehicle" | "infantry")
+                    && (matches!(text(a, "category"), "vehicle" | "infantry")
+                        || spare && refinery.contains(&r.code.as_str())
+                        || crate::raiders::urgent(turn, &r.code)
+                        || crate::swarm::active(turn))
             })
         });
     } else if let Some((priority, kind)) = district::order(turn, market) {
         want(priority, &kind_codes(book, kind));
+    }
+    // The first refinery unlocks the factory even without a single ore
+    // cell. Later docks and workers cannot repay their cost on this ground.
+    if map.atlas.oil_only {
+        let unlock = refs == 0 && !refinery.iter().any(|code| production.requested(code));
+        requests.retain(|r| {
+            if book.kind(&r.code) == Kind::Refinery {
+                unlock
+            } else {
+                !book.has_role(&r.code, Role::Miner)
+            }
+        });
     }
     let single = market
         .mine_choice(turn, requests.iter().map(|r| (r.priority, r.code.as_str())))
@@ -1471,6 +1741,18 @@ pub fn plan<'a>(
             code: code.to_owned(),
         });
     }
+    requests.retain(|r| !armor::premature(turn, &r.code));
+    requests.retain(|r| !kennel::premature(turn, &r.code));
+    requests.retain(|r| !frugal::defers(turn, market, &r.code));
+    if harbour::active(turn) {
+        requests.retain(|r| tasks.colony.wants(&r.code) || harbour::keeps(turn, market, &r.code));
+    }
+    if liquidate::over(turn, production) {
+        requests.retain(|r| tasks.colony.wants(&r.code) || liquidate::keeps(turn, &r.code));
+    }
+    requests.retain(|r| !crate::raiders::defers(turn, &r.code));
+    requests.retain(|r| !crate::swarm::defers(turn, &r.code));
+    requests.retain(|r| !turn.policy.knobs.on("no-airstrike") || !calls_planes(book, &r.code));
     // A deeper queue lets different items overlap, but a need already covered
     // by the observed head or a submitted request must not be queued repeatedly.
     requests.retain(|r| !production.requested(&r.code));
@@ -1480,6 +1762,13 @@ pub fn plan<'a>(
         allocate(turn, production, requests, out);
     }
     advice
+}
+
+/// Units that call for planes, like Boris. The planes reload in the air with
+/// all their rounds left. The referee takes that for a broken observation and
+/// ends the game without a winner, so a won game would be thrown away.
+fn calls_planes(book: &Book, code: &str) -> bool {
+    book.facts(code).airstrike
 }
 
 #[cfg(test)]

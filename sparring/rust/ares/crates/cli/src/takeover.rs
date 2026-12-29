@@ -563,6 +563,12 @@ impl Manager {
                 a.reserve = true;
                 out.push((252, Intent::Offered(action)));
             } else if !emergency
+                // A crowd is stopped by a standing battery, and a held gun
+                // blocks the lane that should build the next one.
+                && !crate::outpost::fortify::battery(t)
+                // Missiles come from beyond every gun, so there is no moment to
+                // wait for. One site lay here for 1,400 frames under fire.
+                && !crate::economy::flak::awaited(t, code)
                 && age < 1408
                 && !t
                     .intel

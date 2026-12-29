@@ -1336,3 +1336,173 @@ fn a_one_use_effect_is_not_a_persistent_attack() {
     let f = plan(&b, Budget::default(), &c).unwrap();
     assert_eq!(f.stats.sustained_eligible, 0);
 }
+
+#[test]
+fn joint_line_offers_a_wait_and_lateral_move_before_contact() {
+    let mut b = battle(3, 1);
+    b.actors[3].pos = Point(22 * SCALE, 10 * SCALE);
+    b.actors[3].mobile = true;
+    let mut c = Context {
+        squads: vec![9, 9, 9, 0],
+        ..Default::default()
+    };
+    for i in 0..3 {
+        let x = if i == 1 { 13 } else { 10 };
+        let y = 9 + i as i32;
+        b.actors[i].pos = Point(x * SCALE, y * SCALE);
+        weapon(&mut b, i, 3, 25);
+        weapon(&mut b, 3, i, 25);
+        let step = Point((x + 1) * SCALE, y * SCALE);
+        let spread = Point((x + 1) * SCALE, (y + i as i32 - 1) * SCALE);
+        b.menus[i]
+            .legal
+            .extend([Act::Move(step), Act::Move(spread)]);
+        c.orders.push(Orders {
+            line: Some(Line {
+                step,
+                spread,
+                lead: i == 1,
+                can_stop: true,
+            }),
+            ..Orders::default()
+        });
+    }
+    let plans = |b: &Battle, c: &Context| {
+        let e = Evidence::new(b, c).unwrap();
+        let book = Book::new(&e, 0).unwrap();
+        let plans = cohesion::march(&e, &book);
+        assert!(book.free.is_empty());
+        assert!(book.choices.iter().all(|q| q.len() == 1));
+        plans.map(|v| v.map(|r| menu::decode(b, r)))
+    };
+    let [advance, spread, wait] = plans(&b, &c);
+    let advance = advance.unwrap();
+    assert_eq!(advance[1], Act::Guard);
+    assert_eq!(advance[0], Act::Move(Point(11 * SCALE, 9 * SCALE)));
+    assert_eq!(spread.unwrap()[2], Act::Move(Point(11 * SCALE, 12 * SCALE)));
+    assert_eq!(wait.unwrap(), [Act::Pursue(3), Act::Guard, Act::Pursue(3)]);
+    // A screened interceptor should immediately take its shot on contact.
+    b.actors[3].pos = Point(18 * SCALE, 10 * SCALE);
+    assert!(
+        plans(&b, &c)
+            .iter()
+            .flatten()
+            .all(|r| r[1] == Act::Pursue(3))
+    );
+    b.actors[3].pos = Point(22 * SCALE, 10 * SCALE);
+    c.squads[1] = 8;
+    assert!(plans(&b, &c)[2].is_none());
+    c.squads[1] = 9;
+    c.joint = false;
+    assert!(plans(&b, &c).iter().all(Option::is_none));
+    c.joint = true;
+    c.orders[1].line.as_mut().unwrap().can_stop = false;
+    assert!(plans(&b, &c).iter().all(Option::is_none));
+    c.orders[1].line.as_mut().unwrap().can_stop = true;
+    b.menus[1].legal.retain(|&a| a != Act::Guard);
+    assert!(plans(&b, &c).iter().all(Option::is_none));
+    b.menus[1].legal.push(Act::Guard);
+    assert!(plans(&b, &c)[2].is_some());
+    let tiny = plan(
+        &b,
+        Budget {
+            nodes: 1,
+            free: 0,
+            ..Default::default()
+        },
+        &c,
+    )
+    .unwrap();
+    assert_eq!(tiny.decision.nodes, 1);
+    assert_eq!(tiny.stats.march, [0; 3]);
+    let cfg = Budget {
+        nodes: 32,
+        free: 0,
+        ..Default::default()
+    };
+    let f = plan(&b, cfg, &c).unwrap();
+    assert_eq!(f.stats.march, [1; 3]);
+    assert!(f.decision.nodes <= 32 && f.decision.free.is_empty());
+    assert_eq!(f, plan(&b, cfg, &c).unwrap());
+}
+
+#[test]
+fn a_brake_never_recruits_another_squad_or_moves_into_the_leader() {
+    let mut b = battle(4, 1);
+    b.actors[4].pos = Point(24 * SCALE, 10 * SCALE);
+    let mut c = Context {
+        squads: vec![1, 1, 2, 2, 0],
+        ..Default::default()
+    };
+    for i in 0..4 {
+        let pos = Point(
+            (10 + 2 * (i % 2) as i32) * SCALE,
+            (10 + i as i32 / 2) * SCALE,
+        );
+        b.actors[i].pos = pos;
+        let step = Point(pos.0 + 2 * SCALE, pos.1);
+        b.menus[i].legal.push(Act::Move(step));
+        c.orders.push(Orders {
+            line: Some(Line {
+                step,
+                spread: step,
+                lead: i % 2 == 1,
+                can_stop: i != 1,
+            }),
+            ..Default::default()
+        });
+        weapon(&mut b, i, 4, 25);
+    }
+    let proposals = |c: &Context| {
+        let e = Evidence::new(&b, c).unwrap();
+        let book = Book::new(&e, 0).unwrap();
+        cohesion::march(&e, &book).map(|r| r.map(|root| menu::decode(&b, root)))
+    };
+    let [a, s, w] = proposals(&c);
+    assert!(a.is_none() && s.is_none());
+    assert_eq!(
+        w.unwrap(),
+        [Act::Pursue(4), Act::Pursue(4), Act::Pursue(4), Act::Guard]
+    );
+    c.protected.push(3);
+    assert!(proposals(&c).iter().all(Option::is_none));
+    c.protected.clear();
+    c.orders[1].line.as_mut().unwrap().can_stop = true;
+    assert_eq!(
+        proposals(&c)[2].as_deref(),
+        Some([Act::Pursue(4), Act::Guard, Act::Pursue(4), Act::Guard].as_slice())
+    );
+    c.orders[0].line.as_mut().unwrap().step = Point(-1, SCALE);
+    assert!(Evidence::new(&b, &c).is_err());
+}
+
+#[test]
+fn a_reloading_leader_can_wait_only_until_its_next_shot_is_ready() {
+    let mut b = battle(2, 1);
+    let mut c = Context {
+        squads: vec![8, 8, 0],
+        ..Default::default()
+    };
+    b.actors[2].pos = Point(17 * SCALE, 10 * SCALE);
+    b.actors[1].pos = Point(12 * SCALE, 10 * SCALE);
+    for i in 0..2 {
+        let step = Point(11 * SCALE, 10 * SCALE);
+        c.orders.push(Orders {
+            line: Some(Line {
+                step,
+                spread: step,
+                lead: i == 1,
+                can_stop: true,
+            }),
+            ..Default::default()
+        });
+        weapon(&mut b, i, 2, 25);
+    }
+    for (ready, waiting) in [(0, false), (16, false), (17, true), (65, true), (0, false)] {
+        b.actors[1].ready = ready;
+        let e = Evidence::new(&b, &c).unwrap();
+        let book = Book::new(&e, 0).unwrap();
+        let wait = cohesion::march(&e, &book)[2];
+        assert_eq!(wait.is_some(), waiting, "ready {ready}");
+    }
+}

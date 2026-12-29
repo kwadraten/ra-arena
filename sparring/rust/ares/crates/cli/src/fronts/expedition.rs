@@ -7,7 +7,7 @@ use crate::params::P;
 
 pub(super) const ESCORT: usize = crate::navigation::corridors::TASK_ROUTE;
 const CONTROL: usize = ESCORT + 1;
-const MAIN: usize = ESCORT + 2;
+pub(super) const MAIN: usize = ESCORT + 2;
 const PRESSURE: usize = ESCORT + 3;
 const ARRIVAL_WINDOW: i32 = 144;
 impl Assignment {
@@ -73,7 +73,7 @@ fn rendezvous(
         })
         .min_by_key(|&p| (Some(p) != previous, p.d(middle), p))
 }
-fn weight(m: &Member, op: &Directive) -> i32 {
+pub(super) fn weight(m: &Member, op: &Directive) -> i32 {
     op.tank.map_or(0, |x| power(m.u, m.s, x))
 }
 fn ground(t: &Turn, m: &Member, p: Cell) -> bool {
@@ -168,21 +168,104 @@ struct Task {
     count: usize,
 }
 
+/// Soldiers walk.
+pub(super) fn foot(m: &Member) -> bool {
+    m.u.category == "infantry"
+}
+
+/// Where the riflemen of the escort go while the tanks are still being built.
+/// They need almost twice the time of the vehicle. When both left together,
+/// they were twenty-five cells behind as it began to unpack.
+fn van(t: &Turn, r: &crate::investment::RaceOrders) -> Option<Cell> {
+    if !t.policy.knobs.on("vanguard") {
+        return None;
+    }
+    r.escort?;
+    let toward = r.focus.or(t.map.atlas.opposite).unwrap_or(r.goal);
+    custody::screen(t, r.pad, toward, custody::YARD)
+}
+
 impl Commander {
+    pub(super) fn reserve_field(&mut self, t: &Turn, a: &mut Activity, free: &mut Vec<Member>) {
+        let Some(r) = a.race else { return };
+        let op = &t.intel.directive.operation;
+        if op.recall
+            || op.rush_defense.is_some()
+            || a.rear_alarm.is_some()
+            || t.intel.directive.trade.active()
+        {
+            return;
+        }
+        if r.scout {
+            if let Some(m) = free
+                .iter()
+                .filter(|m| {
+                    a.free_for_front(m.id)
+                        && scouting::score(t, m.u.code, m.u.category).is_some()
+                        && suitable(t, m, r.goal)
+                })
+                .min_by_key(|m| (m.u.pos.d(r.goal).isqrt() * 256 / m.s.speed.max(1), m.id))
+            {
+                a.assignments
+                    .insert(m.id, Assignment::new(Role::Scout, r.goal, 0, 0));
+                free.retain(|m| !a.assignments.contains_key(&m.id));
+            }
+            return;
+        }
+        self.assign_escort(t, a, free);
+    }
+
+    fn assign_escort(&mut self, t: &Turn, a: &mut Activity, free: &mut Vec<Member>) {
+        let op = &t.intel.directive.operation;
+        if let Some(goal) = op.escort {
+            self.detach(
+                t,
+                a,
+                free,
+                Task {
+                    goal,
+                    lane: ESCORT,
+                    count: op.split.escort,
+                },
+            );
+        }
+    }
+
     fn detach(&mut self, t: &Turn, a: &mut Activity, free: &mut Vec<Member>, job: Task) {
         let Task { goal, lane, count } = job;
         if count == 0 || !t.map.atlas.inside(goal) {
             return;
         }
         let op = &t.intel.directive.operation;
+        let field = a.field_escort().filter(|_| lane == ESCORT);
         let mut seats = free
             .iter()
             .copied()
-            .filter(|m| weight(m, op) > 0 && suitable(t, m, goal))
+            .filter(|m| {
+                a.free_for_front(m.id)
+                    && weight(m, op) > 0
+                    && suitable(t, m, goal)
+                    && is_ours(t, m.u)
+            })
             .collect::<Vec<_>>();
         let price = op.unit_price();
         let steady = t.policy.knobs.on("steady-posts") && lane == CONTROL;
         let mut limit = price * count as i32;
+        // Those who stayed with the vehicle are on the strength already.
+        if lane == ESCORT {
+            let held = a.assignments.iter().filter(|(_, job)| job.escort());
+            limit -= held
+                .filter_map(|(&id, _)| {
+                    let u = t.ids.get(id)?;
+                    Some(op.tank.map_or(0, |x| power(u, a.unit_profile(t, id, u), x)))
+                })
+                .sum::<i32>();
+            if limit <= 0 {
+                a.events.push("campaign_escort");
+                return;
+            }
+        }
+        let van = field.and_then(|r| van(t, &r));
         if steady && op.clear && op.risk <= price / 2 {
             // A real armored guard at the ore field already covers it.
             // A distant order to go there, a passing convoy or an infantry
@@ -205,13 +288,17 @@ impl Commander {
             }
         }
         seats.sort_by_key(|m| {
+            let ahead = van.filter(|_| foot(m));
+            let near = |p: Cell| p.d(goal) < 144 || ahead.is_some_and(|q| p.d(q) < 144);
             let prior = self
                 .stable
                 .get(&m.id)
-                .is_some_and(|r| r.1 == lane && r.2.d(goal) < 144);
+                .is_some_and(|r| r.1 == lane && near(r.2));
             let fit = weight(m, op);
+            let way = wings::contact(m, goal);
             (
-                wings::contact(m, goal) - i32::from(prior) * if steady { 320 } else { 180 }
+                ahead.map_or(way, |q| way.min(wings::contact(m, q)))
+                    - i32::from(prior) * if steady { 320 } else { 180 }
                     + i32::from(fit * 2 < price) * 128,
                 m.id,
             )
@@ -232,6 +319,18 @@ impl Commander {
         } else {
             None
         };
+        // A mixed opening column needs a real armoured lead. Infantry
+        // can pay the remaining strength, even if no third tank exists.
+        if field.is_some()
+            && let Some(i) = seats.iter().position(|m| TANK.contains(&m.u.code))
+        {
+            seats[..=i].rotate_right(1);
+        }
+        let limit_members = if field.is_some() {
+            crate::operations::ESCORT_LIMIT
+        } else {
+            count * 2 + 1
+        };
         let mut squad = Vec::new();
         let mut sent = 0;
         for m in seats {
@@ -244,7 +343,7 @@ impl Commander {
                 }
                 *budget -= value;
             }
-            if squad.len() > count * 2 {
+            if squad.len() >= limit_members {
                 break;
             }
             sent += value;
@@ -281,7 +380,8 @@ impl Commander {
         let meet = formation::center(&squad);
         let wide = squad.len() > 1 && squad.iter().any(|m| m.u.pos.d(meet) > 144);
         let escort = lane == ESCORT;
-        let direction = if escort && let Some(front) = a.expansion {
+        let direction = if escort && let Some(front) = a.expansion.or_else(|| field.map(|r| r.goal))
+        {
             Cell((front.0 - goal.0).signum(), (front.1 - goal.1).signum())
         } else {
             Cell(
@@ -302,12 +402,12 @@ impl Commander {
             let dest = if wait && t.map.walk(meet) {
                 meet
             } else {
-                screen
+                van.filter(|_| foot(m)).unwrap_or(screen)
             };
-            a.assignments.insert(
-                m.id,
-                Assignment::new(if wait { Role::Rally } else { Role::Patrol }, dest, i, lane),
-            );
+            let mut order =
+                Assignment::new(if wait { Role::Rally } else { Role::Patrol }, dest, i, lane);
+            order.focus = field.and_then(|r| r.focus);
+            a.assignments.insert(m.id, order);
         }
         free.retain(|m| !a.assignments.contains_key(&m.id));
         a.events.push(if escort {
@@ -337,10 +437,12 @@ impl Commander {
         }
         let air = a.rear_alarm.is_some()
             || t.intel.knowledge.enemies.values().any(|e| e.air > 0)
-            || t.intel
-                .targets
-                .iter()
-                .any(|g| g.enemy && (g.stats.air || g.stats.aircraft));
+            || t.intel.targets.iter().any(|g| {
+                let strict = crate::economy::flak::strict(t);
+                g.enemy
+                    && (g.stats.air || g.stats.aircraft)
+                    && (!strict || crate::economy::flak::raider(&g.stats, true))
+            });
         let mut count = free
             .iter()
             .filter(|m| air_range(m.s) > 0 && is_ours(t, m.u))
@@ -499,8 +601,13 @@ impl Commander {
         }) {
             return;
         }
+        let pending = if a.field_escort().is_some() {
+            0
+        } else {
+            op.split.escort
+        };
         let left = free.iter().map(|m| weight(m, op)).sum::<i32>()
-            - (op.split.escort + op.split.capture) as i32 * tank.price;
+            - (pending + op.split.capture) as i32 * tank.price;
         let Some((i, _)) = free
             .iter()
             .enumerate()
@@ -645,17 +752,8 @@ impl Commander {
                 .insert(m.id, Assignment::new(Role::Cover, pos, j, 0));
         }
         self.retain_yard_guard(t, a, &mut free);
-        if let Some(p) = op.escort {
-            self.detach(
-                t,
-                a,
-                &mut free,
-                Task {
-                    goal: p,
-                    lane: ESCORT,
-                    count: op.split.escort,
-                },
-            );
+        if a.field_escort().is_none() {
+            self.assign_escort(t, a, &mut free);
         }
         if !op.recall
             && let Some(p) = op.sector
@@ -679,11 +777,38 @@ impl Commander {
         if free.is_empty() {
             return;
         }
-        let reach = free
+        let mut reach = free
             .iter()
             .filter(|m| suitable(t, m, objective))
             .copied()
             .collect::<Vec<_>>();
+        // A road that somebody has to avoid still leads to the camp.
+        let marchers = free
+            .iter()
+            .filter(|m| ground(t, m, objective))
+            .copied()
+            .collect::<Vec<_>>();
+        let siege = self
+            .massing
+            .plan(t, &self.network, &marchers, objective, costs);
+        if let Some(order) = &siege {
+            massing::gather(a, &marchers, order, objective);
+            a.events.push(if order.storm.is_empty() {
+                "siege_gather"
+            } else {
+                "siege_storm"
+            });
+            if order.storm.is_empty() {
+                self.stats.wings.push(wings::assess(
+                    &reach,
+                    objective,
+                    t.policy.knobs.on("formation"),
+                ));
+                return;
+            }
+            reach.retain(|m| order.storm.contains(&m.id));
+        }
+        let reach = reach;
         let (joint, cohort) = coordinated(&reach, objective, op, t.policy.knobs.on("formation"));
         let fit = formation::fit(&free, objective);
         self.stats.mustering = cohort.len();
@@ -822,10 +947,12 @@ impl Commander {
         let overwhelming = ((!op.advancing && active_power >= 6000) || costs >= 10_000)
             && active_power >= costs.saturating_mul(5) / 4
             && joint * 2 >= costs;
-        let launch_ok = if op.advancing {
+        let launch_ok = if siege.is_some() {
+            true
+        } else if op.advancing {
             joint >= costs || supported || active_power >= sustain || overwhelming
         } else {
-            launch_frame_ok(t.w.frame, launch_frame, window_due)
+            launch_frame_ok(t.w.frame, launch_frame, window_due || op.riposte)
                 && active_power >= launch
                 && (joint >= costs || supported || overwhelming)
         };
@@ -870,7 +997,7 @@ impl Commander {
             self.camp = join.map(|site| (site, objective, now));
             a.events.push("campaign_assemble");
         }
-        let goal = join.unwrap_or(goal);
+        let goal = siege.map_or(join.unwrap_or(goal), |s| s.camp);
         if can {
             for _ in committed {
                 a.events.push("campaign_follow_through");
@@ -1013,6 +1140,14 @@ impl Commander {
                     .iter()
                     .enumerate()
                     .filter(|(_, p)| ground(t, m, **p))
+                    // A picket is one or two soldiers. The home guard must not
+                    // stand half a map away when the crowd arrives.
+                    .filter(|(j, p)| {
+                        m.core()
+                            || !t.policy.knobs.on("muster")
+                            || choke_loads[*j] < 2
+                            || p.d(t.w.home) <= 24 * 24
+                    })
                     .min_by_key(|(j, p)| (choke_loads[*j], m.u.pos.d(**p), *j))
                     .map(|(j, _)| j)
             {

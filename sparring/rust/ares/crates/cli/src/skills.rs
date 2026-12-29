@@ -10,6 +10,7 @@ use crate::{
 use ares_tasks::Actor;
 use std::collections::{BTreeMap, BTreeSet};
 mod crew;
+mod depot;
 mod field;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,7 @@ pub struct Manager {
     crew: crew::Crew,
     rides: BTreeMap<Actor, Ride>,
     healing: BTreeMap<Actor, Service>,
+    bay: BTreeMap<Actor, depot::Job>,
     risk: BTreeMap<Actor, Damage>,
     spiders: Vec<Cell>,
     cool: BTreeMap<Actor, u32>,
@@ -658,6 +660,11 @@ impl Manager {
         }
         self.rides(turn, tasks, out);
         self.crew.plan(turn, tasks, out);
+        if turn.policy.knobs.on("depot-repair") {
+            self.depot(turn, tasks, out);
+        } else {
+            self.bay.clear();
+        }
         self.service(turn, tasks, out);
         self.quarantine(turn, tasks, out);
         self.cover
