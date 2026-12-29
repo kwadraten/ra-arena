@@ -51,15 +51,49 @@ pub(super) fn ships(t: &Turn) -> usize {
     k.doubts.values().map(|d| d.ships).sum()
 }
 
-/// Sites against them that are missing. Two sites shoot down the first one
-/// before it has crossed the last ten cells and another house.
+/// First frame in which a site stands against missiles that nobody has seen
+/// yet. The first siege ship of a Soviet house fired between 13,000 and 14,800,
+/// and a site takes 700 frames.
+const ROOF: u32 = 11_500;
+
+/// Ships that shell the base with missiles or planes, as far as we know.
+///
+/// Four missiles take a war factory, and one such ship fires them within 200
+/// frames. In all six games that were not won on one map the first site stood
+/// 2,000 to 7,000 frames after the first missile, and it was the only one.
+pub(super) fn sieges(t: &Turn) -> usize {
+    if !t.policy.knobs.on("sea-roof") {
+        return 0;
+    }
+    let k = &t.intel.knowledge;
+    k.doubts.values().map(|d| d.sieges).sum()
+}
+
+/// Whether such a ship is to be expected although none was seen.
+fn foreseen(t: &Turn) -> bool {
+    t.policy.knobs.on("sea-roof")
+        && t.w.frame >= ROOF
+        && harbour::active(t)
+        && list(t.w.view, "players")
+            .iter()
+            .any(|p| p["own"] == false && p["defeated"] != true && soviet(text(p, "country")))
+}
+
+/// Sites that this many airships or siege ships are worth. Two sites shoot down
+/// the first one before it has crossed the last ten cells and another house. A
+/// volley has two missiles, and one site stops one of them.
+fn enough(ships: usize, foreseen: bool) -> usize {
+    match ships {
+        0 => usize::from(foreseen),
+        n => (n + 1).min(MOST),
+    }
+}
+
+/// Sites against them that are missing.
 fn missing(t: &Turn) -> usize {
     let sites = |b: &&Object| SITES.contains(&b.code);
     let standing = t.w.bases.iter().filter(sites).count();
-    match ships(t) {
-        0 => 0,
-        n => (n + 1).min(MOST).saturating_sub(standing),
-    }
+    enough(ships(t) + sieges(t), foreseen(t)).saturating_sub(standing)
 }
 
 /// A site without current does not shoot.
@@ -70,6 +104,11 @@ fn dark(t: &Turn) -> bool {
 /// Whether this comes before every other purchase.
 pub(super) fn urgent(t: &Turn, code: &str) -> bool {
     (SITES.contains(&code) || t.book.kind(code) == Kind::Power && dark(t)) && missing(t) > 0
+}
+
+/// Whether a finished site goes up at once.
+pub(crate) fn awaited(t: &Turn, code: &str) -> bool {
+    t.policy.knobs.on("sea-roof") && SITES.contains(&code) && missing(t) > 0
 }
 
 /// What to order against them.
@@ -119,9 +158,7 @@ pub(super) fn wanted(t: &Turn) -> usize {
         (!c.fixed && raider(&s, true) && !crate::knowledge::transient(&c.code))
             .then_some(i64::from(s.price))
     });
-    let ships = ships(t);
-    let fleet = if ships > 0 { (ships + 1).min(MOST) } else { 0 };
-    sites(known.sum()).max(fleet)
+    sites(known.sum()).max(enough(ships(t) + sieges(t), false))
 }
 
 #[cfg(test)]
@@ -162,13 +199,17 @@ mod tests {
         options: &[&str],
     ) -> (Vec<String>, bool) {
         let book = crate::rules::tests::compile(
-            "[VehicleTypes]\n1=ZEP\n[ZEP]\nCost=2000\nStrength=2000\nArmor=medium\nSpeed=5\nPrimary=Bomb\nBalloonHover=yes\nConsideredAircraft=yes\n\
+            "[VehicleTypes]\n1=ZEP\n2=DRED\n3=DEST\n[DRED]\nCost=2000\nStrength=800\nNaval=yes\n[DEST]\nCost=1000\nStrength=600\nNaval=yes\n[ZEP]\nCost=2000\nStrength=2000\nArmor=medium\nSpeed=5\nPrimary=Bomb\nBalloonHover=yes\nConsideredAircraft=yes\n\
              [InfantryTypes]\n1=JUMPJET\n[JUMPJET]\nCost=600\nStrength=125\nPrimary=Bomb\nJumpJet=yes\nConsideredAircraft=yes\n\
              [Bomb]\nDamage=250\nROF=50\nRange=2\nWarhead=HE\n[HE]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
              [BuildingTypes]\n1=GACNST\n2=NASAM\n3=GAPOWR\n4=GTGCAN\n[GACNST]\nConstructionYard=yes\n[NASAM]\nCost=1000\nIsBaseDefense=yes\n\
              [GAPOWR]\nCost=800\nPower=200\n[GTGCAN]\nCost=2000\nIsBaseDefense=yes",
         );
-        let category = if code == "ZEP" { "vehicle" } else { "infantry" };
+        let category = if code == "JUMPJET" {
+            "infantry"
+        } else {
+            "vehicle"
+        };
         let foe = serde_json::json!([{"id":"z","owner":"red","type":code,"category":category,"x":70,"y":20}]);
         let made =
             |c: &str, k: &str| serde_json::json!({"id":c,"kind":"produce","type":c,"category":k});
@@ -228,5 +269,23 @@ mod tests {
         assert_eq!(alarm("JUMPJET", 160, 0, 300, &[]), nothing);
         let off = ["--ablate", "airship"];
         assert_eq!(alarm("ZEP", 1_600, 0, 300, &off), nothing);
+    }
+
+    #[test]
+    fn a_siege_ship_that_left_sight_still_shells_the_base() {
+        let nothing = (Vec::<String>::new(), false);
+        let site = (vec!["NASAM".to_owned()], true);
+        assert_eq!(alarm("DRED", 1_600, 0, 300, &[]), site);
+        assert_eq!(alarm("DRED", 1_600, 1, 300, &[]), site);
+        assert_eq!(alarm("DRED", 1_600, 2, 300, &[]), nothing, "enough");
+        assert_eq!(alarm("DEST", 1_600, 0, 300, &[]), nothing, "no missiles");
+        let off = ["--ablate", "sea-roof"];
+        assert_eq!(alarm("DRED", 1_600, 0, 300, &off), nothing);
+    }
+
+    #[test]
+    fn one_site_stands_before_the_first_missile() {
+        assert_eq!((enough(0, false), enough(0, true)), (0, 1));
+        assert_eq!((enough(1, true), enough(9, false)), (2, MOST));
     }
 }

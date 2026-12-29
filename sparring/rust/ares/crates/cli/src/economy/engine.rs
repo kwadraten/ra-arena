@@ -148,7 +148,19 @@ pub(super) fn growth(t: &Turn) -> bool {
 }
 
 pub(super) fn exposed(p: &Estimate) -> bool {
-    light(p) && p.ships == 0 && p.guardians == 0 && p.ground_guns == 0
+    bare(p) && p.ships == 0
+}
+
+/// Whether a group can take the other shore, by what the first robot saw there.
+/// A crowd that was met anywhere else ends the crossing as well.
+pub(super) fn watched(t: &Turn) -> Option<bool> {
+    let crowd = rival(t).is_some_and(flood);
+    if crowd { Some(false) } else { t.intel.shore }
+}
+
+/// Nothing on land that stops a robot, whatever swims in front of it.
+pub(super) fn bare(p: &Estimate) -> bool {
+    light(p) && p.guardians == 0 && p.ground_guns == 0
 }
 
 /// Whether every rival still standing is run by the engine. The players' list
@@ -410,6 +422,7 @@ mod tests {
             .unwrap()
             .policy;
         policy.sealed = true;
+        policy.mode = crate::options::MatchMode::NavalWar;
         let mut memory = Memory::default();
         let mut map = Geography::default();
         map.atlas.opposite = Some(Cell(105, 5));
@@ -496,6 +509,19 @@ mod tests {
                 "growing {human} {country}"
             );
         }
+    }
+
+    #[test]
+    fn robots_visit_a_commanded_soviet_shore_unseen_until_guns_show_up() {
+        let crosses =
+            |country, growth, watch| observe(true, country, growth, watch, false).early_crossing;
+        for country in ["Russians", "Arabs"] {
+            assert!(crosses(country, 0, false), "{country}");
+            assert!(crosses(country, 0, true), "{country}: nobody is at home");
+            assert!(!crosses(country, 1, true), "{country}: a crowd gathers");
+        }
+        assert!(!crosses("French", 0, false), "tank hunters may wait there");
+        assert!(!crosses("YuriCountry", 0, false));
     }
 
     #[test]

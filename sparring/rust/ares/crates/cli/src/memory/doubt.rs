@@ -44,6 +44,9 @@ pub struct Doubt {
     /// Airships that were seen and not seen to fall. A contact in the air is
     /// forgotten after 144 frames, and they are on the way for thousands.
     pub ships: usize,
+    /// Ships that shell the shore with missiles or planes, remembered the same
+    /// way. They fire from twenty-five cells and leave sight after each volley.
+    pub sieges: usize,
 }
 
 /// What was lost in sight during this step.
@@ -54,6 +57,8 @@ pub(super) struct Losses {
     pub tanks: BTreeMap<String, usize>,
     /// Airships among them, by owner.
     pub ships: BTreeMap<String, usize>,
+    /// Siege ships among them, by owner.
+    pub sieges: BTreeMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -64,6 +69,7 @@ pub(super) struct Doubts {
     /// Tanks of each rival, and the price of one.
     fleets: BTreeMap<String, (crate::headcount::Headcount, i64)>,
     ships: BTreeMap<String, crate::headcount::Headcount>,
+    sieges: BTreeMap<String, crate::headcount::Headcount>,
 }
 
 /// Whether tanks are to be expected from somebody who showed none.
@@ -77,6 +83,18 @@ fn track(c: &Contact, b: &Book) -> bool {
 
 pub(super) fn ship(c: &Contact, b: &Book) -> bool {
     !c.fixed && crate::economy::flak::airship(&b.get(&c.code, &c.category, 0, None))
+}
+
+pub(super) fn siege(c: &Contact) -> bool {
+    !c.fixed && crate::airsea::BESIEGERS.contains(&c.code.as_str())
+}
+
+/// Whether something that such a ship has launched is in the air. It is seen
+/// over the own shore, long before anybody sees the ship.
+fn volley(w: &World, owner: &str) -> bool {
+    list(w.view, "enemies")
+        .iter()
+        .any(|e| text(e, "owner") == owner && ["DMISL", "HORNET"].contains(&text(e, "type")))
 }
 
 pub(crate) fn tank(c: &Contact, b: &Book) -> bool {
@@ -168,6 +186,13 @@ impl Doubts {
             let fallen = lost.ships.get(name).copied().unwrap_or(0);
             let ships = self.ships.entry(name.to_owned()).or_default();
             let ships = ships.update(w.frame, aloft, fallen);
+            let afloat = (k.contacts.iter())
+                .filter(|c| c.owner == name && c.seen == w.frame && siege(c))
+                .count()
+                .max(usize::from(volley(w, name)));
+            let sunk = lost.sieges.get(name).copied().unwrap_or(0);
+            let sieges = self.sieges.entry(name.to_owned()).or_default();
+            let sieges = sieges.update(w.frame, afloat, sunk);
             let soviet = crate::economy::soviet(text(p, "country"));
             result.insert(
                 name.to_owned(),
@@ -177,6 +202,7 @@ impl Doubts {
                     armored: expected(self.tracks.contains(name), soviet, w.frame),
                     fleet,
                     ships,
+                    sieges,
                 },
             );
         }

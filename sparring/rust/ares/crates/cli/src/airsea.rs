@@ -30,6 +30,7 @@ pub(crate) mod landing;
 mod naval;
 pub(crate) mod outing;
 mod pack;
+mod strand;
 pub(crate) mod swimmers;
 #[cfg(test)]
 mod tests;
@@ -582,6 +583,7 @@ pub struct AirSea {
     swimmers: swimmers::Swimmers,
     wing: wing::Wing,
     pack: pack::Pack,
+    strand: strand::Strand,
     frame: Option<u32>,
     live: BTreeMap<Actor, Mission>,
     cool: BTreeMap<Actor, u32>,
@@ -640,6 +642,10 @@ impl AirSea {
     /// Whether robots alone have failed on the other shore.
     pub(crate) fn repelled(&self) -> bool {
         self.landing.repelled()
+    }
+
+    pub(crate) fn shore(&self) -> Option<bool> {
+        self.landing.open()
     }
 
     /// Whether another carrier would only lie in front of a closed strait.
@@ -803,6 +809,7 @@ impl AirSea {
             tasks,
             out,
         );
+        self.strand.plan(t, tasks, out);
         pack::hunt(t, tasks, out);
         self.landing.plan(t, tasks, out);
         self.pack.plan(t, self.landing.shore(), tasks, out);

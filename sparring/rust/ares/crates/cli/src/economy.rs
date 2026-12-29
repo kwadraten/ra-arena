@@ -15,7 +15,7 @@ mod armor;
 mod clinic;
 mod counter;
 mod district;
-mod engine;
+pub(crate) mod engine;
 pub(crate) mod flak;
 mod focus;
 mod frugal;

@@ -108,6 +108,8 @@ struct Fleet {
     tanya: bool,
     /// Soldiers stand beside every derrick that is left.
     guarded: bool,
+    /// Robots are missing for a raid on a shore that has not beaten one yet.
+    raid: bool,
 }
 
 /// Cells between the first yard and a dock that its neighbour rule still allows.
@@ -255,6 +257,8 @@ fn raids(f: Fleet) -> bool {
 
 /// How urgent the only refinery is. Nothing else may touch the purse.
 const LIFELINE: i32 = 99;
+/// A site that stops missiles. Without it every house falls within 200 frames.
+const ROOF: i32 = 10;
 
 /// Dolphins that screen a larger fleet, and how many carriers it may have.
 const SCREEN: usize = 8;
@@ -379,6 +383,9 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         if !f.control && (!saves(f) || f.idle) {
             out.push((237, CONTROL));
         }
+        if f.raid && f.control {
+            out.push((242, ROBOT));
+        }
         // One yard builds a carrier in twelve hundred frames. Money that is left
         // over meanwhile does not have to wait for it.
         let spares = f.idle && f.robots < HOST;
@@ -469,14 +476,33 @@ pub(crate) fn rush(t: &Turn) -> bool {
         && (t.w.frame < RUSH || t.w.frame < 2 * RUSH && abroad(t) >= 3)
         && active(t)
         && if engine::adaptive(t) {
+            let bold = bold(t);
             crosses(
-                prior(t) && !(t.policy.knobs.on("fort-siege") && guardians(t)),
-                engine::inspected(t).map(engine::exposed),
+                (bold || prior(t)) && !(t.policy.knobs.on("fort-siege") && guardians(t)),
+                if bold && t.policy.knobs.on("hover-scout") {
+                    engine::watched(t)
+                } else if bold {
+                    engine::inspected(t).map(engine::bare)
+                } else {
+                    engine::inspected(t).map(engine::exposed)
+                },
                 abroad(t),
             )
         } else {
             engine::mechanical(t) && !(t.policy.knobs.on("fort-siege") && guardians(t))
         }
+}
+
+/// Whether robots go first although somebody commands the other side.
+///
+/// A Soviet house at sea has nothing that stops them early. It builds no tanks
+/// there, its flak hardly scratches them, no radiation harms them, and its
+/// submarines cannot follow them ashore. One such house spent its first 7,000
+/// credits on six submarines, which found a yard and five dolphins to sink.
+/// Where the full arsenal is allowed its factory does build tanks, and seven
+/// robots died among them.
+pub(crate) fn bold(t: &Turn) -> bool {
+    t.policy.knobs.on("hover-start") && !wings(t) && !engine::mechanical(t) && engine::soviets(t)
 }
 
 /// Robots beyond the home island. While they fight, more of them follow.
@@ -491,7 +517,10 @@ fn abroad(t: &Turn) -> usize {
 /// slowly than the purse could pay for them, and what is left buys a radar and
 /// the men who bring the houses down.
 fn raid(t: &Turn) -> bool {
-    rush(t) && t.policy.knobs.on("seal-raid") && t.policy.knobs.on("sea-commandos")
+    // A player's submarines and dogs met the men on the way. Without them the
+    // 3,000 credits became five more robots, and six of eight games were won
+    // instead of three.
+    rush(t) && !bold(t) && t.policy.knobs.on("seal-raid") && t.policy.knobs.on("sea-commandos")
 }
 
 /// Observed anti-armor infantry with covering guns warrant bombardment.
@@ -558,7 +587,7 @@ fn missing(t: &Turn) -> Option<Kind> {
     }
     let steps = if raid(t) {
         &RAID[..]
-    } else if rush(t) {
+    } else if rush(t) && !surplus(t) {
         &CHAIN[..4]
     } else {
         &CHAIN[..]
@@ -570,6 +599,23 @@ fn missing(t: &Turn) -> Option<Kind> {
             count_kind(t.w, t.book, k) == 0
         }
     })
+}
+
+/// Credits from which the yard goes on with the chain while the factory turns out
+/// robots. One of them costs 600 and takes 500 frames, less than the ore brings
+/// in. In both crossings that failed 2,500 credits had been lying idle, and the
+/// first dolphin came after the first dreadnought.
+const SURPLUS: i32 = 1_700;
+
+/// Whether the early crossing leaves money over. What is begun is finished.
+fn surplus(t: &Turn) -> bool {
+    t.policy.knobs.on("rush-surplus")
+        && bold(t)
+        && t.w.count(&[CONTROL]) > 0
+        && (t.w.cash.is_some_and(|c| c >= SURPLUS)
+            || list(t.w.view, "production")
+                .iter()
+                .any(|q| CHAIN[4..].contains(&t.book.kind(text(q, "type")))))
 }
 
 /// Whether the next yard would only follow the last ones to the ground.
@@ -591,6 +637,14 @@ fn sites(t: &Turn) -> Option<usize> {
         .filter(|a| a["kind"] == "place" && crate::knowledge::PORT_CODES.contains(&text(a, "type")))
         .count();
     Some(listed.max(offered))
+}
+
+/// Whether the island has no yard and knows no place for one.
+pub(crate) fn grounded(t: &Turn) -> bool {
+    active(t)
+        && t.w.count(crate::knowledge::PORT_CODES) == 0
+        && count_kind(t.w, t.book, Kind::Barracks) > 0
+        && sites(t) == Some(0)
 }
 
 /// The open water that a base without a yard should grow to.
@@ -829,7 +883,8 @@ fn fleet(t: &Turn) -> Fleet {
             !c.fixed
                 && t.w.frame.saturating_sub(c.seen) < 3600
                 && crate::airsea::BESIEGERS.contains(&c.code.as_str())
-        });
+        })
+        || flak::sieges(t) > 0;
     let fort = fort(t);
     let horde = if engine::adaptive(t) {
         t.intel.knowledge.enemies.values().any(engine::flood)
@@ -953,6 +1008,9 @@ fn fleet(t: &Turn) -> Fleet {
             }),
         horde,
         guarded: crate::airsea::outing::guarded(t).is_some(),
+        raid: t.policy.knobs.on("small-raid")
+            && !t.intel.repelled
+            && n(ROBOT) < crate::airsea::landing::RAID,
         eye: !t.policy.knobs.on("sea-eye") || n(EYE) > 0,
         sky: t
             .intel
@@ -1308,6 +1366,9 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str) -> Option<i32> {
     if rush(t) && [ROBOT, CONTROL].contains(&code) {
         return Some(9);
     }
+    if active(t) && flak::urgent(t, code) {
+        return Some(ROOF);
+    }
     if (crate::airsea::TRANSPORT.contains(&code) || t.book.has_role(code, Role::Engineer))
         && active(t)
         && fetches(t) > 0
@@ -1353,6 +1414,7 @@ fn rank(
             9
         }
         COMMANDO => 5,
+        ROBOT if f.raid && f.dolphins >= 2 => 8,
         EYE if f.blind => 9,
         JET if f.siege > 0 => 9,
         CANNON => 8,
@@ -1390,6 +1452,9 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
     if lifeline::cut(t) {
         return lifeline::keeps(t, code) || m.imminent && landed(t) || code == HUNTER && overrun(t);
     }
+    if flak::urgent(t, code) {
+        return true;
+    }
     // They cannot cross, and three are enough against planes.
     if crate::airsea::FERRY_SUPPORT.contains(&code) {
         let f = fleet(t);
@@ -1424,6 +1489,11 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
             || code == COMMANDO && raid(t) && fleet(t).commandos < SWIMMERS
             || (CHAIN[..4].contains(&kind) || raid(t) && RAID.contains(&kind)) && have(kind) == 0
             || t.book.has_role(code, Role::Miner) && m.active < 2
+            || surplus(t) && missing(t) == Some(kind)
+            // A derrick returns twice the price of the man at once.
+            || t.book.has_role(code, Role::Engineer)
+                && bold(t)
+                && t.policy.knobs.on("rush-wells")
             || SCOUT.contains(&code) && t.w.count(SCOUT) == 0
             || t.book.role(code) == Role::Mcv;
     }
@@ -2343,6 +2413,132 @@ mod tests {
         assert!(crosses(false, Some(true), 0), "an open shore");
         assert!(crosses(true, Some(false), 3), "they are over already");
         assert!(!crosses(false, Some(false), 3));
+    }
+
+    /// What a base with a war factory and a control centre, but no yard, still
+    /// orders at frame 6,000 against a rival nobody has seen.
+    fn rushed(
+        who: (bool, &str),
+        cash: i32,
+        built: Option<&str>,
+        switches: &[&str],
+    ) -> Vec<&'static str> {
+        let mode = crate::options::MatchMode::NavalWar;
+        crossed(who, mode, cash, built, switches, None).expect("robots go first")
+    }
+
+    fn crossed(
+        (human, country): (bool, &str),
+        mode: crate::options::MatchMode,
+        cash: i32,
+        built: Option<&str>,
+        switches: &[&str],
+        shore: Option<bool>,
+    ) -> Option<Vec<&'static str>> {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=ROBO\n[InfantryTypes]\n1=ENGINEER\n2=GHOST\n\
+             [BuildingTypes]\n1=GACNST\n2=GAREFN\n3=GAPOWR\n4=GAPILE\n5=GAWEAP\n6=GAROBO\n7=GAYARD\n8=GAAIRC\n9=GATECH\n\
+             [ROBO]\nStrength=180\nCost=600\n[ENGINEER]\nCost=500\nEngineer=yes\n[GHOST]\nCost=1000\n\
+             [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n\
+             [GAREFN]\nStrength=900\nCost=2000\nRefinery=yes\nDockUnload=yes\nNumberOfDocks=1\nPower=-50\n\
+             [GAPOWR]\nStrength=750\nCost=800\nPower=200\n\
+             [GAPILE]\nStrength=500\nCost=500\nFactory=InfantryType\n\
+             [GAWEAP]\nStrength=1000\nCost=2000\nFactory=UnitType\n\
+             [GAROBO]\nStrength=600\nCost=600\nPower=-100\n\
+             [GAYARD]\nStrength=1000\nCost=1000\nNaval=yes\nFactory=UnitType\n\
+             [GAAIRC]\nStrength=600\nCost=1000\nRadar=yes\n\
+             [GATECH]\nStrength=500\nCost=2000\n",
+        );
+        let houses: Vec<_> = ["GACNST", "GAREFN", "GAPOWR", "GAPILE", "GAWEAP", "GAROBO"]
+            .iter()
+            .zip(0..)
+            .map(|(code, i)| {
+                serde_json::json!({"id":code,"type":code,"category":"building","x":5,"y":5 + 5 * i,"health":100})
+            })
+            .collect();
+        let queue: Vec<_> = (built.iter())
+            .map(|c| serde_json::json!({"type":c,"category":"building","state":"building","progress":40}))
+            .collect();
+        let v = serde_json::json!({"tick":375,"frame":6_000,"rally":[5,5],"units":[],"actions":[],
+            "buildings":houses,"neutralBuildings":[],"production":queue,"enemies":[],"terrain":[],
+            "players":[{"own":true,"name":"me","human":true},
+                {"own":false,"name":"foe","country":country,"human":human}],
+            "economy":{"credits":cash,"powerOutput":400,"powerDrain":150}});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = Opening::Island;
+        intel.shore = shore;
+        let mut policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        policy.sealed = true;
+        policy.mode = mode;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        if !rush(&t) {
+            return None;
+        }
+        let m = Investment::default();
+        ["GAYARD", "GAAIRC", "GATECH", "ENGINEER", "GHOST"]
+            .into_iter()
+            .filter(|c| keeps(&t, &m, c))
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    #[test]
+    fn robots_go_first_only_where_the_enemy_builds_no_tanks() {
+        use crate::options::MatchMode::{NavalWar, Standard};
+        let first = |human, country, mode, switches: &[&str], shore| {
+            crossed((human, country), mode, 900, None, switches, shore).is_some()
+        };
+        assert!(first(true, "Arabs", NavalWar, &[], None));
+        assert!(
+            !first(true, "Arabs", Standard, &[], None),
+            "tanks over there"
+        );
+        assert!(!first(true, "Americans", NavalWar, &[], None));
+        assert!(
+            first(false, "Arabs", Standard, &[], None),
+            "an engine sleeps"
+        );
+        assert!(!first(
+            true,
+            "Arabs",
+            NavalWar,
+            &["--ablate", "hover-start"],
+            None
+        ));
+        // What the first robot saw decides from then on.
+        assert!(first(true, "Arabs", NavalWar, &[], Some(true)));
+        assert!(!first(true, "Arabs", NavalWar, &[], Some(false)));
+        let blind = ["--ablate", "hover-scout"];
+        assert!(first(true, "Arabs", NavalWar, &blind, Some(false)));
+    }
+
+    #[test]
+    fn an_early_crossing_spends_what_the_factory_leaves_over() {
+        let bot = (true, "Arabs");
+        assert_eq!(rushed(bot, 2_500, None, &[]), ["GAYARD", "ENGINEER"]);
+        assert_eq!(rushed(bot, 900, None, &[]), ["ENGINEER"], "robots first");
+        // A yard that is begun is finished with the money that comes in.
+        assert_eq!(
+            rushed(bot, 100, Some("GAYARD"), &[]),
+            ["GAYARD", "ENGINEER"]
+        );
+        let off = ["--ablate", "rush-surplus", "--ablate", "rush-wells"];
+        assert!(rushed(bot, 2_500, None, &off).is_empty());
+        // Against an engine the men swim along, and nothing else changes.
+        assert!(!rushed((false, "Arabs"), 2_500, None, &[]).contains(&"GAYARD"));
     }
 
     #[test]

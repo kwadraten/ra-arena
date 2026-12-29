@@ -372,6 +372,7 @@ impl Bot {
         }
         intel.lurker = self.lurker.observe(&w, &self.book, &intel);
         intel.repelled = self.policy.knobs.on("landing-memory") && self.airsea.repelled();
+        intel.shore = self.airsea.shore();
         intel.becalmed = self.airsea.becalmed();
         if self.policy.knobs.on("seal-wave") {
             intel.crowd = self.airsea.crowd(w.frame);

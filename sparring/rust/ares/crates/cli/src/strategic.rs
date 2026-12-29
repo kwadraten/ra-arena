@@ -139,6 +139,8 @@ pub struct Intel<'a> {
     pub lurker: crate::lurker::Advice,
     /// Groups of robots were lost on the other shore.
     pub repelled: bool,
+    /// Whether a group of robots can take the other shore, once one was there.
+    pub shore: Option<bool>,
     /// No carrier gets within reach of an enemy house.
     pub becalmed: bool,
     /// Enemy riflemen that were seen together lately.
@@ -372,6 +374,7 @@ impl<'a> Intel<'a> {
             projectiles,
             lurker: Default::default(),
             repelled: false,
+            shore: None,
             becalmed: false,
             crowd: 0,
             timers: timers.len(),
