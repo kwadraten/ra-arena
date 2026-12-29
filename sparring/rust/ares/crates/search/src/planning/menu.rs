@@ -1,5 +1,6 @@
 //! Compact action vectors always index a current, caller-supplied legal menu.
-//! Non-critical actors retain only their own five-script portfolio.
+//! Non-critical actors retain their five individual scripts. A fixed squad
+//! root can use other legal steps only as a whole, never as solo variations.
 use super::{
     evidence::{Ability, Evidence},
     formation::{self, Pair},

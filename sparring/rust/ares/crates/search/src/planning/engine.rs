@@ -19,6 +19,7 @@ enum Stage {
     Expanded,
     Joint,
     Rotation,
+    March(usize),
     Continuation,
 }
 
@@ -59,12 +60,17 @@ impl Engine<'_> {
             Stage::Seed => self.result.seed_nodes += 1,
             Stage::Group => self.result.group_nodes += 1,
             Stage::Individual => self.result.individual_nodes += 1,
-            Stage::Expanded | Stage::Continuation | Stage::Joint | Stage::Rotation => {
-                self.result.expanded_nodes += 1
-            }
+            Stage::Expanded
+            | Stage::Continuation
+            | Stage::Joint
+            | Stage::March(_)
+            | Stage::Rotation => self.result.expanded_nodes += 1,
         }
         self.stats.depth = self.stats.depth.max(p.depth());
-        if matches!(stage, Stage::Joint | Stage::Rotation) {
+        if let Stage::March(index) = stage {
+            self.stats.march[index] += 1;
+        }
+        if matches!(stage, Stage::Joint | Stage::March(_) | Stage::Rotation) {
             self.stats.joint += 1;
         }
         if matches!(stage, Stage::Rotation) {
@@ -136,6 +142,7 @@ impl Engine<'_> {
                 Stage::Expanded => "expanded",
                 Stage::Joint => "joint",
                 Stage::Rotation => "rotation",
+                Stage::March(index) => ["advance", "spread", "wait"][index],
                 Stage::Continuation => "continuation",
             };
             self.kites = events.kites;
@@ -658,19 +665,23 @@ pub(super) fn run(e: &Evidence, cfg: Budget) -> Result<Forecast, &'static str> {
     } else {
         (cap / 6).min(book.pairs.len() + 2)
     };
+    let march = super::cohesion::march(e, &book);
+    let slots = march.iter().flatten().count().min(cap / 6);
     engine.limit = if e.c.multistep {
         first
     } else {
-        first - final_slots
+        first - final_slots - slots
     };
     engine.expand();
     engine.pairs();
     engine.scripts(false);
-    engine.limit = cap - final_slots;
+    // Keep the ordinary seeds, free actors and relief pass intact. Budget
+    // joint advances against the tail of the speculative continuation pass.
+    engine.limit = (cap - final_slots).saturating_sub(slots);
     if e.c.multistep {
         engine.deepen();
     }
-    engine.limit = cap;
+    engine.limit = cap - slots;
     if final_slots > 0 {
         engine.rotate(false);
         if e.c.multistep {
@@ -684,13 +695,35 @@ pub(super) fn run(e: &Evidence, cfg: Budget) -> Result<Forecast, &'static str> {
         engine.scripts(false);
         engine.pairs();
     }
+    // Evaluate fixed joint roots last so a subsequent local search cannot
+    // split the formation or copy a non-free step into a different script.
+    engine.limit = cap;
+    let before_march = engine.best;
+    // Movement lasts one decision, then resume the original fire script.
+    // Only the current orders are submitted. No permanent pause on re-entry.
+    if !engine.full() {
+        let attack = book.scripts[0];
+        for (index, root) in march.into_iter().enumerate() {
+            if let Some(root) = root {
+                let next = if e.c.multistep { attack } else { root };
+                engine.test(
+                    Path {
+                        root,
+                        next,
+                        later: next,
+                    },
+                    Stage::March(index),
+                );
+            }
+        }
+    }
     let p = engine.best;
-    for (stat, root) in engine.stats.cohesion.iter_mut().zip(joint.into_iter()) {
+    for (stat, root) in engine.stats.cohesion.iter_mut().zip(joint) {
         if let Some(root) = root {
-            for i in 0..e.b.menus.len() {
-                if root[i] != book.scripts[0][i] {
+            for (i, &code) in root.iter().enumerate().take(e.b.menus.len()) {
+                if code != book.scripts[0][i] {
                     stat[0] += 1;
-                    stat[1] += usize::from(root[i] == p.root[i]);
+                    stat[1] += usize::from(code == p.root[i]);
                 }
             }
         }
@@ -708,7 +741,16 @@ pub(super) fn run(e: &Evidence, cfg: Budget) -> Result<Forecast, &'static str> {
     let next = menu::decode(e.b, p.next);
     let later = menu::decode(e.b, p.later);
     let hints = memory::remember(e.b, e.c, &next, &later);
+    let mut brakes = Vec::new();
+    if p != before_march {
+        for (i, act) in engine.result.plan.iter().enumerate() {
+            if *act == Act::Guard && p.root[i] != book.scripts[0][i] {
+                brakes.push(i);
+            }
+        }
+    }
     Ok(Forecast {
+        brakes,
         handoffs,
         decision: engine.result,
         next,

@@ -105,7 +105,11 @@ impl<'a> Evidence<'a> {
             || (!c.orders.is_empty() && c.orders.len() != b.menus.len())
             || c.orders
                 .iter()
-                .filter_map(|o| o.post)
+                .flat_map(|o| {
+                    o.post
+                        .into_iter()
+                        .chain(o.line.into_iter().flat_map(|l| [l.step, l.spread]))
+                })
                 .any(|Point(x, y)| !(0..512 * SCALE).contains(&x) || !(0..512 * SCALE).contains(&y))
             || c.protected.len() > n
             || c.previous.len() > MAX_FRIENDS * 16

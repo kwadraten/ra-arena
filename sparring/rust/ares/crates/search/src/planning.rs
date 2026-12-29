@@ -17,10 +17,20 @@ mod simulation;
 #[cfg(test)]
 mod tests;
 
+/// Short-lived geometric targets. They grant no movement rights.
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub step: Point,
+    pub spread: Point,
+    pub lead: bool,
+    pub can_stop: bool,
+}
+
 /// Optional permissions from this observation's existing front assignments.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Orders {
     pub post: Option<Point>,
+    pub line: Option<Line>,
     pub mutual_fire: bool,
 }
 
@@ -358,6 +368,8 @@ pub struct Stats {
     pub rotations: usize,
     pub unsupported_fire_cost: i64,
     pub cohesion: [[usize; 2]; 2],
+    /// Distinct joint roots evaluated for advance, fan-out and wait.
+    pub march: [usize; 3],
     pub rotated: usize,
     pub screened: usize,
     /// Best fully evaluated path proposed by the dedicated formation pass.
@@ -375,6 +387,8 @@ pub struct Forecast {
     /// Disjoint (departing actor, relief actor) pairs at the current decision.
     /// A caller should commit or preempt both orders together.
     pub handoffs: Vec<(usize, usize)>,
+    /// Indices whose stationary Guard simulation needs a Stop, not area patrol.
+    pub brakes: Vec<usize>,
     pub next: Vec<Act>,
     pub later: Vec<Act>,
     pub hints: Vec<Hint>,

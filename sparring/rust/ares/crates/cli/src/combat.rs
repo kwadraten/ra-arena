@@ -953,7 +953,7 @@ fn simulate_scene<'a>(
         &b,
         scene.budget,
         &inputs,
-        &bindings,
+        &mut bindings,
         &mut report.forecast,
     ) {
         Ok(d) => d,

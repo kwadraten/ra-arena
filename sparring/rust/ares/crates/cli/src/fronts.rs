@@ -22,6 +22,7 @@ mod expedition;
 mod firing;
 mod flank;
 mod formation;
+pub(crate) use formation::firing_line;
 mod line;
 mod mass;
 mod origins;
@@ -1614,6 +1615,12 @@ impl Assignment {
     }
     pub(crate) fn escort(&self) -> bool {
         self.lane == expedition::ESCORT && self.role == Role::Patrol
+    }
+    pub(crate) fn advancing(self) -> bool {
+        !self.gather
+            && !self.hard_trade
+            && !self.bypass
+            && matches!(self.role, Role::Intercept | Role::Advance | Role::Sweep)
     }
     pub(crate) fn combat_post(&self) -> Option<Cell> {
         // A rally slot ceases to be the objective once an intercept is released.

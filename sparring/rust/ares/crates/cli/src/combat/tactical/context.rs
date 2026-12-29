@@ -475,6 +475,42 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
             }
         }
     }
+    if c.joint && flags.on("squads") && flags.on("formation") && flags.on("squad-march") {
+        let mut lines = BTreeMap::<_, Vec<_>>::new();
+        for (i, f) in input.slots.iter().enumerate() {
+            if c.squads[i] == 0
+                || c.protected.contains(&i)
+                || !f.stats.speed.is_positive()
+                || f.stats.naval
+                || input.tasks.braced.contains(&f.id)
+                || input.tasks.site_defense.contains_key(&f.id)
+                || !input.tasks.assignments[&f.id].advancing()
+                || miners::active(t, f)
+            {
+                continue;
+            }
+            let Act::Pursue(j) = b.menus[i].scripts[0] else {
+                continue;
+            };
+            if !t.w.enemy(input.objects[j].id)
+                || !b.actors[j].mobile
+                || input.profiles[j].air
+                || b.hit(i, j).damage == 0
+            {
+                continue;
+            }
+            lines.entry(c.squads[i]).or_default().push((
+                i,
+                f.id,
+                f.u,
+                f.stats,
+                input.objects[j].pos,
+            ));
+        }
+        for members in lines.values().filter(|v| v.len() > 1) {
+            crate::fronts::firing_line(members, &mut c.orders);
+        }
+    }
     // Borrow the nearest exposed file for this rollout only. Unassigned
     // pairs use a scene-local tag outside the real u32 squad namespace.
     if c.formation && t.map.atlas.oil_only {
