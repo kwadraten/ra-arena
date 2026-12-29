@@ -42,6 +42,8 @@ pub struct Activity {
     pub race: Option<crate::investment::RaceOrders>,
     /// The yard on wheels, and how soon it is shot at if its guards will lose.
     pub haul: Option<crate::investment::Haul>,
+    /// A yard that has just landed and still waits for its first gun.
+    pub landing: Option<Cell>,
     pub peril: Option<i32>,
     /// One opening budget per observation, shared by every consumer.
     pub wave: std::cell::OnceCell<Option<WaveGoal>>,

@@ -30,7 +30,7 @@ mod muster;
 pub(crate) mod specialist;
 pub(crate) use armor::{believed, stops_tanks};
 pub(crate) use engine::{Reply, conscripts, mechanical, response, soviet, soviets};
-pub(crate) use frugal::calm;
+pub(crate) use frugal::{calm, remote};
 pub(crate) use muster::{WaveGoal, wave_opposition};
 mod schedule;
 pub(crate) mod site;
@@ -680,6 +680,7 @@ pub fn plan<'a>(
                 let code = text(a, "type");
                 placement(turn, market, layout.as_ref(), shore, code, p)
                     + district::bias(turn, market, code, p)
+                    + market.landing_site(turn, code, p)
                     + tasks.screen.bias(turn, code, p)
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)

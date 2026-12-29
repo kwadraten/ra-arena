@@ -22,7 +22,7 @@ const SPACE: i32 = 3;
 const BACK: i32 = 6;
 
 /// Cells around the enemy seat in which somebody belongs to its guard.
-const FIELD: i32 = 22;
+const FIELD: i32 = 30;
 /// Frames for which a soldier who left sight is taken to be there still.
 const FRESH: u32 = 4_000;
 /// The largest group that is ready before the first siege ship sails.
@@ -116,10 +116,13 @@ impl Watch {
             Some(c) => g.seen == now || !t.map.visible(c),
             None => now.saturating_sub(g.seen) < FRESH,
         });
+        let guards: Vec<_> = self.guards.values().map(|g| (g.stats, g.health)).collect();
+        let need = quorum(t.book.get(ROBOT, "vehicle", 0, None), &guards);
+        // A crowd settles it even if it keeps the robot out of sight of every
+        // house. An empty beach says nothing before a house was seen.
+        self.closed |= need.is_none();
         if self.met {
-            let guards: Vec<_> = self.guards.values().map(|g| (g.stats, g.health)).collect();
-            self.need = quorum(t.book.get(ROBOT, "vehicle", 0, None), &guards);
-            self.closed |= self.need.is_none();
+            self.need = need;
         }
         self.eye
     }

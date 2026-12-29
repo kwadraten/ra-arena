@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 const REACH: i32 = 11;
 /// Cells around a yard in which a visible gun explains the damage.
 const GUN: i32 = 9;
+/// Cells from which the largest ship shells a yard.
+const SHELL: i32 = 28;
 /// Frames after the last hit for which the ship is taken to lie there still.
 const FRESH: u32 = 1_200;
 /// Frames for which a sunk yard tells something about the next one.
@@ -35,6 +37,8 @@ pub struct Advice {
 struct Yard {
     hp: i32,
     hit: Option<u32>,
+    /// The last hit by a ship in sight, and where that ship lay.
+    seen: Option<(u32, Cell)>,
 }
 
 #[derive(Default)]
@@ -60,14 +64,20 @@ fn pause(sunk: usize) -> u32 {
 
 impl Lurker {
     /// `yards` lists each yard with its health and whether a visible gun
-    /// explains a loss of it.
-    fn track(&mut self, yards: &[(Cell, i32, bool)], shots: &[Cell], now: u32) {
+    /// explains a loss of it. `ships` are the armed enemy ships in sight.
+    fn track(&mut self, yards: &[(Cell, i32, bool)], ships: &[Cell], shots: &[Cell], now: u32) {
         for &(at, hp, explained) in yards {
             let old = self.yards.get(&at).copied();
+            let ship = (ships.iter().copied())
+                .filter(|&p| near(p, at, SHELL))
+                .min_by_key(|&p| (p.d(at), p));
+            let seen = (old.is_some_and(|y| hp < y.hp).then_some(now))
+                .zip(ship)
+                .or(old.and_then(|y| y.seen));
             let hit = old.is_some_and(|y| hp < y.hp) && !explained;
             let last = old.and_then(|y| y.hit);
             let hit = if hit { Some(now) } else { last };
-            self.yards.insert(at, Yard { hp, hit });
+            self.yards.insert(at, Yard { hp, hit, seen });
             let Some(when) = hit.filter(|&f| now.saturating_sub(f) <= FRESH) else {
                 continue;
             };
@@ -96,8 +106,14 @@ impl Lurker {
             let Some(y) = self.yards.remove(&p) else {
                 continue;
             };
-            if y.hp <= LOW && y.hit.is_some_and(|f| now.saturating_sub(f) <= FRESH) {
+            let fresh = |f: u32| now.saturating_sub(f) <= FRESH;
+            if y.hp <= LOW && y.hit.is_some_and(fresh) {
                 let from = self.lair.map_or(p, |x| x.1);
+                self.sunk.push((now, from));
+            } else if let Some((f, from)) = y.seen
+                && y.hp <= LOW
+                && fresh(f)
+            {
                 self.sunk.push((now, from));
             }
         }
@@ -114,7 +130,7 @@ impl Lurker {
         }
     }
 
-    pub fn observe(&mut self, w: &World, book: &Book, intel: &Intel) -> Advice {
+    pub fn observe(&mut self, w: &World, book: &Book, intel: &Intel, known: bool) -> Advice {
         let explained = |at: Cell| {
             intel.targets.iter().any(|e| {
                 let siege = crate::airsea::BESIEGERS.contains(&e.object.code);
@@ -130,7 +146,11 @@ impl Lurker {
                 (at, b.hp.unwrap_or(100), explained(at))
             })
             .collect();
-        self.track(&yards, &intel.projectiles, w.frame);
+        let ships: Vec<Cell> = (intel.targets.iter())
+            .filter(|e| known && e.enemy && e.stats.naval && e.danger > 0)
+            .map(|e| e.center())
+            .collect();
+        self.track(&yards, &ships, &intel.projectiles, w.frame);
         self.advice(w.frame)
     }
 }
@@ -144,34 +164,39 @@ mod tests {
     #[test]
     fn the_torpedo_betrays_the_tube() {
         let mut l = Lurker::default();
-        l.track(&[(YARD, 100, false)], &[], 0);
-        l.track(&[(YARD, 100, false)], &[Cell(56, 50)], 16);
+        l.track(&[(YARD, 100, false)], &[], &[], 0);
+        l.track(&[(YARD, 100, false)], &[], &[Cell(56, 50)], 16);
         assert_eq!(l.advice(16).lair, None, "nothing was hit yet");
-        l.track(&[(YARD, 90, false)], &[Cell(53, 50)], 32);
+        l.track(&[(YARD, 90, false)], &[], &[Cell(53, 50)], 32);
         assert_eq!(l.advice(32).lair, Some(Cell(53, 50)));
-        l.track(&[(YARD, 90, false)], &[Cell(57, 50), Cell(80, 80)], 160);
+        l.track(
+            &[(YARD, 90, false)],
+            &[],
+            &[Cell(57, 50), Cell(80, 80)],
+            160,
+        );
         assert_eq!(l.advice(160).lair, Some(Cell(57, 50)), "farther out");
-        l.track(&[(YARD, 80, false)], &[Cell(52, 50)], 176);
+        l.track(&[(YARD, 80, false)], &[], &[Cell(52, 50)], 176);
         assert_eq!(l.advice(176).lair, Some(Cell(57, 50)));
-        l.track(&[(YARD, 80, false)], &[], 176 + FRESH + 1);
+        l.track(&[(YARD, 80, false)], &[], &[], 176 + FRESH + 1);
         assert_eq!(l.advice(177 + FRESH).lair, None, "it has left");
     }
 
     #[test]
     fn a_visible_gun_needs_no_guess() {
         let mut l = Lurker::default();
-        l.track(&[(YARD, 100, true)], &[], 0);
-        l.track(&[(YARD, 20, true)], &[Cell(56, 50)], 16);
-        l.track(&[], &[], 32);
+        l.track(&[(YARD, 100, true)], &[], &[], 0);
+        l.track(&[(YARD, 20, true)], &[], &[Cell(56, 50)], 16);
+        l.track(&[], &[], &[], 32);
         assert_eq!(l.advice(32), Advice::default());
     }
 
     #[test]
     fn a_yard_that_was_sold_whole_is_no_grave() {
         let mut l = Lurker::default();
-        l.track(&[(YARD, 100, false)], &[], 0);
-        l.track(&[(YARD, 95, false)], &[], 16);
-        l.track(&[], &[], 32);
+        l.track(&[(YARD, 100, false)], &[], &[], 0);
+        l.track(&[(YARD, 95, false)], &[], &[], 16);
+        l.track(&[], &[], &[], 32);
         assert!(l.advice(32).graves.is_empty());
     }
 
@@ -179,9 +204,9 @@ mod tests {
     fn the_second_grave_stops_the_building_for_a_while() {
         let mut l = Lurker::default();
         let mut sink = |at: u32| {
-            l.track(&[(YARD, 100, false)], &[], at);
-            l.track(&[(YARD, 10, false)], &[], at + 16);
-            l.track(&[], &[], at + 32);
+            l.track(&[(YARD, 100, false)], &[], &[], at);
+            l.track(&[(YARD, 10, false)], &[], &[], at + 16);
+            l.track(&[], &[], &[], at + 32);
             (l.advice(at + 32), l.advice(at + 32 + pause(2)))
         };
         let (first, _) = sink(1_000);
@@ -189,7 +214,27 @@ mod tests {
         let (second, later) = sink(3_000);
         assert!(second.waits && !later.waits);
         assert_eq!((pause(3), pause(4), pause(9)), (4_800, 9_600, 9_600));
-        l.track(&[], &[], 3_100 + MEMORY);
+        l.track(&[], &[], &[], 3_100 + MEMORY);
         assert!(l.advice(3_100 + MEMORY).graves.is_empty(), "forgotten");
+    }
+
+    #[test]
+    fn yards_that_a_ship_in_sight_has_sunk_count_as_well() {
+        let sink = |ships: &[Cell]| {
+            let mut l = Lurker::default();
+            for at in [1_000, 3_000] {
+                l.track(&[(YARD, 100, true)], ships, &[], at);
+                l.track(&[(YARD, 10, true)], ships, &[], at + 16);
+                l.track(&[], ships, &[], at + 32);
+            }
+            l.advice(3_032)
+        };
+        let pack = Cell(56, 50);
+        let after = sink(&[pack]);
+        assert!(after.waits && after.lair.is_none());
+        assert_eq!(after.graves, [pack; 2], "the next one stands elsewhere");
+        // Tanks on the bank are another matter, and so is a ship far away.
+        assert_eq!(sink(&[]), Advice::default());
+        assert_eq!(sink(&[Cell(80, 50)]), Advice::default());
     }
 }

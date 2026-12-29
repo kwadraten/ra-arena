@@ -188,6 +188,7 @@ impl Bot {
             if self.policy.knobs.on("map-book") && w.frame < 96 {
                 self.map.atlas.camp = self.playbook.camp(w.home);
                 self.playbook.brief = self.policy.knobs.on("short-haul");
+                self.playbook.halfway = self.policy.knobs.on("half-way");
                 self.map.atlas.heart = self.playbook.heart(w.home);
                 self.map.atlas.islets = self
                     .playbook
@@ -370,7 +371,9 @@ impl Bot {
         if !self.policy.knobs.on("projectiles") {
             intel.projectiles.clear();
         }
-        intel.lurker = self.lurker.observe(&w, &self.book, &intel);
+        intel.lurker =
+            self.lurker
+                .observe(&w, &self.book, &intel, self.policy.knobs.on("known-graves"));
         intel.repelled = self.policy.knobs.on("landing-memory") && self.airsea.repelled();
         intel.shore = self.airsea.shore();
         intel.becalmed = self.airsea.becalmed();

@@ -518,7 +518,7 @@ impl Investment {
         }
         // With fewer riflemen the second tank came 2,700 frames later, and the
         // yard stood idle for it. A dog has looked, or nobody can be here yet.
-        let count = if crate::economy::calm(t) {
+        let count = if crate::economy::calm(t) || crate::economy::remote(t) {
             1
         } else {
             op.escort_count as i32
