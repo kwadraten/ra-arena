@@ -16,7 +16,7 @@ Vanguard 是一个 Rust 编写的红警戒对手 bot，由 **jarvis-jhk** 在 VE
 
 Vanguard 按与选手相同的规则运行，**没有经济优势**：不获得 AI 额外起始资金、采矿倍率、建造速度或单位属性加成；因此输给 Vanguard 时不必怀疑自身 bot 的经济模型。
 
-对照：VERA20K 0.5.0 内置的 medium AI、brutal AI、Vera AI 三个 native AI 拥有 **1.25 倍采矿收入**（1 个虚拟矿石精炼器，`PurifierBonus=+25%`），主办方 Ares 同样没有该经济优势。
+对照：VERA20K 0.5.0 内置的 medium AI、brutal AI、Vera AI 三个 native AI 拥有 **1.25 倍采矿收入**（1 个虚拟矿石精炼器，`PurifierBonus=+25%`），主办方 Buro 同样没有该经济优势。
 
 ## 构建
 

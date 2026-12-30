@@ -1,0 +1,21 @@
+[package]
+name = "buro-bot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Explicit single-process scenario control. Never enabled by the league.
+fixture = []
+
+[lints]
+workspace = true
+
+[dependencies]
+buro-protocol = { path = "../protocol" }
+buro-tasks = { path = "../tasks" }
+buro-search = { path = "../search" }
+buro-strategy = { path = "../strategy" }
+serde_json = "1"
+sha2 = { version = "0.10.9", default-features = false }
