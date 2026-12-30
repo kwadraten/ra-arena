@@ -11,7 +11,9 @@ use std::{
 };
 type Section = BTreeMap<String, String>;
 type Ini = BTreeMap<String, Section>;
+mod build_time;
 mod catalog;
+pub(crate) use build_time::period_for;
 mod clearance;
 mod utility;
 pub use catalog::Lane;
@@ -24,6 +26,8 @@ mod modes;
 mod prerequisites;
 mod technology;
 pub(crate) use technology::{Industry, PublicTech};
+mod unlocks;
+pub(crate) use unlocks::Unlocks;
 mod radiation;
 mod spawn;
 pub use spawn::{Sortie, Spawn};
@@ -377,7 +381,7 @@ impl Slot {
             no_auto: !a.passive,
             range: self.range,
             min: self.min,
-            reload: scaled(self.reload, a.rof).clamp(1, 10000),
+            reload: a.reload(&self),
             moving: a.mobile(self, false),
             suicide: self.suicide,
             splash: self.radius,
@@ -447,6 +451,9 @@ pub struct Stats {
     pub price: i32,
     pub full: i32,
     pub speed: i32,
+    /// Nominal horizontal jumpjet cruise in leptons per frame. Zero
+    /// leaves this kind of flight unspecified. Ground speed is separate.
+    jumpjet_speed: i32,
     pub sight: i32,
     pub power: i32,
     pub powered: bool,
@@ -488,6 +495,31 @@ pub struct Stats {
     rof: i32,
 }
 impl Stats {
+    /// For an air column and its exposure to fire use the same rate.
+    /// A flight override cannot grant motion to an immobile object.
+    pub fn cruise(&self) -> Option<i32> {
+        (self.air && self.speed > 0 && self.jumpjet_speed > 0)
+            .then_some(self.speed.min(self.jumpjet_speed))
+    }
+
+    /// Available slots for a layer, before the target's armour, status and
+    /// weapon selection are known. Control and parasite weapons still have
+    /// a contact distance but cannot count as direct gunfire.
+    pub fn weapons(&self, air: bool) -> impl Iterator<Item = &Slot> {
+        [&self.primary, &self.secondary]
+            .into_iter()
+            .filter(move |w| !w.unused && w.range > 0 && if air { w.air } else { w.ground })
+    }
+    pub fn guns(&self, air: bool) -> impl Iterator<Item = &Slot> {
+        self.weapons(air)
+            .filter(|w| w.effect == Effect::Damage && w.reload > 0 && !w.spawner && w.harms())
+    }
+    pub fn armed_on_ground(&self) -> bool {
+        self.weapons(false).any(|w| w.base > 0)
+    }
+    pub fn reload(&self, slot: &Slot) -> i32 {
+        scaled(slot.reload, self.rof).clamp(1, 10000)
+    }
     /// Stock short-game count eligibility, not proof of a house's elimination.
     pub fn counts_as_building(&self) -> bool {
         self.building && self.critical && !self.dont_score && !self.unit_like_building
@@ -668,11 +700,11 @@ struct Entry {
     can_teleport: bool,
     overpowerable: Option<bool>,
     deposit_at: Vec<String>,
-    /// Uppercased `Owner=` list, checked by the catalog parsing tests.
-    #[cfg(test)]
+    /// Uppercased `Owner=` list for projecting native and captured production.
     pub(crate) owners: Vec<String>,
     levels: [Stats; 3],
     modes: Vec<[Slot; 2]>,
+    stage_times: [Vec<u32>; 2],
     required: Vec<String>,
     access: prerequisites::Access,
     specials: Vec<String>,
@@ -681,6 +713,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Book {
     groups: prerequisites::Groups,
+    pad_aircraft: Vec<String>,
     pub(crate) tech: PublicTech,
     modes: technology::Modes,
     products: Vec<String>,
@@ -836,6 +869,7 @@ fn base_stats(s: &Section, building: bool, air: bool) -> Stats {
         cost_known: s.contains_key("Cost"),
         full: value(s, "Strength", 1).max(1),
         speed: (value(s, "Speed", 0).clamp(0, 100) * 256 / 100).min(255),
+        jumpjet_speed: value(s, "JumpjetSpeed", value(s, "JumpJetSpeed", 0)).clamp(0, 255),
         suppression: value(s, "SuppressionThreshold", 0).max(0),
         occupier: yes(s, "Occupier", false)
             && !yes(s, "Engineer", false)
@@ -990,6 +1024,7 @@ impl Book {
         let g = ini.get("General").ok_or_else(|| bad("missing General"))?;
         let mut book = Self {
             groups: prerequisites::Groups::read(g),
+            pad_aircraft: prerequisites::codes(g, "PadAircraft"),
             radiation: radiation::Radiation::read(ini),
             support: crate::support::SupportRules::read(ini),
             base_units: field(g, "BaseUnit")
@@ -1328,7 +1363,6 @@ impl Book {
                     .filter(|v| !v.is_empty() && v.as_str() != "none")
                     .cloned()
                     .collect();
-                #[cfg(test)]
                 let owners = field(s, "Owner")
                     .split(',')
                     .map(str::trim)
@@ -1366,9 +1400,14 @@ impl Book {
                             clearance::expected(ini, art, field(s, key), levels[i])
                         }),
                         levels,
+                        // Building mission visits do not share the vehicle clock.
+                        stage_times: if reg == "VehicleTypes" && turret && a.gattling() {
+                            modes::stage_times(s, modes.len())
+                        } else {
+                            Default::default()
+                        },
                         modes,
                         required,
-                        #[cfg(test)]
                         owners,
                         access: prerequisites::Access::read(s),
                         specials,
@@ -1489,20 +1528,6 @@ impl Book {
         } else {
             self.mines.host.as_deref() == Some(code)
         }
-    }
-    pub fn duration(&self, s: Stats, facilities: usize) -> Option<i32> {
-        if facilities == 0 || s.train_time.is_none() && (!s.cost_known || self.build_speed == 0) {
-            return None;
-        }
-        let raw = s
-            .train_time
-            .map(i64::from)
-            .unwrap_or_else(|| i64::from(s.price) * i64::from(self.build_speed) * 9 / 10000);
-        let mut t = raw * i64::from(s.multiplier) / 1000;
-        for _ in 1..facilities.min(16) {
-            t = (t * i64::from(self.multi) / 1000).min(10000000);
-        }
-        Some((t / 54).clamp(1, 255) as i32 * 54)
     }
     pub fn refund(&self, s: Stats) -> Option<i32> {
         if s.unsellable || !s.cost_known || self.refund_rate == 0 {

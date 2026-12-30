@@ -18,6 +18,32 @@ impl Geography {
         shape: (i32, i32),
         refine: &str,
     ) -> Option<Cell> {
+        self.find_district(t, deposit, source, shape, refine, false)
+    }
+
+    /// A sole yard cannot pack on the strength of a remembered land type.
+    /// Require both prospective foundations to be surveyed on this turn
+    /// when organizer terrain is unavailable. The route may use explored land.
+    pub(crate) fn relocation_site(
+        &self,
+        t: &Turn,
+        deposit: Cell,
+        source: Cell,
+        shape: (i32, i32),
+        refine: &str,
+    ) -> Option<Cell> {
+        self.find_district(t, deposit, source, shape, refine, !self.has_terrain())
+    }
+
+    fn find_district(
+        &self,
+        t: &Turn,
+        deposit: Cell,
+        source: Cell,
+        shape: (i32, i32),
+        refine: &str,
+        live: bool,
+    ) -> Option<Cell> {
         let item = t.book.get(refine, "building", 0, None);
         let refinery = if item.footprint == (1, 1) {
             (4, 3)
@@ -52,14 +78,27 @@ impl Geography {
                 blocked.insert(pt);
             }
         }
+        let level = |p| {
+            if live {
+                self.foundation_level(p)
+            } else {
+                self.elevation(p)
+            }
+        };
         let fits = |at: Cell, size| {
-            let Some((_, z, _)) = self.surface(at) else {
+            let Some(z) = level(at) else {
                 return false;
             };
             footprint(at, size).all(|p| {
                 self.atlas.inside(p)
                     && !blocked.contains(&p)
                     && self.surface(p).is_some_and(|(mask, h, land)| {
+                        if live {
+                            return land.is_some_and(|k| k != 5 && t.book.buildable_land(k))
+                                && level(p) == Some(z)
+                                && self.foundation_flags(p).is_some()
+                                && idx(p).is_some_and(|i| !self.unfit(i));
+                        }
                         if z != h || land == Some(5) || mask & (4 | 8 | 16 | 32) != 0 {
                             return false;
                         }
@@ -115,7 +154,7 @@ impl Geography {
                         Cell(u + x + gap, ay),
                     ] {
                         let gate = Cell(at.0 + 3, at.1 + 1);
-                        if gate.d(deposit) > 100 {
+                        if gate.d(deposit) > 100 || live && level(at) != level(start) {
                             continue;
                         }
                         tested += 1;
@@ -129,7 +168,12 @@ impl Geography {
                             Cell(at.0 + width, at.1 + 2),
                         ]
                         .iter()
-                        .any(|&q| self.walk(q) && !blocked.contains(&q) && !yard(q));
+                        .any(|&q| {
+                            self.walk(q)
+                                && !blocked.contains(&q)
+                                && !yard(q)
+                                && (!live || level(q) == level(start))
+                        });
                         if !clear || !fits(at, refinery) {
                             continue;
                         }

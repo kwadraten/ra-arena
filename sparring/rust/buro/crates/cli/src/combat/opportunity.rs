@@ -164,11 +164,16 @@ impl Path {
         }
         earliest
     }
-    fn clear(&self, t: &Turn, horizon: i32) -> bool {
+    fn clear(&self, t: &Turn, horizon: i32, worker: Option<&str>) -> bool {
         if t.intel.targets.len() > 160 || t.intel.knowledge.contacts.len() >= 512 {
             return false;
         }
         for e in t.intel.targets.iter().filter(|e| e.enemy) {
+            // Only the current worker's own return fire has been priced by
+            // the raider. A producer, a second miner and every guard count.
+            if e.miner && worker == Some(e.object.id) {
+                continue;
+            }
             if !t.book.known(e.object.code) || self.eta(e.center(), e.stats, 0) <= horizon {
                 return false;
             }
@@ -189,6 +194,37 @@ impl Path {
             }
         }
         true
+    }
+}
+
+fn exposure(travel: i32, ready: i32, exit: i32) -> i32 {
+    travel.max(ready) + 32 + exit + 48
+}
+
+impl Turn<'_, '_> {
+    /// Guard and relief estimate for the approach to firing range and
+    /// the way back. This grants neither a route nor an attack order.
+    pub(crate) fn pressure_path(
+        &self,
+        from: Cell,
+        unit: Stats,
+        goal: Cell,
+        target: Target,
+    ) -> bool {
+        let hit = unit.hit(&target.stats);
+        if unit.speed <= 0 || hit.damage <= 0 {
+            return false;
+        }
+        let origin = point(from);
+        let gap = (origin.distance(point(goal)) - hit.range).max(0);
+        let p = origin.toward(point(goal), gap);
+        let to = Cell((p.0 + SCALE / 2) / SCALE, (p.1 + SCALE / 2) / SCALE);
+        let travel = (gap + unit.speed - 1) / unit.speed;
+        Path { from, to, unit }.clear(
+            self,
+            exposure(travel, 0, travel),
+            target.miner.then_some(target.object.id),
+        )
     }
 }
 
@@ -259,7 +295,7 @@ impl Combat {
                     continue;
                 }
                 let exit = (point(at).distance(point(origin)) + s.speed - 1) / s.speed;
-                let horizon = travel.max(f.ready) + 32 + exit + 48;
+                let horizon = exposure(travel, f.ready, exit);
                 report.windows.checked += 1;
                 if report.windows.checked > 32 {
                     break;
@@ -269,14 +305,14 @@ impl Combat {
                     to: at,
                     unit: s,
                 };
-                if !path.clear(t, horizon)
+                if !path.clear(t, horizon, None)
                     || (origin != u.pos
                         && !(Path {
                             from: u.pos,
                             to: at,
                             unit: s,
                         })
-                        .clear(t, horizon))
+                        .clear(t, horizon, None))
                 {
                     continue;
                 }

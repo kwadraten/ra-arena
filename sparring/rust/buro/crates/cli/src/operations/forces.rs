@@ -2,6 +2,8 @@
 //! chassis. Unknown, reversible, unarmed and air-only units cannot satisfy
 //! the assault gate simply by inflating the number of owned vehicles.
 use super::*;
+use crate::ballistics;
+use buro_strategy::lanchester::{ForceEntry, OPENING_FRAMES};
 mod relief;
 
 pub(super) fn reference(t: &Turn) -> Option<Stats> {
@@ -39,7 +41,7 @@ fn output(s: Stats, d: Stats) -> i64 {
     (i64::from(h.damage) * i64::from(h.burst.max(1)) * 100 / i64::from(h.reload.max(s.pad_cycle)))
         .clamp(1, 10000)
 }
-pub(super) fn against(s: Stats, unit: Stats, hp: i32) -> i32 {
+pub(crate) fn against(s: Stats, unit: Stats, hp: i32) -> i32 {
     let health = i64::from(hp.clamp(0, 100));
     if !s.body_known || health == 0 {
         return 0;
@@ -97,6 +99,9 @@ pub(super) struct Sighting<'a> {
     pub hp: i32,
     pub seen: bool,
     pub radius: i32,
+    /// Marginal capability loss assessed upstream on this live structure.
+    /// A remembered position can inform risk but cannot trigger a sortie.
+    pub denial: i32,
     heading: Cell,
     value: i32,
     objective: Option<i32>,
@@ -116,7 +121,7 @@ pub(super) fn scan<'a>(t: &'a Turn, tank: Stats) -> Vec<Sighting<'a>> {
         .map(|e| {
             (
                 (text(e.object.raw, "owner"), e.center()),
-                e.priority().clamp(0, 10000),
+                (e.priority().clamp(0, 10000), e.denial_value(t.book)),
             )
         })
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -130,6 +135,7 @@ pub(super) fn scan<'a>(t: &'a Turn, tank: Stats) -> Vec<Sighting<'a>> {
             strength = strength.max(350);
         }
         let radius = (stats.primary.range.max(stats.secondary.range) / SCALE).clamp(3, 24);
+        let asset = visible.get(&(owner, pos)).copied();
         foes.push(Sighting {
             name,
             owner,
@@ -142,7 +148,8 @@ pub(super) fn scan<'a>(t: &'a Turn, tank: Stats) -> Vec<Sighting<'a>> {
             radius,
             heading,
             value: strength * q / 100,
-            objective: visible.get(&(owner, pos)).copied(),
+            objective: asset.map(|x| x.0),
+            denial: asset.map_or(0, |x| x.1),
         });
     };
     if t.intel.knowledge.contacts.is_empty() {
@@ -196,6 +203,10 @@ pub(super) struct Relief {
 pub(super) struct Enemy {
     pub relief: Relief,
     pub goal: Option<Cell>,
+    /// Authorized strength unable to engage this particular site.
+    pub stranded_power: i32,
+    /// Reference tank frames for this site alone. Zero means no measured shot.
+    pub objective_work: i32,
     pub owner: String,
     pub value: i32,
     pub count: usize,
@@ -247,7 +258,7 @@ pub(super) fn objective<'a>(
             let tech_bonus = if tech
                 && e.objective.unwrap_or(0) > crate::strategic::price(e.stats)
                 && matches!(kind, Kind::Lab | Kind::Superweapon)
-                && t.book.permitted(e.name)
+                && t.book.level_access(e.name) == Some(true)
             {
                 t.policy
                     .knobs
@@ -273,6 +284,61 @@ pub(super) fn objective<'a>(
         })
 }
 
+/// Earliest contact in frames. A support unit without a ground weapon must
+/// cover the full distance. Do not give it reach from an air-only launcher.
+pub(crate) fn contact_time(at: Cell, goal: Cell, s: &Stats) -> i32 {
+    ground_contact(point(at).distance(point(goal)), s)
+}
+fn ground_contact(distance: i32, s: &Stats) -> i32 {
+    // Prefer the firing band of direct guns. Only specialists without one
+    // should time their arrival by a control or other support weapon.
+    let speed = s.cruise().unwrap_or(s.speed);
+    let enter = |w: &crate::rules::Slot| ballistics::closing(distance, w.min, w.range, speed);
+    let mut guns = s.guns(false).peekable();
+    let band = if guns.peek().is_some() {
+        guns.filter_map(enter).min()
+    } else {
+        s.weapons(false).filter_map(enter).min()
+    };
+    band.or_else(|| ballistics::closing(distance, 0, 0, speed))
+        .unwrap_or(1_000_000)
+}
+
+/// The caller supplies only the current authorized formation. An arrival
+/// offsets the start of this engagement, never a distance on the map.
+pub(crate) fn attackers<'a, 'b>(
+    members: impl Iterator<Item = (Object<'a>, &'b Stats)>,
+    goal: Cell,
+    start: i32,
+    horizon: i32,
+) -> Vec<ForceEntry> {
+    members
+        .filter(|(_, s)| s.body_known)
+        .take(48)
+        .map(|(u, s)| {
+            let distance = point(u.pos).distance(point(goal));
+            let profile = s.lanchester_profile(0);
+            let arrival = ground_contact(distance, s);
+            // The first shot and arrival are both relative to battle start.
+            // The rank can take damage while waiting to shoot.
+            let opening_delay = if profile.can_hit_ground {
+                ballistics::ground_opening(u, s, distance).map_or(OPENING_FRAMES, |f| {
+                    (f - start).clamp(0, OPENING_FRAMES as i32) as u32
+                })
+            } else {
+                0
+            };
+            ForceEntry {
+                profile,
+                count_hundredths: 100,
+                arrival_frame: (arrival - start).clamp(0, horizon) as u32,
+                opening_delay,
+                hp_pct: u.hp.unwrap_or(100).clamp(1, 100),
+            }
+        })
+        .collect()
+}
+
 pub(super) fn estimate(
     t: &Turn,
     foes: &[Sighting],
@@ -280,6 +346,7 @@ pub(super) fn estimate(
     target: Option<&Sighting>,
     approach: i32,
     survey: Option<&Survey>,
+    army: &[(Object, Stats)],
 ) -> Enemy {
     let goal = target
         .map(|e| e.pos)
@@ -351,7 +418,11 @@ pub(super) fn estimate(
                     let hp = i64::from(e.stats.full.clamp(1, 100000))
                         * i64::from(e.hp.clamp(1, 100))
                         / 100;
-                    siege.work += (hp * 100 / damage).min(10000) as i32;
+                    let frames = (hp * 100 / damage).clamp(1, 10000) as i32;
+                    siege.work += frames;
+                    if e.stats.body_known && target.is_some_and(|site| std::ptr::eq(site, e)) {
+                        result.objective_work = frames;
+                    }
                     structures += 1;
                 } else if e.stats.counts_as_building() {
                     result.open = false;
@@ -392,28 +463,28 @@ pub(super) fn estimate(
         && (result.recent || !t.map.visible(center));
     result.input = siege;
     if t.policy.knobs.on("lanchester-power") {
-        use buro_strategy::lanchester::{EngagementContext, ForceEntry, evaluate};
-        let mut own_entries = Vec::new();
-        for &u in t.w.units.iter().filter(|u| is_ours(t, **u)).take(48) {
-            let s = t.book.profile(u);
-            if !s.body_known {
-                continue;
-            }
-            let dist = u.pos.d(center).isqrt();
-            let arrival = ((dist - approach).max(0) * SCALE / s.speed.max(1)).clamp(0, 1800) as u32;
-            own_entries.push(ForceEntry {
-                profile: s.lanchester_profile(0),
-                count_hundredths: 100,
-                arrival_frame: arrival,
-                opening_delay: 0,
-                hp_pct: u.hp.unwrap_or(100).clamp(1, 100),
-            });
-        }
+        use buro_strategy::lanchester::{EngagementContext, evaluate};
+        // Apply reachability before the cap. An isolated rank must not
+        // displace a local one in the simulation.
+        let own_entries = attackers(
+            army.iter()
+                .filter(|(u, s)| super::approach::can_engage(t, survey, u.pos, s, center))
+                .map(|(u, s)| (*u, s)),
+            center,
+            approach,
+            1800,
+        );
         let mut enemy_entries = Vec::new();
-        for (idx, e) in foes.iter().take(48).enumerate() {
-            if !e.stats.body_known || e.pos.d(center) > 625 {
-                continue;
-            }
+        for (idx, e) in foes
+            .iter()
+            .filter(|e| {
+                e.stats.body_known
+                    && e.pos.d(center) <= 625
+                    && (e.fixed || window.earliest(t, e).is_some())
+            })
+            .take(48)
+            .enumerate()
+        {
             enemy_entries.push(ForceEntry {
                 profile: e.stats.lanchester_profile((idx + 1) as u16),
                 count_hundredths: e.quality.clamp(10, 100),

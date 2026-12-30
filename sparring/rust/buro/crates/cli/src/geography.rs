@@ -11,7 +11,9 @@ const NO_SITE: u32 = u32::MAX;
 /// Slopes, trees and bridges stay where they are.
 const LASTING: u32 = 0xff | 1 << 10 | 1 << 16;
 /// Ore, walls and houses come and go.
-const PASSING: u32 = 1 << 11 | 1 << 17;
+const OVERLAY: u32 = 1 << 11;
+const HOUSE: u32 = 1 << 17;
+const PASSING: u32 = OVERLAY | HOUSE;
 /// The ground type takes houses.
 const SOIL: u32 = 1 << 8;
 /// An overlay that counts as a wall.
@@ -87,6 +89,42 @@ pub(crate) fn neighbors(Cell(x, y): Cell) -> [Cell; 4] {
         Cell(x, y + 1),
     ]
 }
+/// Site eligibility and its measured ground level expire together. An
+/// obstacle-only update can veto a foundation but cannot certify its floor.
+#[derive(Clone, Copy)]
+struct SiteSample {
+    flags: u32,
+    level: Option<i8>,
+    revision: u32,
+}
+
+/// A remembered ground type can be immediately covered by the same
+/// impassable obstacle at every observation. Keep the old refresh clock
+/// but skip a search if every known cell ends on its previous walk bit.
+#[derive(Default)]
+struct FloodDelta {
+    odd: std::collections::BTreeSet<usize>,
+    rebuild: bool,
+    frame: u32,
+    rim: Option<(i32, i32)>,
+    #[cfg(test)]
+    searches: usize,
+}
+impl FloodDelta {
+    fn flip(&mut self, index: usize) {
+        // Sparse undo only. Never index a second copy of the map.
+        const LIMIT: usize = 64;
+        if self.rebuild || self.odd.remove(&index) {
+            return;
+        }
+        if self.odd.len() < LIMIT {
+            self.odd.insert(index);
+        } else {
+            self.rebuild = true;
+        }
+    }
+}
+
 pub struct Geography {
     imported: bool,
     flags: Vec<u8>,
@@ -97,10 +135,7 @@ pub struct Geography {
     visible_at: Vec<u32>,
     last_seen: Vec<u32>,
     objects: std::collections::BTreeSet<Cell>,
-    /// Public site flags of each cell, as they were seen last.
-    site: Vec<u32>,
-    /// The revision in which they were seen.
-    site_at: Vec<u32>,
+    site: Vec<SiteSample>,
     /// Whether they may rule out a place.
     pub surveyed: bool,
     /// Cells a unit of ours stood beside without revealing them.
@@ -110,6 +145,7 @@ pub struct Geography {
     rim: Rim,
     revision: u32,
     flood_origin: Option<(Cell, u32)>,
+    delta: FloodDelta,
     dirty: bool,
     dist: Vec<u16>,
     pub front: Vec<Cell>,
@@ -129,14 +165,21 @@ impl Default for Geography {
             visible_at: vec![0; WIDTH * WIDTH],
             last_seen: vec![0; WIDTH * WIDTH],
             objects: Default::default(),
-            site: vec![NO_SITE; WIDTH * WIDTH],
-            site_at: vec![0; WIDTH * WIDTH],
+            site: vec![
+                SiteSample {
+                    flags: NO_SITE,
+                    level: None,
+                    revision: 0
+                };
+                WIDTH * WIDTH
+            ],
             surveyed: true,
             beyond: vec![false; WIDTH * WIDTH],
             edged: true,
             rim: Rim::default(),
             revision: 0,
             flood_origin: None,
+            delta: Default::default(),
             dirty: true,
             dist: vec![u16::MAX; WIDTH * WIDTH],
             front: vec![],
@@ -222,9 +265,30 @@ impl Geography {
     /// Whether a wall stands on a cell that is in sight now.
     pub fn wall(&self, p: Cell) -> bool {
         idx(p).is_some_and(|i| {
-            let f = self.site[i];
-            self.site_at[i] == self.revision && f != NO_SITE && f & BARRIER != 0
+            let s = self.site[i];
+            s.revision == self.revision && s.flags != NO_SITE && s.flags & BARRIER != 0
         })
+    }
+    fn foundation_sample(&self, i: usize) -> Option<SiteSample> {
+        let s = self.site[i];
+        (self.surveyed && s.revision == self.revision && s.flags != NO_SITE).then_some(s)
+    }
+    pub(crate) fn foundation_flags(&self, p: Cell) -> Option<u32> {
+        Some(self.foundation_sample(idx(p)?)?.flags)
+    }
+    /// Only a current terrain sample can supply live height. An explored
+    /// land type alone supplies neither a height nor placement authority.
+    pub(crate) fn foundation_level(&self, p: Cell) -> Option<i8> {
+        let i = idx(p)?;
+        if self.imported {
+            return Some(self.height[i]);
+        }
+        self.foundation_sample(i)?.level
+    }
+    /// A partially measured footprint is suspect. Older observations with
+    /// no height at either end keep their conservative terrain-type test.
+    pub(crate) fn level_foundation(&self, origin: Cell, tile: Cell) -> bool {
+        self.foundation_level(origin) == self.foundation_level(tile)
     }
     pub fn has_terrain(&self) -> bool {
         self.imported
@@ -278,18 +342,33 @@ impl Geography {
     /// never described stays open, and what can go away counts only while it is
     /// in sight.
     fn unfit(&self, i: usize) -> bool {
-        let f = self.site[i];
+        let f = self.site[i].flags;
         if !self.surveyed || f == NO_SITE {
             return false;
         }
-        let now = self.revision > 0 && self.site_at[i] == self.revision;
+        let now = self.revision > 0 && self.site[i].revision == self.revision;
         f & LASTING != 0 || f & SOIL == 0 || now && f & PASSING != 0
     }
-    pub(crate) fn buildable(&self, w: &World, p: Cell, shape: (i32, i32)) -> bool {
-        let Some(i) = idx(p) else {
+    /// Current veto for a projected foundation. Without a sample the caller
+    /// keeps its terrain test. A real placement still needs its own offer.
+    pub(crate) fn blocks_foundation(&self, p: Cell, harvesting: bool) -> bool {
+        let Some(i) = idx(p) else { return true };
+        let Some(s) = self.foundation_sample(i) else {
             return false;
         };
-        let z = self.height[i];
+        if !harvesting {
+            return self.unfit(i);
+        }
+        // Ore is reported as overlay without SOIL (2048). Removing it does
+        // not remove a slope, bridge, tree, building, water, wall or rock.
+        const OTHER: u32 = 1 << 9 | 1 << 12 | BARRIER | 1 << 22 | 1 << 24;
+        self.land[i] != 5 || s.flags & OVERLAY == 0 || s.flags & (LASTING | HOUSE | OTHER) != 0
+    }
+    pub(crate) fn buildable(&self, w: &World, p: Cell, shape: (i32, i32)) -> bool {
+        if idx(p).is_none() {
+            return false;
+        }
+        let level = self.foundation_level(p);
         (0..shape.0).all(|x| {
             (0..shape.1).all(|y| {
                 let c = Cell(p.0 + x, p.1 + y);
@@ -297,7 +376,7 @@ impl Geography {
                     return false;
                 };
                 self.atlas.inside(c)
-                    && self.height[n] == z
+                    && self.foundation_level(c) == level
                     && (if self.flags[n] != 0 {
                         self.flags[n] & (2 | 4 | 8 | 16 | 32) == 2
                     } else {
@@ -449,6 +528,15 @@ impl Geography {
     }
     pub fn update(&mut self, w: &World) {
         self.revision += 1;
+        // The dynamic flood uses only known/unknown, passability and the
+        // origin. Retain uncertainty across the whole scheduling interval.
+        self.delta.rebuild |= self.imported
+            || self.atlas.authored()
+            || self.flood_origin.is_none_or(|(home, _)| home != w.home)
+            || w.frame <= self.delta.frame
+            || self.atlas.rim != self.delta.rim;
+        self.delta.frame = w.frame;
+        self.delta.rim = self.atlas.rim;
         for row in list(w.view, "exploredTerrain") {
             let Some(Cell(x, y)) = Cell::at(row) else {
                 continue;
@@ -479,7 +567,7 @@ impl Geography {
                     self.objects.insert(p);
                 }
                 if let Some(f) = c.site_flags {
-                    self.describe(p, f);
+                    self.describe(p, f, c.height);
                 }
                 match c.ore.filter(|&n| k == 5 && n > 0) {
                     Some(n) => self.ore.insert(p, n),
@@ -497,7 +585,7 @@ impl Geography {
                 && (0..(WIDTH * WIDTH) as i64).contains(&key)
                 && let Ok(f) = i32::try_from(f)
             {
-                self.describe(Cell((key % 512) as i32, (key / 512) as i32), f);
+                self.describe(Cell((key % 512) as i32, (key / 512) as i32), f, None);
             }
         }
         // A fully explored map legitimately has no frontier. Invalidate
@@ -507,26 +595,43 @@ impl Geography {
                 || (home != w.home && self.dist[idx(w.home).unwrap()] == u16::MAX)
                 || (self.dirty || home != w.home) && w.frame.saturating_sub(frame) >= 128
         }) {
-            self.flood(w.home);
+            if self.delta.rebuild || !self.delta.odd.is_empty() {
+                self.flood(w.home);
+            }
+            self.delta.rebuild = false;
+            self.delta.odd.clear();
             self.flood_origin = Some((w.home, w.frame));
             self.dirty = false;
         }
     }
-    fn describe(&mut self, p: Cell, flags: i32) {
+    fn describe(&mut self, p: Cell, flags: i32, level: Option<i8>) {
         if let (Some(i), Ok(f)) = (idx(p), u32::try_from(flags)) {
-            self.site[i] = f;
-            self.site_at[i] = self.revision;
+            self.site[i] = SiteSample {
+                flags: f,
+                level,
+                revision: self.revision,
+            };
         }
     }
     fn learn(&mut self, i: usize, k: u8) {
         let was = self.land[i];
-        self.dirty |= was == UNKNOWN || passable(was) != passable(k);
-        if was == UNKNOWN && k != UNKNOWN {
-            self.rim.learn(i);
+        let changed = passable(was) != passable(k);
+        self.dirty |= was == UNKNOWN || changed;
+        if was == UNKNOWN || k == UNKNOWN {
+            self.delta.rebuild = true;
+            if was == UNKNOWN && k != UNKNOWN {
+                self.rim.learn(i);
+            }
+        } else if changed {
+            self.delta.flip(i);
         }
         self.land[i] = k;
     }
     fn flood(&mut self, start: Cell) {
+        #[cfg(test)]
+        {
+            self.delta.searches += 1;
+        }
         self.front.clear();
         self.dist.fill(u16::MAX);
         let mut q = VecDeque::from([start]);

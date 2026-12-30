@@ -1,7 +1,9 @@
 //! A small deterministic beam over simultaneous queue starts. Only actions
 //! due now can be sent; all future starts are hypotheses repriced next tick.
 mod beam;
+mod sequence;
 pub use beam::beam;
+pub use sequence::{Continuation, Delivery, MAX_PATHS};
 pub const DATES: [u32; 8] = [16, 64, 192, 384, 768, 1152, 1536, 2304];
 pub const LANES: usize = 6;
 pub const PER_LANE: usize = 4;
@@ -54,6 +56,8 @@ pub struct Plan {
     pub net: [i64; DATES.len()],
     pub evaluations: usize,
     pub pruned: usize,
+    /// Best contingent response, never an additional executable order.
+    pub delivery: Option<Delivery>,
 }
 #[derive(Clone, Copy)]
 struct State {
@@ -135,13 +139,27 @@ pub struct Problem<'a> {
     pub items: &'a [Item],
     pub lanes: [Vec<usize>; LANES],
     pub order: Vec<usize>,
+    paths: &'a [Continuation],
 }
 
 impl Ledger {
     pub fn solve(self, scheduler: Scheduler, items: &[Item]) -> Option<Plan> {
+        self.solve_with(scheduler, items, &[])
+    }
+
+    /// The same admission rules, beam and ledger apply to current orders.
+    /// Future completions explain a bid but cannot authorize its second leg.
+    pub fn solve_with(
+        self,
+        scheduler: Scheduler,
+        items: &[Item],
+        paths: &[Continuation],
+    ) -> Option<Plan> {
         let ledger = self;
         if items.is_empty()
             || items.len() > LANES * PER_LANE
+            || paths.len() > MAX_PATHS
+            || paths.iter().any(|step| !step.valid(items))
             || !(0..=1_000_000).contains(&ledger.reserve)
             || items.iter().any(|q| !q.valid())
         {
@@ -163,9 +181,12 @@ impl Ledger {
             items,
             lanes,
             order,
+            paths,
         };
         let mut plan = scheduler(&problem)?;
-        plan.net = problem.evaluate(&plan.actions)?;
+        let selected = problem.settle(&plan.actions)?;
+        plan.net = selected.balance;
+        plan.delivery = problem.delivery(&selected);
         Some(plan)
     }
 }
@@ -174,6 +195,10 @@ impl Problem<'_> {
     /// Price a complete proposal in canonical lane order. Search algorithms can
     /// reuse settlement without knowing the beam's ranking or keeping a ledger.
     pub fn evaluate(&self, picks: &[Pick]) -> Option<[i64; DATES.len()]> {
+        self.settle(picks).map(|s| s.balance)
+    }
+
+    fn settle(&self, picks: &[Pick]) -> Option<State> {
         if picks.len() > LANES {
             return None;
         }
@@ -188,9 +213,7 @@ impl Problem<'_> {
         for &lane in &self.order {
             let forced = self.forced(lane);
             if let Some(pick) = selected[lane] {
-                if forced.is_some_and(|n| n != pick.number)
-                    || !self.starts(forced).contains(&pick.start)
-                {
+                if !self.admits(forced, pick.number) || !self.starts(forced).contains(&pick.start) {
                     return None;
                 }
                 state = state.add(self.ledger, pick, self.items[pick.number])?;
@@ -198,7 +221,14 @@ impl Problem<'_> {
                 return None;
             }
         }
-        Some(state.balance)
+        if !self.paths.is_empty() {
+            let sent = state.action;
+            self.confirm(&mut state);
+            if sent != state.action {
+                return None;
+            }
+        }
+        Some(state)
     }
 
     pub fn forced(&self, lane: usize) -> Option<usize> {

@@ -1,6 +1,10 @@
 use super::*;
+mod air_scouts;
 mod miners;
+mod pacing;
 mod paths;
+mod pressure;
+mod slopes;
 mod squads;
 mod withdraw;
 use crate::{
@@ -402,7 +406,7 @@ fn several_ready_columns_advance_on_distinct_legs_and_exclude_reserved_actors() 
             .collect::<BTreeSet<_>>();
         assert_eq!(adv.len(), 3);
         let mut out = vec![];
-        c.march(t, &a, &mut out);
+        c.march(t, &a, &mut Default::default(), &mut out);
         let orders = resolve(t.w, out);
         c.submitted(t, &a, &crate::execute::dispatched(t, &orders));
         let destinations = orders
@@ -589,10 +593,10 @@ fn arrival_at_a_router_corner_reopens_an_order_before_the_cooldown() {
             },
         );
         let mut out = vec![];
-        c.march(t, &a, &mut out);
+        c.march(t, &a, &mut Default::default(), &mut out);
         assert!(out.is_empty());
         c.routes.get_mut(&id).unwrap().next = Some(u.pos);
-        c.march(t, &a, &mut out);
+        c.march(t, &a, &mut Default::default(), &mut out);
         assert!(!out.is_empty());
     });
 }
@@ -763,14 +767,14 @@ fn field_scout_score_prioritizes_speed_over_price() {
     let v = troops(0);
     with_map(&v, &[], |t| {
         let book = compile(
-            "[InfantryTypes]\n0=DOG\n1=E2\n2=JUMPJET\n[VehicleTypes]\n0=DRON\n1=HTK\n2=FV\n3=YTNK\n4=DISK\n[DOG]\nSpeed=8\nSight=9\nCost=200\n[E2]\nSpeed=4\nSight=5\nCost=100\n[DRON]\nSpeed=10\nSight=4\nCost=500\n[HTK]\nSpeed=8\nSight=8\nCost=500\n[FV]\nSpeed=10\nSight=8\nCost=600\n[YTNK]\nSpeed=6\nSight=10\nCost=600\n[JUMPJET]\nSpeed=9\nSight=8\nCost=600\n[DISK]\nSpeed=15\nSight=9\nCost=1750",
+            "[InfantryTypes]\n0=DOG\n1=E2\n2=JUMPJET\n[VehicleTypes]\n0=DRON\n1=HTK\n2=FV\n3=YTNK\n4=FAST\n[DOG]\nSpeed=8\nSight=9\nCost=200\n[E2]\nSpeed=4\nSight=5\nCost=100\n[DRON]\nSpeed=10\nSight=4\nCost=500\n[HTK]\nSpeed=8\nSight=8\nCost=500\n[FV]\nSpeed=10\nSight=8\nCost=600\n[YTNK]\nSpeed=6\nSight=10\nCost=600\n[JUMPJET]\nSpeed=9\nSight=8\nCost=600\n[FAST]\nSpeed=15\nSight=9\nCost=1750",
         );
         let t = Turn { book: &book, ..*t };
         let rank = |code: &str, category: &str| {
             super::scouting::score(&t, code, category).unwrap_or_else(|| panic!("{code}"))
         };
         let order = [
-            ("DISK", "vehicle"),
+            ("FAST", "vehicle"),
             ("FV", "vehicle"),
             ("DRON", "vehicle"),
             ("JUMPJET", "infantry"),
@@ -795,7 +799,7 @@ fn field_scout_score_prioritizes_speed_over_price() {
 #[test]
 fn field_scout_assignment_takes_the_fastest_unit() {
     let mut v = troops(0);
-    for (i, code) in ["E2", "DOG", "HTK", "YTNK", "FV", "DRON", "JUMPJET", "DISK"]
+    for (i, code) in ["E2", "DOG", "HTK", "YTNK", "FV", "DRON", "JUMPJET", "FAST"]
         .into_iter()
         .enumerate()
     {
@@ -806,7 +810,7 @@ fn field_scout_assignment_takes_the_fastest_unit() {
     }
     with_map(&v, &[], |t| {
         let book = compile(
-            "[InfantryTypes]\n0=DOG\n1=E2\n2=JUMPJET\n[VehicleTypes]\n0=DRON\n1=HTK\n2=FV\n3=YTNK\n4=DISK\n[DOG]\nSpeed=8\nSight=9\nCost=200\n[E2]\nSpeed=4\nSight=5\nCost=100\n[DRON]\nSpeed=10\nSight=4\nCost=500\n[HTK]\nSpeed=8\nSight=8\nCost=500\n[FV]\nSpeed=10\nSight=8\nCost=600\n[YTNK]\nSpeed=6\nSight=10\nCost=600\n[JUMPJET]\nSpeed=9\nSight=8\nCost=600\n[DISK]\nSpeed=15\nSight=9\nCost=1750",
+            "[InfantryTypes]\n0=DOG\n1=E2\n2=JUMPJET\n[VehicleTypes]\n0=DRON\n1=HTK\n2=FV\n3=YTNK\n4=FAST\n[DOG]\nSpeed=8\nSight=9\nCost=200\n[E2]\nSpeed=4\nSight=5\nCost=100\n[DRON]\nSpeed=10\nSight=4\nCost=500\n[HTK]\nSpeed=8\nSight=8\nCost=500\n[FV]\nSpeed=10\nSight=8\nCost=600\n[YTNK]\nSpeed=6\nSight=10\nCost=600\n[JUMPJET]\nSpeed=9\nSight=8\nCost=600\n[FAST]\nSpeed=15\nSight=9\nCost=1750",
         );
         let t = Turn { book: &book, ..*t };
         let members = t
@@ -828,7 +832,7 @@ fn field_scout_assignment_takes_the_fastest_unit() {
             .filter(|(_, o)| o.role == Role::Scout)
             .filter_map(|(id, _)| t.ids.get(*id).map(|u| u.code))
             .collect::<Vec<_>>();
-        assert_eq!(picked, vec!["DISK"]);
+        assert_eq!(picked, vec!["FAST"]);
     });
 }
 
@@ -969,6 +973,64 @@ fn compact_push_draws_local_reserves_and_infantry_to_a_supported_line() {
             }
         })
     }
+}
+
+#[test]
+fn a_second_line_cannot_redirect_a_group_already_responding_across_the_base() {
+    let mut v = troops(4);
+    let east = Cell(9, 31);
+    let mut enemies = (0..6)
+        .map(|i| enemy(i, 24, 14 + i as i32))
+        .collect::<Vec<_>>();
+    enemies.push(enemy(6, east.0, east.1));
+    v["enemies"] = json!(enemies);
+    with_map(&v, &[], |t| {
+        let members = t
+            .ids
+            .units
+            .iter()
+            .map(|(&id, &u)| Member {
+                id,
+                u,
+                s: t.book.profile(u),
+            })
+            .collect::<Vec<_>>();
+        let m = members[0];
+        assert!(m.u.pos.d(east) > 100);
+        for (case, group, focus, role, keep) in [
+            ("responding", Some(7), Some(east), Role::Intercept, true),
+            (
+                "same contact",
+                Some(7),
+                Some(Cell(24, 15)),
+                Role::Intercept,
+                false,
+            ),
+            ("reserve released", Some(7), None, Role::Cover, false),
+            (
+                "unassigned straggler",
+                None,
+                Some(east),
+                Role::Intercept,
+                false,
+            ),
+        ] {
+            let mut order = Assignment::new(role, east, 0, 0);
+            order.group = group;
+            order.focus = focus;
+            let mut a = Activity::default();
+            a.assignments.insert(m.id, order);
+            line::assign(t, &members, &mut a, &mut line::Standoff::default(), None);
+            assert!(a.events.contains(&"armor_line"), "{case}");
+            let got = a.assignments[&m.id];
+            assert_eq!(got.group, group, "{case}");
+            assert_eq!(got.lane == line::LINE, !keep, "{case}");
+            assert_eq!(a.braced.contains(&m.id), !keep, "{case}");
+            if keep {
+                assert_eq!((got.goal, got.focus), (east, Some(east)), "{case}");
+            }
+        }
+    });
 }
 
 #[test]
@@ -1653,7 +1715,7 @@ fn hierarchy_only_the_winning_route_can_confirm_a_column() {
             let role = Assignment::new(Role::Advance, TARGET, 0, 0);
             a.assignments.insert(id, role);
             let mut q = vec![];
-            c.march(t, &a, &mut q);
+            c.march(t, &a, &mut Default::default(), &mut q);
             assert!(c.next.contains_key(&id));
             if guard {
                 q.push((255, crate::execute::Intent::Stance(u, "guard")));
@@ -1694,13 +1756,13 @@ fn hierarchy_pacing_stop_revokes_the_previously_accepted_march() {
         }
         let id = t.ids.id(t.w.units[0]);
         let mut first = vec![];
-        c.march(t, &a, &mut first);
+        c.march(t, &a, &mut Default::default(), &mut first);
         let commands = resolve(t.w, first);
         c.submitted(t, &a, &crate::execute::dispatched(t, &commands));
         assert!(c.launched.contains_key(&id), "{commands:?}");
         c.routes.get_mut(&id).unwrap().sent = t.w.frame - 112;
         let mut pace = vec![];
-        c.march(t, &a, &mut pace);
+        c.march(t, &a, &mut Default::default(), &mut pace);
         let commands = resolve(t.w, pace);
         assert!(
             commands.iter().any(|s| s == "r:300:stop:u0"),

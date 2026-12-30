@@ -571,6 +571,25 @@ fn runtime_island_detection_and_connected_land_counterexample() {
         })
     };
 
+    // The survey cap counts distinct cells even if multiple routes cross
+    // word or row boundaries. Exactly 4,500 dry tiles leave an open frontier.
+    for (extra, expected) in [(false, None), (true, Some(false))] {
+        let rows = (12..72)
+            .map(|y| {
+                let width = 75 + usize::from(extra && y == 20);
+                json!({"x":12, "y":y, "cells":"0".repeat(width)})
+            })
+            .collect::<Vec<_>>();
+        let v = base_view(64, Value::Array(rows), None);
+        let w = World::read(&v).unwrap();
+        let mut map = Geography::default();
+        map.update(&w);
+        assert_eq!(
+            observed_island(&map, &w, &Book::default(), w.home),
+            expected
+        );
+    }
+
     // 1. Normal: enclosed beach-ringed island without static --terrain => Some(true).
     {
         let mut map = Geography::default();

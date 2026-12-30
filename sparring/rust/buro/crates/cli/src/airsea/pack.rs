@@ -128,6 +128,29 @@ fn divers(t: &Turn, near: Option<Cell>) -> i64 {
         .sum()
 }
 
+/// An inferred torpedo origin justifies a search by a lone patrol only
+/// while the yard still stands and the known local escort can be faced.
+pub(super) fn can_relieve(t: &Turn, boat: Object, at: Cell) -> bool {
+    t.w.bases.iter().any(|b| {
+        super::PORT.contains(&b.code)
+            && b.hp != Some(0)
+            && !afar(super::fuse::middle(b.pos, &t.book.profile(*b)), at, PARTY)
+    }) && !outmatched(t, boat, at)
+}
+
+/// A solitary submarine may fight at the yard at two to one. Keep the
+/// same limit on pursuing a distant ship through its known escort.
+pub(super) fn outmatched(t: &Turn, boat: Object, at: Cell) -> bool {
+    let below = divers(t, Some(at));
+    below > 0
+        && !accepts(
+            false,
+            i64::from(strength(t.book.profile(boat), boat.hp.unwrap_or(0))),
+            below,
+            true,
+        )
+}
+
 /// A fleet already at sea can accept a closer fight than one which
 /// fell back to its yard. A sighting only counts while it is recent.
 pub(super) fn regroup(t: &Turn, own: i64, weak: bool) -> (bool, i64) {

@@ -12,6 +12,7 @@ pub(super) use crate::campaign::island::{Doctrine, active, doctrine};
 mod industry;
 mod shore;
 pub(super) use shore::Shore;
+pub(crate) use shore::ShoreCover;
 pub(crate) mod soviet;
 
 pub(super) fn purchases(
@@ -21,9 +22,12 @@ pub(super) fn purchases(
 ) -> Option<nominations::Procurement> {
     let mut bids = match doctrine(t) {
         Doctrine::Soviet => soviet::procurement(t, fetches(t, report), report),
-        Doctrine::Yuri => yuri::procurement(t, m),
+        Doctrine::Yuri => yuri::procurement(t, m, report),
         Doctrine::Standard => return None,
     };
+    if let Some(watch) = report.shore(t).watch {
+        watch.nominate(&mut bids);
+    }
     industry::permit(t, m, report, &mut bids);
     Some(bids)
 }
@@ -694,13 +698,16 @@ fn waits(t: &Turn) -> bool {
     t.policy.knobs.on("yard-patience") && t.intel.lurker.waits
 }
 
+fn sweeping(t: &Turn) -> bool {
+    t.map.atlas.finale.is_some() && t.policy.knobs.on("last-storm")
+}
+
 /// The same decision governs the request, the queue veto and the budget.
 /// While submarines wait at a sunken dock, the inland factory can still
 /// send a wave. A failed landing leaves the purse free for a different plan.
 fn landing_priority(t: &Turn) -> bool {
-    let finish = t.map.atlas.finale.is_some() && t.policy.knobs.on("last-storm");
     let shelter = waits(t) && !t.intel.repelled && t.w.count(crate::knowledge::PORT_CODES) == 0;
-    (finish || shelter)
+    (sweeping(t) || shelter)
         && hover_factory(t)
         && t.w.count(&[ROBOT]) < WAVE
         && !(t.policy.knobs.on("oil-purse") && t.w.cash.is_some_and(|c| c >= 4_000))
@@ -1016,6 +1023,9 @@ fn wings(t: &Turn) -> bool {
 
 fn fleet(t: &Turn, coast: Shore) -> Fleet {
     let n = |code: &str| t.w.count(&[code]);
+    let robots = n(ROBOT);
+    let controls = n(CONTROL);
+    let landing_priority = landing_priority(t);
     let besieged = t.policy.knobs.on("siege-first")
         && t.intel.knowledge.contacts.iter().any(|c| {
             !c.fixed
@@ -1046,15 +1056,23 @@ fn fleet(t: &Turn, coast: Shore) -> Fleet {
             n(CARRIER)
         },
         cruisers: n(CRUISER),
-        robots: n(ROBOT),
-        control: n(CONTROL) > 0,
+        robots,
+        control: controls > 0,
         spare: t.policy.knobs.on("spare-control")
-            && (besieged || flak::foreseen(t))
-            && n(CONTROL) == 1
-            && n(ROBOT) >= SQUAD
+            && controls == 1
+            && robots >= SQUAD
             && t.w.surplus.is_some_and(|spare| {
                 spare.saturating_add(t.book.get(CONTROL, "building", 0, None).power) >= 0
-            }),
+            })
+            // Losing control can strand the whole finishing party even
+            // without a missile forecast. Do not evict another project for
+            // an unavailable backup or divert the response to a landing.
+            && (besieged
+                || flak::foreseen(t)
+                || landing_priority && sweeping(t) && !coast.landed
+                    && t.w.offers.iter().any(|o| {
+                        o["kind"] == "produce" && o["category"] == "building" && o["type"] == CONTROL
+                    })),
         lab: count_kind(t.w, t.book, Kind::Lab) > 0,
         remnant: count_kind(t.w, t.book, Kind::Lab) == 0 && stranded(t),
         foes: t
@@ -1087,7 +1105,7 @@ fn fleet(t: &Turn, coast: Shore) -> Fleet {
         crowd: expected(
             t.intel.crowd,
             horde && t.policy.knobs.on("seal-wave") && t.policy.knobs.on("horde-escort"),
-            n(CONTROL) > 0 && count_kind(t.w, t.book, Kind::Refinery) >= 2,
+            controls > 0 && count_kind(t.w, t.book, Kind::Refinery) >= 2,
         ),
         tanya: t.w.count(&[TANYA]) > 0,
         siege: if t.policy.knobs.on("jet-hunt") && wings(t) {
@@ -1106,7 +1124,7 @@ fn fleet(t: &Turn, coast: Shore) -> Fleet {
         },
         jets: n(JET),
         fort,
-        landing_priority: landing_priority(t),
+        landing_priority,
         thrifty: t.policy.knobs.on("few-seals"),
         wakes: t.policy.knobs.on("wake-robots"),
         beaten: t.intel.repelled && t.policy.knobs.on("deck-first"),
@@ -1133,7 +1151,7 @@ fn fleet(t: &Turn, coast: Shore) -> Fleet {
                 crate::airsea::outing::crew(t),
                 t.w.cash.unwrap_or(0),
             ),
-        blind: n(ROBOT) >= WAVE
+        blind: robots >= WAVE
             && t.w.frame > 15_000
             && !t.intel.knowledge.contacts.iter().any(|c| c.fixed),
         met: t
@@ -1155,7 +1173,7 @@ fn fleet(t: &Turn, coast: Shore) -> Fleet {
             && t.w.count_codes(t.book.codes_of_role(Role::Miner)) < crew(stock(t)),
         raid: t.policy.knobs.on("small-raid")
             && !t.intel.repelled
-            && n(ROBOT) < crate::airsea::landing::RAID,
+            && robots < crate::airsea::landing::RAID,
         eye: !t.policy.knobs.on("sea-eye") || n(EYE) > 0,
         sky: t
             .intel
@@ -1182,10 +1200,18 @@ fn fleet(t: &Turn, coast: Shore) -> Fleet {
 
 /// The next step of the chain and the ships the purse should wait for.
 pub(super) fn requests(t: &Turn, m: &Investment, report: &Assessment) -> Vec<(u8, String)> {
-    if !active(t) || m.selling {
+    if m.selling {
         return vec![];
     }
     let mut out: Vec<(u8, String)> = vec![];
+    if (active(t) || t.policy.megawealth())
+        && let Some((priority, code)) = report.shore(t).watch.and_then(shore::Watch::bid)
+    {
+        out.push((priority, code.to_owned()));
+    }
+    if !active(t) {
+        return out;
+    }
     if let Some(kind) = missing(t) {
         let codes = kind_codes(t.book, kind);
         let codes = codes
@@ -1216,7 +1242,8 @@ pub(super) fn requests(t: &Turn, m: &Investment, report: &Assessment) -> Vec<(u8
         let miners = t.book.codes_of_role(Role::Miner);
         out.extend(miners.iter().map(|c| (244, (*c).to_owned())));
     }
-    if report.shore(t).overrun {
+    let shore = report.shore(t);
+    if shore.overrun {
         out.push((250, HUNTER.to_owned()));
     }
     let crew = fetches(t, report);
@@ -1483,6 +1510,11 @@ pub(super) fn weight(t: &Turn, m: &Investment, report: &Assessment, code: &str) 
     if active(t) && flak::urgent(t, code) {
         return Some(ROOF);
     }
+    if (active(t) || t.policy.megawealth())
+        && let Some(rank) = report.shore(t).watch.and_then(|w| w.rank(code))
+    {
+        return Some(rank);
+    }
     if (crate::airsea::TRANSPORT.contains(&code) || t.book.has_role(code, Role::Engineer))
         && active(t)
         && fetches(t, report) > 0
@@ -1618,7 +1650,11 @@ pub(super) fn keeps(t: &Turn, m: &Investment, report: &Assessment, code: &str) -
             return false;
         }
     }
-    if m.imminent && report.shore(t).landed || code == HUNTER && report.shore(t).overrun {
+    let shore = report.shore(t);
+    if m.imminent && shore.landed
+        || code == HUNTER && shore.overrun
+        || shore.watch.is_some_and(|w| w.code == code)
+    {
         return true;
     }
     let kind = t.book.kind(code);

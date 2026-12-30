@@ -206,7 +206,7 @@ fn value_denial(a: &Activity, e: Target) -> (i32, i32) {
         .disruption
         .denial
         .max(e.value - price)
-        .max(if e.outage { 900 } else { 0 })
+        .max(if e.would_cut_power { 900 } else { 0 })
         .max(0);
     (
         (price.min(e.value) + e.chain).clamp(0, 60000),

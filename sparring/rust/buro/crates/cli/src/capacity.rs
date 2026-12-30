@@ -117,7 +117,7 @@ fn lane_count(t: &Turn, category: &str, kind: Kind) -> usize {
         .count()
 }
 
-fn held(turn: &Turn, production: &Production, category: &str) -> (&'static str, i64) {
+pub(crate) fn held(turn: &Turn, production: &Production, category: &str) -> (&'static str, i64) {
     let mut sample = "";
     let mut delay = 0;
     for q in list(turn.w.view, "production")

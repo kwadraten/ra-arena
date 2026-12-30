@@ -78,7 +78,8 @@ pub struct Target<'a> {
     pub value: i32,
     pub chain: i32,
     pub danger: i32,
-    pub outage: bool,
+    /// Counterfactual for removing this producer from the visible grid.
+    pub would_cut_power: bool,
     /// Catalog role prior for the target type, in the rules-filtered form.
     pub miner: bool,
 }
@@ -86,6 +87,23 @@ impl Target<'_> {
     /// Common veto for local fire, the siege planner and front targeting.
     pub(crate) fn acceptable_blast(&self) -> bool {
         self.chain >= -self.value
+    }
+    /// Value of interrupting supply, separate from the price of the site.
+    /// A production loss and a technology loss can describe the same unit.
+    pub(crate) fn denial_value(&self, book: &Book) -> i32 {
+        if !self.enemy
+            || !building(self.object)
+            || self.object.hp == Some(0)
+            || !self.acceptable_blast()
+        {
+            return 0;
+        }
+        let marginal = self.technology.max(self.disruption.denial);
+        match book.kind(self.object.code) {
+            Kind::Power if self.would_cut_power => self.disruption.adjustment.max(marginal),
+            Kind::Factory | Kind::Radar | Kind::Lab | Kind::Superweapon | Kind::Other => marginal,
+            _ => 0,
+        }
     }
     pub fn priority(self) -> i32 {
         let fraction = self.object.hp.unwrap_or(100).max(5);
@@ -247,7 +265,7 @@ impl<'a> Intel<'a> {
                 } else {
                     crate::valuation::strength(s, 100)
                 },
-                outage: false,
+                would_cut_power: false,
                 chain: 0,
                 miner: book.has_role(o.code, Role::Miner),
             });
@@ -332,7 +350,7 @@ impl<'a> Intel<'a> {
                 }
                 if t.stats.power > 0 && g.cut(output(t.stats, o)) {
                     extra += g.defense.min(6500) * 3 / 4;
-                    targets[i].outage = true;
+                    targets[i].would_cut_power = true;
                 }
                 if !building(o) && o.pos.d(w.home) < 225 {
                     extra += 1100;

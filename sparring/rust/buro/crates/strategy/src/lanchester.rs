@@ -229,6 +229,7 @@ impl Roster<'_> {
         micro: i32,
         interval: std::ops::Range<u32>,
         damage: &mut [i64],
+        targets: &mut [Option<(usize, i64)>],
     ) -> u32 {
         let t = interval.start;
         let strength = i64::from(micro.clamp(5000, 15000));
@@ -248,14 +249,18 @@ impl Roster<'_> {
                 continue;
             }
             let dt = i64::from(interval.end - start);
-            let Some((index, dps)) = foe
-                .units
-                .iter()
-                .enumerate()
-                .filter(|&(j, _)| foe.present(j, t))
-                .map(|(j, v)| (j, pairwise_dps(&u.profile, &v.profile)))
-                .max_by_key(|&(_, dps)| dps)
-            else {
+            // Between arrivals the target set only shrinks. DPS depends
+            // on profiles, so a surviving maximum keeps the same tie-break.
+            if targets[i].is_none_or(|(j, _)| !foe.present(j, t)) {
+                targets[i] = foe
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| foe.present(j, t))
+                    .map(|(j, v)| (j, pairwise_dps(&u.profile, &v.profile)))
+                    .max_by_key(|&(_, dps)| dps);
+            }
+            let Some((index, dps)) = targets[i] else {
                 continue;
             };
             if dps == 0 {
@@ -380,6 +385,8 @@ pub fn evaluate_with_survival(
     let mut min_participation = BPS as u32;
     let mut outgoing = vec![0; enemy.len()];
     let mut incoming = vec![0; own.len()];
+    let mut targets = vec![None; own.len() + enemy.len()];
+    let (own_targets, enemy_targets) = targets.split_at_mut(own.len());
     let mut arrivals = own
         .iter()
         .chain(enemy)
@@ -392,6 +399,12 @@ pub fn evaluate_with_survival(
     while t < HORIZON && own_hp.iter().any(|&h| h > 0) && enemy_hp.iter().any(|&h| h > 0) {
         if arrivals.peek() == Some(&t) {
             arrivals.next();
+            if enemy.iter().any(|e| e.arrival_frame == t) {
+                own_targets.fill(None);
+            }
+            if own.iter().any(|e| e.arrival_frame == t) {
+                enemy_targets.fill(None);
+            }
         }
         let next = arrivals.peek().copied().unwrap_or(HORIZON);
         let end = (t + OPENING_FRAMES).min(next);
@@ -403,8 +416,22 @@ pub fn evaluate_with_survival(
             units: enemy,
             hp: &enemy_hp,
         };
-        let participation = ours.fire(theirs, ctx, ctx.own_micro_bps, t..end, &mut outgoing);
-        theirs.fire(ours, ctx, ctx.enemy_micro_bps, t..end, &mut incoming);
+        let participation = ours.fire(
+            theirs,
+            ctx,
+            ctx.own_micro_bps,
+            t..end,
+            &mut outgoing,
+            own_targets,
+        );
+        theirs.fire(
+            ours,
+            ctx,
+            ctx.enemy_micro_bps,
+            t..end,
+            &mut incoming,
+            enemy_targets,
+        );
         min_participation = min_participation.min(participation);
         let hit_foe = apply(&mut enemy_hp, &outgoing);
         let hit_own = apply(&mut own_hp, &incoming);
@@ -727,6 +754,65 @@ mod tests {
         );
         assert_eq!(shares, [0, 10_000], "{p:?}");
         assert_eq!(p.own_remaining_value, 2700);
+    }
+
+    #[test]
+    fn arrivals_break_ties_and_fire_returns_to_the_best_surviving_rank() {
+        let mut gun = tank();
+        gun.vs_ground_dps[5] = 10;
+        gun.vs_ground_dps[4] = 20;
+        let guns = [ForceEntry::single(gun, 1)];
+        let guard = |armor, arrival_frame, hp_pct| ForceEntry {
+            arrival_frame,
+            hp_pct,
+            ..ForceEntry::single(
+                UnitProfile {
+                    armor,
+                    hp: 100,
+                    cost: 100,
+                    can_hit_ground: false,
+                    ..tank()
+                },
+                1,
+            )
+        };
+        let ctx = EngagementContext::default();
+        // The first two lose 1 HP each. The last entry wins equal-DPS ties.
+        // At 200 the third takes 2 HP per round. If it falls after five
+        // rounds, the remaining 29 hit the second entry again.
+        for (hp, expected, value) in [(100, [9900, 9900, 3200], 230), (10, [9900, 7000, 0], 169)] {
+            let guards = [guard(5, 0, 100), guard(5, 100, 100), guard(4, 200, hp)];
+            let mut left = [0; 3];
+            let p = evaluate_with_survival(&guards, &guns, &ctx, &mut left);
+            assert_eq!(left, expected, "hp={hp}, {p:?}");
+            assert_eq!(p.own_remaining_value, value, "hp={hp}");
+            assert_eq!(
+                evaluate(&guns, &guards, &ctx).enemy_remaining_value,
+                value,
+                "hp={hp}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_harmless_matchup_expires_when_a_vulnerable_rank_arrives() {
+        let mut gun = tank();
+        gun.vs_ground_dps[5] = 0;
+        gun.vs_ground_dps[4] = 100_000;
+        let mut inert = ForceEntry::single(tank(), 1);
+        inert.profile.can_hit_ground = false;
+        let mut exposed = inert.clone();
+        exposed.profile.armor = 4;
+        exposed.arrival_frame = 557;
+        let mut left = [0; 2];
+        let p = evaluate_with_survival(
+            &[inert, exposed],
+            &[ForceEntry::single(gun, 1)],
+            &EngagementContext::default(),
+            &mut left,
+        );
+        assert_eq!(left, [10_000, 0], "{p:?}");
+        assert_eq!(p.duration_frames, 757, "{p:?}");
     }
 
     #[test]

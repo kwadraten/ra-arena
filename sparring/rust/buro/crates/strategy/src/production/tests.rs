@@ -1,4 +1,5 @@
 use super::*;
+mod responses;
 fn bank(credits: i32) -> Ledger {
     Ledger {
         cash: [credits; 8],

@@ -279,6 +279,139 @@ fn queued_orders_can_overlap_and_depth_is_capped() {
 }
 
 #[test]
+fn an_inherited_head_does_not_settle_a_later_request() {
+    for (old, tail) in [
+        ("MTNK", false),
+        ("MTNK", true),
+        ("HTNK", false),
+        ("HTNK", true),
+    ] {
+        let (book, mut v) = fixture();
+        let mut p = Production::default();
+        v["production"] = json!([{"type":old,"category":"vehicle","state":"ready","progress":100}]);
+        at(&book, &v, |t| {
+            p.observe(t);
+            p.submitted(t, &["buy".into()]);
+        });
+        if tail {
+            v["frame"] = json!(16);
+            if old == "HTNK" {
+                v["production"][0]["queued"] = json!(1);
+            } else {
+                v["production"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type":"HTNK","category":"vehicle","state":"queued","queued":1}));
+            }
+            at(&book, &v, |t| p.observe(t));
+            assert!(p.accepted_at("HTNK", 0), "{old} tail");
+        }
+        // The HTNK gain at handoff cannot be delivery of the new head.
+        v["frame"] = json!(if tail { 32 } else { 16 });
+        v["production"] =
+            json!([{"type":"HTNK","category":"vehicle","state":"building","progress":0}]);
+        v["units"] = json!([{"id":"prior","type":"HTNK","x":5,"y":1}]);
+        at(&book, &v, |t| p.observe(t));
+        assert!(p.accepted_at("HTNK", 0), "{old} tail={tail}");
+        assert_eq!(p.receipt("HTNK", 0), None, "{old} tail={tail}");
+        assert_eq!(p.counts(), [1, 1, 0, 0, 0], "{old} tail={tail}");
+
+        v["frame"] = json!(768);
+        v["production"] =
+            json!([{"type":"HTNK","category":"vehicle","state":"ready","progress":100}]);
+        at(&book, &v, |t| p.observe(t));
+        v["frame"] = json!(784);
+        v["production"] = json!([]);
+        v["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"new","type":"HTNK","x":6,"y":1}));
+        at(&book, &v, |t| p.observe(t));
+        assert_eq!(p.receipt("HTNK", 0), Some(true), "{old} tail={tail}");
+    }
+}
+
+#[test]
+fn a_preexisting_copy_cannot_confirm_or_expire_a_request_early() {
+    for gone in [false, true] {
+        let (book, mut v) = fixture();
+        let mut p = Production::default();
+        v["production"] =
+            json!([{"type":"HTNK","category":"vehicle","state":"building","progress":1}]);
+        at(&book, &v, |t| {
+            p.observe(t);
+            p.submitted(t, &["buy".into()]);
+        });
+        v["frame"] = json!(16);
+        if gone {
+            v["production"] = json!([]);
+        } else {
+            v["production"][0]["progress"] = json!(3);
+        }
+        at(&book, &v, |t| p.observe(t));
+        assert!(p.submitted_at("HTNK", 0), "gone={gone}");
+        assert!(!p.accepted_at("HTNK", 0), "gone={gone}");
+        assert_eq!(p.receipt("HTNK", 0), None, "gone={gone}");
+        v["frame"] = json!(32);
+        at(&book, &v, |t| p.observe(t));
+        assert_eq!(p.receipt("HTNK", 0), Some(false), "gone={gone}");
+        assert_eq!(p.counts(), [1, 0, 0, 0, 1], "gone={gone}");
+    }
+}
+
+#[test]
+fn repeated_orders_settle_only_the_accepted_generation() {
+    for (case, progress, gain, factory) in [
+        ("delivery", 100, true, true),
+        ("missing", 100, false, true),
+        ("rollback", 1, true, true),
+        ("capture", 100, false, false),
+    ] {
+        let (book, mut v) = fixture();
+        let mut p = Production::default();
+        for frame in [0, 16] {
+            v["frame"] = json!(frame);
+            if frame == 16 {
+                v["production"] =
+                    json!([{"type":"HTNK","category":"vehicle","state":"building","progress":1}]);
+            }
+            at(&book, &v, |t| {
+                p.observe(t);
+                p.submitted(t, &["buy".into()]);
+            });
+        }
+        v["frame"] = json!(32);
+        v["production"][0]["queued"] = json!(1);
+        at(&book, &v, |t| p.observe(t));
+        assert!(
+            p.accepted_at("HTNK", 0) && p.accepted_at("HTNK", 16),
+            "{case}"
+        );
+        v["frame"] = json!(768);
+        if progress == 100 {
+            v["production"][0]["state"] = json!("ready");
+        }
+        v["production"][0]["progress"] = json!(progress);
+        at(&book, &v, |t| p.observe(t));
+        v["frame"] = json!(784);
+        if gain {
+            v["units"] = json!([{"id":"new","type":"HTNK","x":6,"y":1}]);
+        }
+        if factory {
+            v["production"] =
+                json!([{"type":"HTNK","category":"vehicle","state":"building","progress":0}]);
+        } else {
+            v["production"] = json!([]);
+            v["buildings"].as_array_mut().unwrap().remove(1);
+        }
+        at(&book, &v, |t| p.observe(t));
+        assert_eq!(p.receipt("HTNK", 0), Some(case == "delivery"), "{case}");
+        assert_eq!(p.receipt("HTNK", 16), (!factory).then_some(false), "{case}");
+        assert_eq!(p.accepted_at("HTNK", 16), factory, "{case}");
+    }
+}
+
+#[test]
 fn queue_vanish_without_delivery_releases_slot_and_rewind_clears_state() {
     let (book, mut v) = fixture();
     let mut p = Production::default();
@@ -313,17 +446,42 @@ fn conservative_receipts_require_history_and_reset_on_gap() {
         v["economy"]["credits"] = json!(1000 + n * 20);
         at(&book, &v, |t| {
             p.observe(t);
-            assert_eq!(
-                p.forecast(t, 256).income,
-                if n == 16 { 160 } else { 0 },
-                "{n}"
-            );
+            let expected = if n == 16 { 160 } else { 0 };
+            assert_eq!(p.receipt_estimate(256), expected, "sample {n}");
+            assert_eq!(p.forecast(t, 256).income, expected, "sample {n}");
         });
     }
     v["frame"] = json!(512);
     at(&book, &v, |t| {
         p.observe(t);
+        assert_eq!(p.receipt_estimate(256), 0);
         assert_eq!(p.forecast(t, 256).income, 0);
+    });
+}
+
+#[test]
+fn income_only_matches_the_forecast_even_with_a_pending_bill() {
+    let (book, v) = fixture();
+    at(&book, &v, |t| {
+        let mut p = Production::default();
+        p.observe(t);
+        // 320 received in 256 frames, discounted by half: 5/8 per frame.
+        p.receipts.extend([(128, 128), (128, 192)]);
+        for pending in [false, true] {
+            if pending {
+                p.submitted(t, &["buy".to_owned()]);
+            }
+            for (frames, want) in [(0, 0), (1, 0), (3, 1), (384, 240), (1200, 750)] {
+                let full = p.forecast(t, frames);
+                assert_eq!(full.committed, if pending { 900 } else { 0 });
+                assert_eq!(full.income, want, "frames={frames} pending={pending}");
+                assert_eq!(
+                    p.receipt_estimate(frames),
+                    want,
+                    "frames={frames} pending={pending}"
+                );
+            }
+        }
     });
 }
 
@@ -594,4 +752,73 @@ fn a_second_sale_waits_for_the_first() {
     assert!(!p.settled(16), "the first building is still listed");
     assert!(!p.settled(192));
     assert!(p.settled(193));
+}
+
+#[test]
+fn only_a_replacement_accepted_after_a_submitted_cancel_gets_one_cycle() {
+    let (mut book, mut v) = fixture();
+    book.live.insert(
+        "GAPILL".into(),
+        Quote {
+            price: Some(500),
+            frames: Some(270),
+            ..Default::default()
+        },
+    );
+    let mut observe = |p: &mut Production, frame: u32, head: &str, order: &str| {
+        v["frame"] = json!(frame);
+        v["tick"] = json!(frame / 16);
+        v["production"] = if head.is_empty() {
+            json!([])
+        } else {
+            json!([{"type":head,"category":"defense","state":"building","progress":3}])
+        };
+        v["actions"] = if head.is_empty() {
+            json!([{"id":"buy","kind":"produce","category":"defense","type":"GAPILL"}])
+        } else {
+            json!([{"id":"stop","kind":"cancel","category":"defense","type":head}])
+        };
+        at(&book, &v, |t| {
+            p.observe(t);
+            if !order.is_empty() {
+                p.submitted(t, &[order.to_owned()]);
+            }
+        });
+        p.reordered_defense("GAPILL")
+    };
+    for (cancel, buy, applies) in [
+        ("stop", "buy", true),
+        ("", "buy", false),
+        ("stop", "", false),
+    ] {
+        let mut p = Production::default();
+        assert!(!observe(&mut p, 0, "GTGCAN", cancel));
+        assert!(!observe(&mut p, 16, "", buy));
+        assert_eq!(observe(&mut p, 32, "GAPILL", ""), applies);
+        assert_eq!(observe(&mut p, 112, "GAPILL", ""), applies);
+        assert!(!p.reordered_defense("GTGCAN"));
+        assert!(
+            !observe(&mut p, 512, "GAPILL", ""),
+            "a stalled line can be cleared again"
+        );
+    }
+    let mut p = Production::default();
+    assert!(!observe(&mut p, 0, "", "buy"));
+    assert!(!observe(&mut p, 16, "GAPILL", "stop"));
+    assert!(
+        !observe(&mut p, 32, "GAPILL", ""),
+        "the cancel did not take"
+    );
+    assert!(!observe(&mut p, 48, "", "buy"));
+    assert!(!observe(&mut p, 64, "", ""));
+    assert!(!observe(&mut p, 80, "", ""), "the replacement was rejected");
+    assert!(!observe(&mut p, 96, "GAPILL", ""), "unattributed head");
+    assert!(!observe(&mut p, 32, "", "buy"));
+    assert!(!observe(&mut p, 48, "GAPILL", ""), "clock reset");
+    assert!(!observe(&mut p, 64, "GAPILL", "stop"));
+    assert!(!observe(&mut p, 80, "", "buy"));
+    assert!(
+        observe(&mut p, 96, "GAPILL", ""),
+        "fresh copy of the same type"
+    );
 }

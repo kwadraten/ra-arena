@@ -42,18 +42,13 @@ fn opening<'a>(u: Object, s: &Stats, foes: impl Iterator<Item = (Cell, &'a Stats
             return None;
         }
         let d = point(u.pos).distance(point(at));
-        let gap = (d - h.range).max(h.min - d).max(0);
-        let travel = if gap > 0 && s.speed <= 0 {
-            OPENING_FRAMES as i32
-        } else {
-            ballistics::approach_delay(gap, s.speed)
-        };
-        let cooldown = if u.raw["weaponReady"] == false {
-            h.reload.max(0) / 2
-        } else {
-            0
-        };
-        Some((travel.max(cooldown) as u32).min(OPENING_FRAMES))
+        let first = ballistics::closing(d, h.min, h.range, s.speed)
+            .and_then(|travel| ballistics::opening(u, s, travel, h.reload));
+        Some(
+            first
+                .unwrap_or(OPENING_FRAMES as i32)
+                .min(OPENING_FRAMES as i32) as u32,
+        )
     })
     .min()
     .unwrap_or(0)

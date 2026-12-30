@@ -61,7 +61,7 @@ fn building_value_follows_power_margin_owner_and_blast() {
         let w = World::read(v).unwrap();
         let i = Intel::read(&w, &b, Default::default());
         let t = i.by_id("p").unwrap();
-        (t.value, t.outage, t.chain)
+        (t.value, t.would_cut_power, t.chain)
     };
     let (base, trigger, chain) = first(&v);
     assert!(trigger);

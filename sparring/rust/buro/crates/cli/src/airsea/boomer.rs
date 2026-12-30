@@ -178,7 +178,7 @@ impl Group {
             .ids
             .units
             .iter()
-            .filter(|(id, u)| u.code == "BSUB" && !super::busy(**id, **u, a, out))
+            .filter(|(id, u)| u.code == "BSUB" && super::available(**id, **u, a, out))
             .map(|(_, u)| *u)
             .take(24)
             .collect::<Vec<_>>();
@@ -365,6 +365,31 @@ mod tests {
         v["frame"] = 3232.into();
         assert!(tell(&mut group, &v, false, Policy::default()).is_empty());
         assert!(!group.sailing);
+    }
+
+    #[test]
+    fn a_home_boat_uses_a_clear_ferry_shot_without_stealing_the_group_focus() {
+        let mut v = view();
+        v["exploredTerrain"] = json!([{"x":10,"y":8,"cells":"2222222"}]);
+        v["enemies"].as_array_mut().unwrap().push(json!(
+            {"id":"transport","type":"YHVR","category":"naval","x":13,"y":8,"health":100}
+        ));
+        let direct = v["actions"][0].clone();
+        v["actions"] = json!([{"id":"save","kind":"attack","unit":"boat","target":"transport"}]);
+        let orders = |v: &Value| tell(&mut Group::default(), v, false, Policy::default());
+        assert_eq!(orders(&v), ["save"]);
+        v["actions"].as_array_mut().unwrap().push(direct);
+        assert_eq!(
+            orders(&v),
+            ["fire"],
+            "a real shot at the submarine still takes priority"
+        );
+        v["actions"].as_array_mut().unwrap().pop();
+        v["exploredTerrain"][0]["cells"] = json!("2202222");
+        assert!(
+            !orders(&v).iter().any(|o| o == "save"),
+            "blocked by a headland"
+        );
     }
 
     #[test]

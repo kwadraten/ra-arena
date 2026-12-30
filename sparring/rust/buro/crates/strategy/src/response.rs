@@ -63,11 +63,20 @@ pub fn select(alarm: Alarm, pool: &[Responder]) -> Vec<usize> {
             .or_default()
             .push(i);
     }
+    // An active local detail already fights together. Compare its members
+    // with fresh teams on cost, but still release them individually when
+    // the threat shrinks. A lone straggler keeps the usual solo rank.
+    let present = |r: Responder| r.retained && r.eta != i32::MAX;
+    let detail = alarm.current
+        && alarm.enemies > 0
+        && teams.len() < pool.len()
+        && pool.iter().filter(|&&r| present(r)).take(2).count() == 2;
     let mut groups = teams
         .into_values()
         .map(|members| {
             let mean = members.iter().map(|&i| cost(pool[i])).sum::<i64>() / members.len() as i64;
-            ((members.len() == 1, mean, members[0]), members)
+            let solo = members.len() == 1 && !(detail && present(pool[members[0]]));
+            ((solo, mean, members[0]), members)
         })
         .collect::<Vec<_>>();
     groups.sort_unstable_by_key(|g| g.0);
@@ -141,6 +150,45 @@ mod tests {
         };
         assert_eq!(select(attack(), &[solo, strong, retained, strong]), [2, 1]);
         assert_eq!(select(attack(), &[solo; 4]), [0, 1]);
+    }
+
+    #[test]
+    fn a_local_detail_competes_on_arrival_and_releases_surplus_members() {
+        let alarm = Alarm {
+            enemies: 2,
+            strength: 200,
+            ..attack()
+        };
+        let relief = Responder {
+            team: Some(5),
+            strength: 100,
+            distance: 4,
+            firepower: 100,
+            ..Responder::default()
+        };
+        let here = Responder {
+            team: None,
+            retained: true,
+            ..relief
+        };
+        let mut pool = [relief; 8];
+        pool[4..].fill(here);
+        // Four identical tanks suffice. The four already responding should
+        // not lose to the other half of their home team on every new view.
+        assert_eq!(select(alarm, &pool), [4, 5, 6, 7]);
+        assert_eq!(select(attack(), &pool), [4, 5]);
+        for (case, eta) in [("slow", 160), ("lost contact", i32::MAX)] {
+            pool[4..].fill(Responder { eta, ..here });
+            assert_eq!(select(alarm, &pool), [0, 1, 2, 3], "{case}");
+        }
+        pool[4..].fill(here);
+        let stale = Alarm {
+            current: false,
+            ..alarm
+        };
+        assert_eq!(select(stale, &pool)[..4], [0, 1, 2, 3]);
+        assert_eq!(select(alarm, &pool[..5]), [0, 1, 2, 3]);
+        assert_eq!(select(alarm, &pool), [4, 5, 6, 7]);
     }
 
     #[test]

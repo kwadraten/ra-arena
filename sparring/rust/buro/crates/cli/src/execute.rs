@@ -176,7 +176,17 @@ pub(super) fn recipient<'a>(w: &World, i: Intent<'a>) -> Option<&'a str> {
     Some(alias)
 }
 
-pub fn resolve(w: &World, mut plan: Plan) -> Vec<String> {
+pub fn resolve(w: &World, plan: Plan) -> Vec<String> {
+    resolve_if(w, plan, |_| true)
+}
+
+/// Consult shared costs only after the command is legal and its actor or
+/// queue is free. Declining leaves both the channel and the order slot free.
+pub(crate) fn resolve_if<'a>(
+    w: &World,
+    mut plan: Plan<'a>,
+    mut admit: impl FnMut(Intent<'a>) -> bool,
+) -> Vec<String> {
     plan.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
     let mut used = BTreeSet::new();
     let mut orders = vec![];
@@ -187,7 +197,11 @@ pub fn resolve(w: &World, mut plan: Plan) -> Vec<String> {
         if let Some((channel, order)) = encode(w, i)
             && used.insert(channel)
         {
-            orders.push(order);
+            if admit(i) {
+                orders.push(order);
+            } else {
+                used.remove(&channel);
+            }
         }
     }
     orders

@@ -51,11 +51,6 @@ pub(super) fn ships(t: &Turn) -> usize {
     k.doubts.values().map(|d| d.ships).sum()
 }
 
-/// First frame in which a site stands against missiles that nobody has seen
-/// yet. The first siege ship of a Soviet house fired between 13,000 and 14,800,
-/// and a site takes 700 frames.
-const ROOF: u32 = 11_500;
-
 /// Ships that shell the base with missiles or planes, as far as we know.
 ///
 /// Four missiles take a war factory, and one such ship fires them within 200
@@ -69,9 +64,48 @@ pub(super) fn sieges(t: &Turn) -> usize {
     k.doubts.values().map(|d| d.sieges).sum()
 }
 
-/// Whether such a ship is to be expected although none was seen.
+/// Lead with a single site if the other house could complete a bombardment
+/// ship before our crew can supply power and finish construction. This does
+/// not claim a sighting, grant a production offer or clear a busy slip.
 pub(super) fn foreseen(t: &Turn) -> bool {
-    t.policy.knobs.on("sea-roof") && t.w.frame >= ROOF && harbour::active(t) && t.w.faces_soviets()
+    use crate::knowledge::{Country, PORT_CODES, yard_links_for};
+    let Some(due) = t.intel.knowledge.siege_eta else {
+        return false;
+    };
+    if !t.policy.knobs.on("sea-roof")
+        || !t.policy.maritime()
+        || !(crate::campaign::island::crossing(t)
+            || t.w.count(PORT_CODES) > 0
+            || t.intel
+                .targets
+                .iter()
+                .any(|e| e.enemy && (e.stats.naval || PORT_CODES.contains(&e.object.code))))
+    {
+        return false;
+    }
+    let Some(side) = t
+        .intel
+        .directive
+        .country
+        .faction()
+        .or_else(|| Country::read(t.w).faction())
+    else {
+        return false;
+    };
+    let code = SITES[side.slot()];
+    if t.book.technology_access(code) == Some(false) {
+        return false;
+    }
+    let site = t.book.get(code, "building", 0, None);
+    let mut lead = t.book.duration(site, 1).unwrap_or_default() as u32;
+    if t.w
+        .surplus
+        .is_some_and(|v| v.saturating_add(site.power) < 0)
+    {
+        let plant = t.book.get(yard_links_for(side).power, "building", 0, None);
+        lead = lead.saturating_add(t.book.duration(plant, 1).unwrap_or_default() as u32);
+    }
+    t.w.frame.saturating_add(lead) >= due
 }
 
 /// Sites that this many airships or siege ships are worth. Two sites shoot down
@@ -86,22 +120,22 @@ fn enough(ships: usize, foreseen: bool) -> usize {
 
 /// Current and required cover. Selling a site and ordering another one
 /// should agree on how many are needed.
-fn cover(t: &Turn) -> (usize, usize) {
+fn cover(t: &Turn, forecast: bool) -> (usize, usize) {
     let sites = |b: &&Object| SITES.contains(&b.code);
     let standing = t.w.bases.iter().filter(sites).count();
-    (standing, enough(ships(t) + sieges(t), foreseen(t)))
+    (standing, enough(ships(t) + sieges(t), forecast))
 }
 
 pub(super) fn protects(t: &Turn, code: &str) -> bool {
     if !SITES.contains(&code) {
         return false;
     }
-    let (standing, wanted) = cover(t);
+    let (standing, wanted) = cover(t, foreseen(t));
     standing > 0 && wanted >= standing
 }
 
 fn missing(t: &Turn) -> usize {
-    let (standing, wanted) = cover(t);
+    let (standing, wanted) = cover(t, foreseen(t));
     wanted.saturating_sub(standing)
 }
 
@@ -138,20 +172,41 @@ pub(super) fn requests(t: &Turn, p: &Production) -> Vec<(u8, String)> {
     plant.into_iter().chain(site).collect()
 }
 
-/// Takes another gun off the slip. The refund is full.
-pub(super) fn clear_slip<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
-    if missing(t) == 0 {
+/// A forecast can bid for an idle slip. Only a known threat can displace
+/// a gun already being built, or each new ground defence could be cancelled
+/// on the next step before the site ever wins the bid.
+pub(super) fn clear_slip<'a>(
+    t: &Turn<'_, 'a>,
+    p: &Production,
+    a: &mut Activity,
+    out: &mut Plan<'a>,
+) {
+    let (standing, wanted) = cover(t, false);
+    if standing >= wanted {
         return;
     }
-    let gun = list(t.w.view, "production").iter().find(|q| {
-        text(q, "category") == "defense"
-            && !SITES.contains(&text(q, "type"))
-            && q["state"] != "ready"
-            && num(q, "progress").unwrap_or(100) < focus::NEARLY
-    });
-    let Some(code) = gun.map(|q| text(q, "type")) else {
+    let lane = || {
+        list(t.w.view, "production")
+            .iter()
+            .filter(|q| q["category"] == "defense")
+    };
+    let mut heads = lane().filter(|q| q["state"] != "queued");
+    let Some(gun) = heads.next() else {
         return;
     };
+    let code = text(gun, "type");
+    // The cancel offer identifies a type, never a particular copy.
+    if heads.next().is_some()
+        || code.is_empty()
+        || SITES.contains(&code)
+        || !matches!(text(gun, "state"), "building" | "paused")
+        || !num(gun, "progress").is_some_and(|p| (0..focus::NEARLY).contains(&p))
+        || production_count(gun) != 1
+        || p.reordered_defense(code)
+        || lane().any(|q| q["state"] == "queued" && text(q, "type") == code)
+    {
+        return;
+    }
     if let Some(x) = (t.w.offers.iter())
         .find(|x| x["kind"] == "cancel" && x["category"] == "defense" && x["type"] == code)
     {
@@ -258,8 +313,9 @@ mod tests {
                 policy,
             };
             let mut out = Plan::new();
-            clear_slip(&t, &mut Activity::default(), &mut out);
-            let orders = requests(&t, &Production::default());
+            let p = Production::default();
+            clear_slip(&t, &p, &mut Activity::default(), &mut out);
+            let orders = requests(&t, &p);
             result = (orders.into_iter().map(|x| x.1).collect(), !out.is_empty());
         }
         result
@@ -296,5 +352,75 @@ mod tests {
     fn one_site_stands_before_the_first_missile() {
         assert_eq!((enough(0, false), enough(0, true)), (0, 1));
         assert_eq!((enough(1, true), enough(9, false)), (2, MOST));
+    }
+
+    #[test]
+    fn a_forecast_can_bid_for_the_next_site_without_scrapping_the_current_gun() {
+        use serde_json::{Value, json};
+        let book = Book::default();
+        let policy = crate::options::Policy {
+            mode: crate::options::MatchMode::NavalWar,
+            ..Default::default()
+        };
+        let mut view = json!({"tick":719, "frame":11504, "rally":[20,20], "maxOrdersPerStep":8,
+            "terrain":[], "units":[], "neutralBuildings":[], "enemies":[],
+            "players":[{"name":"blue","own":true,"country":"Alliance"},{"name":"red","own":false,"country":"Russians"}],
+            "buildings":[{"id":"y","type":"GACNST","category":"building","x":20,"y":20,"health":100}],
+            "actions":[{"id":"buy","kind":"produce","category":"defense","type":"NASAM"},
+                       {"id":"stop","kind":"cancel","category":"defense","type":"GAPILL"}],
+            "production":[{"category":"defense","type":"GAPILL","state":"building","progress":3}],
+            "economy":{"credits":1200,"powerOutput":300,"powerDrain":100}});
+        let step = |v: &Value, siege: bool| {
+            let w = World::read(v).unwrap();
+            let ids = crate::tracking::Registry::default().advance(&w, &book);
+            let map = crate::geography::Geography::default();
+            let mut intel = crate::strategic::Intel::read(&w, &book, policy);
+            intel.directive.opening = crate::campaign::Opening::Island;
+            intel.knowledge.siege_eta = Some(11504);
+            intel
+                .knowledge
+                .doubts
+                .entry("red".to_owned())
+                .or_default()
+                .sieges = usize::from(siege);
+            let t = Turn {
+                w: &w,
+                ids: &ids,
+                intel: &intel,
+                map: &map,
+                book: &book,
+                policy,
+            };
+            let mut out = Plan::new();
+            let p = Production::default();
+            clear_slip(&t, &p, &mut Activity::default(), &mut out);
+            let bid = requests(&t, &p).iter().any(|(_, code)| code == "NASAM");
+            (bid, crate::execute::resolve(&w, out))
+        };
+        assert_eq!(step(&view, false), (true, vec![]));
+        let stop = (true, vec!["stop".to_owned()]);
+        assert_eq!(step(&view, true), stop);
+        for row in [
+            json!({"state":"queued","progress":0}),
+            json!({"state":"building","progress":null}),
+            json!({"state":"building","progress":-1}),
+            json!({"state":"paused","progress":80}),
+            json!({"state":"ready","progress":0}),
+            json!({"state":"building","progress":3,"queued":1}),
+        ] {
+            let mut v = view.clone();
+            v["production"][0]
+                .as_object_mut()
+                .unwrap()
+                .extend(row.as_object().unwrap().clone());
+            assert_eq!(step(&v, true).1.len(), 0, "{row}");
+        }
+        view["production"][0]["state"] = json!("paused");
+        let cancel = view["actions"].as_array_mut().unwrap().pop().unwrap();
+        assert!(step(&view, true).1.is_empty());
+        view["actions"].as_array_mut().unwrap().push(cancel);
+        assert_eq!(step(&view, true), stop);
+        view["production"] = json!([]);
+        assert!(step(&view, true).1.is_empty());
     }
 }

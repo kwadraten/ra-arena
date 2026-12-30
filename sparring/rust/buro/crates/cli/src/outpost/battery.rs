@@ -65,7 +65,7 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
         }
     }
     let mut score = 0;
-    let mut placed = 0;
+    let mut placed = (false, 0);
     for emplacement in crate::knowledge::EMPLACEMENTS {
         let code = emplacement.code;
         let s = t.book.get(code, "building", 0, None);
@@ -218,9 +218,10 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
             }
             // Break ties in favour of the safe edge facing the next leg.
             gain = gain * 1000 + i64::from(at.d(w.home).min(999));
-            if gain > placed {
+            let rank = (!a.deploying.departures.exposed(t, code, at), gain);
+            if rank > placed {
                 result.place = Some(v);
-                placed = gain;
+                placed = rank;
             }
         }
     }

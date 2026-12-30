@@ -50,7 +50,11 @@ fn a_held_gun_needs_no_site_search_while_the_other_lane_remains_independent() {
             policy: Default::default(),
         };
         let mut tasks = Activity {
-            reserve: held,
+            reserve: if held {
+                crate::takeover::Reserve::Waiting
+            } else {
+                crate::takeover::Reserve::Open
+            },
             ..Default::default()
         };
         let mut proposals = vec![];

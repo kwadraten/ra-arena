@@ -51,12 +51,16 @@ pub(super) struct Evidence<'a> {
     pub c: &'a Context,
     pub n: usize,
     pub replies: Vec<(Reply, i64)>,
+    pub fixed_pairs: bool,
     pub controls: u64,
     pub initial: Vec<Link>,
     pub possible: Vec<Link>,
     pub targets: [u64; MAX_ACTORS],
     pub auto: [u64; MAX_ACTORS],
     pub moving: [u64; MAX_ACTORS],
+    /// Static contact permission only. Allegiance and target state can
+    /// change between rollout steps and still have to be checked there.
+    pub crush: [u64; MAX_ACTORS],
     // Ordinary target selection without minimum range, movement exclusions
     // or special status checks can use the simpler nearest-in-range loop.
     pub direct: u64,
@@ -151,12 +155,14 @@ impl<'a> Evidence<'a> {
             c,
             n,
             replies: vec![],
+            fixed_pairs: false,
             controls: 0,
             initial: Vec::new(),
             possible: Vec::new(),
             targets: [0; MAX_ACTORS],
             auto: [0; MAX_ACTORS],
             moving: [0; MAX_ACTORS],
+            crush: [0; MAX_ACTORS],
             direct: bit(n) - 1,
             repair: 0,
             blocked: [0; MAX_ACTORS],
@@ -461,6 +467,9 @@ impl<'a> Evidence<'a> {
                 if i == j {
                     continue;
                 }
+                if b.can_crush(i, j) {
+                    this.crush[i] |= bit(j);
+                }
                 let h = b.hit(i, j);
                 if h.suicide {
                     this.protected |= bit(i);
@@ -625,6 +634,17 @@ impl<'a> Evidence<'a> {
                 self.replies.push((m, i64::from(v)));
             }
         }
+        // With no change of side or status, an immobile unarmed opponent
+        // cannot acquire an order or evade a moving shot. Only adverse()
+        // still distinguishes reload, flight, scan and turning hypotheses.
+        // Damage and Aiming cadence require an armed opponent by validation.
+        self.fixed_pairs = self.replies.len() == 4
+            && self.edges.is_empty()
+            && self.controls == 0
+            && (self.b.friendly..self.n).all(|i| {
+                let a = self.b.actors[i];
+                !a.mobile && a.speed == 0 && self.targets[i] == 0 && self.crush[i] == 0
+            });
         Ok(())
     }
 

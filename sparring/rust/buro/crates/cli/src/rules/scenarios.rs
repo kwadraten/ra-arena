@@ -196,6 +196,77 @@ fn invalid_air_wing_and_unknown_armor_block_payload_but_not_another_mode() {
     }
 }
 
+fn retail_production(b: &Book) {
+    use super::unlocks::tests::state;
+    // Nominal frames for all 54 production steps. No waiting for credits,
+    // paused queue, delivery or flight time is included.
+    for (code, cost, single, dual, low, outage) in [
+        ("DRON", 500, 270, 216, 378, 594),
+        ("HTK", 500, 270, 216, 378, 594),
+        ("YTNK", 600, 324, 270, 432, 702),
+        ("JUMPJET", 600, 324, 270, 432, 702),
+        ("ORCA", 1200, 702, 594, 918, 1458),
+        ("BEAG", 1200, 702, 594, 918, 1458),
+    ] {
+        let unit = b.get(code, "", 0, None);
+        assert_eq!(unit.price, cost, "{code}");
+        for (plants, power, frames) in [
+            (0, 100, 0),
+            (1, 100, single),
+            (2, 100, dual),
+            (1, 99, low),
+            (1, 0, outage),
+        ] {
+            let period = crate::production::period_for(b, unit, plants, (power, 100));
+            assert_eq!(period * 54, frames, "{code} {plants} {power}");
+            if power == 100 {
+                assert_eq!(
+                    b.duration(unit, plants),
+                    (plants > 0).then_some(frames as i32),
+                    "{code} {plants}"
+                );
+            }
+        }
+    }
+    for (house, factory, soviet, yuri) in [
+        ("Arabs", "NAWEAP", true, false),
+        ("YuriCountry", "NAWEAP", true, false),
+        ("YuriCountry", "YAWEAP", false, true),
+        ("British", "GAWEAP", false, false),
+    ] {
+        let v = state(&[factory], house);
+        let w = World::read(&v).unwrap();
+        let tech = b.unlocks(&w, false);
+        for code in ["HTK", "DRON"] {
+            assert_eq!(tech.possible(code, &[]), soviet, "{house} {factory} {code}");
+        }
+        assert_eq!(tech.possible("YTNK", &[]), yuri, "{house} {factory}");
+    }
+    let v = state(&["GAPILE"], "British");
+    let w = World::read(&v).unwrap();
+    let tech = b.unlocks(&w, false);
+    assert!(tech.opens("JUMPJET", &["NARADR"]));
+    assert!(!tech.possible("ORCA", &["NARADR"]));
+
+    for (house, field, jet, barred) in [
+        ("British", "GAAIRC", "ORCA", "BEAG"),
+        ("Americans", "AMRADR", "ORCA", "BEAG"),
+        ("Alliance", "GAAIRC", "BEAG", "ORCA"),
+    ] {
+        let mut v = state(&[field], house);
+        for (tail, available) in [(2, true), (3, false), (2, true)] {
+            v["production"] = serde_json::json!([{
+                "category":"aircraft", "type":jet, "state":"active", "queued":tail
+            }]);
+            let w = World::read(&v).unwrap();
+            let tech = b.unlocks(&w, false);
+            assert_eq!(tech.possible(jet, &[]), available, "{jet} {tail}");
+            assert_eq!(tech.opens(jet, &[field]), !available, "{jet} {tail}");
+            assert!(!tech.possible(barred, &[field]));
+        }
+    }
+}
+
 #[test]
 #[ignore = "set BURO_RULES_INI to stock rulesmd.ini"]
 fn retail_cross_domain_cases() {
@@ -211,6 +282,7 @@ fn retail_cross_domain_cases() {
         None,
     )
     .unwrap();
+    retail_production(&b);
     let get = |id| b.get(id, "", 0, None);
     let tank = get("HTNK");
     let site = get("NAWEAP");

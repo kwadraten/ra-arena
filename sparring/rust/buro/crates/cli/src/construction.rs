@@ -7,7 +7,7 @@ use crate::{
     world::*,
 };
 use buro_tasks::Actor;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The factory floor belongs to the engine's delivery mission.
 /// Issuing even a combat march here can interrupt the release track.
@@ -39,8 +39,16 @@ pub(crate) fn preserve_unload(t: &Turn, plan: &mut Plan) {
 #[derive(Default)]
 pub struct Construction {
     pending: BTreeMap<Actor, Attempt>,
+    exits: BTreeMap<Cell, Exit>,
     stepped: BTreeMap<Actor, u32>,
     duck: crate::duck::Duck,
+}
+
+struct Exit {
+    code: String,
+    kind: &'static str,
+    tick: u32,
+    frame: u32,
 }
 
 struct Attempt {
@@ -57,9 +65,54 @@ const TURNING: u32 = 96;
 /// age. Only Construction can publish a turn from a previous dispatch.
 #[derive(Default)]
 pub(crate) struct Deployments {
+    pub(crate) departures: crate::extension::Departures,
     sites: BTreeMap<Actor, (Cell, Option<u32>)>,
+    folds: BTreeMap<Cell, Fold>,
+    alarms: BTreeSet<Cell>,
 }
+
+#[derive(PartialEq)]
+enum Fold {
+    Local,
+    Transfer,
+}
+
 impl Deployments {
+    pub(crate) fn alarm(&mut self, at: Cell) {
+        self.alarms.insert(at);
+    }
+
+    pub(crate) fn urgent(&self, at: Cell) -> bool {
+        self.alarms.contains(&at)
+    }
+
+    /// One yard has one fold action. A local alarm or an unsafe exit can
+    /// reserve it without authorizing an expansion. Current turn only.
+    fn claim(&mut self, at: Cell, why: Fold) -> bool {
+        if let std::collections::btree_map::Entry::Vacant(slot) = self.folds.entry(at) {
+            slot.insert(why);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn claim_fold(&mut self, at: Cell) -> bool {
+        self.claim(at, Fold::Local)
+    }
+
+    pub(crate) fn request_transfer(&mut self, at: Cell) -> bool {
+        self.claim(at, Fold::Transfer)
+    }
+
+    pub(crate) fn fold_reserved(&self, at: Cell) -> bool {
+        self.folds.contains_key(&at)
+    }
+
+    pub(crate) fn departing(&self, at: Cell) -> bool {
+        self.folds.get(&at) == Some(&Fold::Transfer)
+    }
+
     pub(crate) fn reserve(&mut self, id: Actor, at: Cell) {
         self.sites.entry(id).or_insert((at, None));
     }
@@ -147,6 +200,29 @@ pub(crate) fn clearing<'a>(
 impl Construction {
     pub fn observe(&mut self, turn: &Turn, tasks: &mut Activity) {
         let w = turn.w;
+        self.duck.observe(turn, tasks);
+        // UnderConstruction also covers the reverse animation after sale.
+        // Only a dispatch on a previously finished building or a current
+        // Selling observation can identify it as a departure.
+        let exits = std::mem::take(&mut self.exits);
+        let leaving = w
+            .bases
+            .iter()
+            .filter(|b| {
+                b.hp != Some(0)
+                    && (b.raw["mission"] == "Selling"
+                        || exits.get(&b.pos).is_some_and(|exit| {
+                            b.code == exit.code
+                                && w.tick.checked_sub(exit.tick) == Some(1)
+                                && w.frame
+                                    .checked_sub(exit.frame)
+                                    .is_some_and(|dt| (1..=64).contains(&dt))
+                                && !w.actions(**b).any(|v| v["kind"] == exit.kind)
+                        }))
+            })
+            .map(|b| b.pos)
+            .collect();
+        tasks.deploying.departures = crate::extension::Departures::read(turn, leaving);
         self.pending.retain(|&actor, pending| {
             if w.bases
                 .iter()
@@ -187,9 +263,17 @@ impl Construction {
             let shape = shape(turn, yard);
             let waiting = tasks.deploying.age(actor).is_some_and(|age| age < 48);
             // Transfers and their escorts are owned by the investment planner.
-            if !tasks.occupied.insert(actor) {
+            if tasks.occupied.contains(&actor) {
+                self.duck.release(actor);
                 continue;
             }
+            // Hiding only vetoes this planner's deployment. Leave the
+            // vehicle and the unused foundation free for emergency orders.
+            if !waiting && self.duck.waits(turn, actor, u) {
+                tasks.events.push("yard_hides");
+                continue;
+            }
+            tasks.occupied.insert(actor);
             let deploy = w.actions(u).find(|a| a["kind"] == "deploy");
             if waiting || deploy.is_some() {
                 tasks.deploying.reserve(actor, u.pos);
@@ -209,10 +293,6 @@ impl Construction {
                 tasks.events.push("yard_perimeter");
             }
             if waiting {
-                continue;
-            }
-            if self.duck.waits(turn, u) {
-                tasks.events.push("yard_hides");
                 continue;
             }
             let unsafe_site = !first
@@ -247,8 +327,36 @@ impl Construction {
         }
     }
 
-    pub fn submitted(&mut self, turn: &Turn, orders: &Dispatch) {
+    pub fn submitted(&mut self, turn: &Turn, orders: &Dispatch, sent: &[String]) {
+        self.duck.submitted(turn, orders, sent);
         let w = turn.w;
+        // Include every planner, even an emergency sale. Neither the actor's
+        // temporary alias nor a proposed fold can be carried into the next view.
+        self.exits.clear();
+        for &b in &w.bases {
+            if !valid(b.code) || b.hp == Some(0) || b.raw["underConstruction"] == true {
+                continue;
+            }
+            for action in w.actions(b) {
+                let kind = match text(action, "kind") {
+                    "sell" => "sell",
+                    "undeploy" => "undeploy",
+                    _ => continue,
+                };
+                if sent.iter().any(|id| action["id"] == *id) {
+                    self.exits.insert(
+                        b.pos,
+                        Exit {
+                            code: b.code.to_owned(),
+                            kind,
+                            tick: w.tick,
+                            frame: w.frame,
+                        },
+                    );
+                    break;
+                }
+            }
+        }
         for (&actor, &cmd) in orders {
             let Some(u) = turn.ids.get(actor) else {
                 continue;

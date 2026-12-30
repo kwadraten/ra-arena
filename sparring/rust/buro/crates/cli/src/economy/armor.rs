@@ -163,28 +163,145 @@ fn estimate(t: &Turn) -> (i64, bool) {
     (foe, near)
 }
 
-fn look(t: &Turn) -> (bool, usize, bool) {
+fn tank_can_strike(t: &Turn, home: Cell) -> bool {
+    t.intel.targets.iter().any(|e| {
+        e.enemy
+            && e.object.hp != Some(0)
+            && crate::memory::in_striking_distance(home, e.center(), e.stats)
+            && heavy(t, e.object.code, e.object.category)
+    })
+}
+
+/// A visible field carrier within interception distance of every barracks
+/// can kill the next recruit at the door. A distant sighting says nothing
+/// about the exits. A second, clear barracks also leaves a way out.
+fn exposed(t: &Turn) -> bool {
+    if !t.policy.knobs.on("recruit-safety")
+        || !t.policy.knobs.on("field-caution")
+        || t.policy.maritime()
+    {
+        return false;
+    }
+    let mut doors =
+        t.w.bases
+            .iter()
+            .filter(|b| {
+                b.hp != Some(0)
+                    && b.raw["underConstruction"] != true
+                    && b.raw["online"] != false
+                    && t.book.kind(b.code) == Kind::Barracks
+            })
+            .peekable();
+    if doors.peek().is_none()
+        || !doors.all(|b| {
+            t.intel.targets.iter().any(|e| {
+                e.object.category == "infantry"
+                    && e.object.hp != Some(0)
+                    && crate::combat::screening::reach(e, &t.policy.knobs)
+                        .is_some_and(|reach| b.pos.d(e.center()) <= reach * reach)
+            })
+        })
+    {
+        return false;
+    }
+    let recruits =
+        t.w.offers
+            .iter()
+            .copied()
+            .filter(|a| a["kind"] == "produce")
+            .chain(list(t.w.view, "production"));
+    if recruits
+        .filter(|a| text(a, "category") == "infantry" && serves(t, text(a, "type")))
+        .any(|a| {
+            let s = t.book.get(text(a, "type"), "infantry", 0, None);
+            !s.body_known || s.rad_immune()
+        })
+    {
+        return false;
+    }
+    // Keep the first pair at a house already within tank range. Men at
+    // another base and unbuilt orders cannot defend it.
+    !t.w.bases.iter().any(|b| {
+        b.hp != Some(0)
+            && tank_can_strike(t, b.pos)
+            && t.w
+                .units
+                .iter()
+                .filter(|u| {
+                    u.hp != Some(0)
+                        && CREW.contains(&u.code)
+                        && crate::memory::in_striking_distance(b.pos, u.pos, t.book.profile(**u))
+                })
+                .nth(1)
+                .is_none()
+    })
+}
+
+/// All queue decisions share the same reading of the current observation.
+/// Only a missing, viable reinforcement can clear another order or borrow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recruitment {
+    Covered,
+    SpareCashOnly,
+    Priority,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Gap {
+    behind: bool,
+    near: bool,
+    crew: (usize, usize),
+    recruitment: Recruitment,
+}
+
+impl Assessment {
+    pub(super) fn exposed_recruit(&self, t: &Turn, code: &str) -> bool {
+        serves(t, code) && self.armor_gap(t).recruitment == Recruitment::SpareCashOnly
+    }
+
+    fn armor_gap(&self, t: &Turn) -> Gap {
+        *self.armor.get_or_init(|| look(t))
+    }
+}
+
+fn look(t: &Turn) -> Gap {
     let (foe, near) = estimate(t);
     let (own, men) = (own(t), crew(t));
     let crew = men.0 + men.1;
     // It takes 4,500 frames to train that many. When the column is in sight of
     // the yard it is too late: three men met seven tanks.
-    if t.policy.knobs.on("tank-match") && line(t) && foe >= COLUMN * TANK && foe - own >= TANK {
-        let wanted = squad(foe - own, enough(t));
-        return (true, wanted.saturating_sub(crew), near);
+    let (behind, wanted) = if t.policy.knobs.on("tank-match")
+        && line(t)
+        && foe >= COLUMN * TANK
+        && foe - own >= TANK
+    {
+        (true, squad(foe - own, enough(t)).saturating_sub(crew))
+    } else {
+        let most = if near && line(t) { enough(t) } else { MOST };
+        verdict(foe, own, crew, near, most)
+    };
+    let recruitment = if wanted == 0 {
+        Recruitment::Covered
+    } else if exposed(t) {
+        Recruitment::SpareCashOnly
+    } else {
+        Recruitment::Priority
+    };
+    Gap {
+        behind,
+        near,
+        crew: men,
+        recruitment,
     }
-    let most = if near && line(t) { enough(t) } else { MOST };
-    let (behind, wanted) = verdict(foe, own, crew, near, most);
-    (behind, wanted, near)
 }
 
 /// Whether men are missing against a column that has been counted.
-fn short(t: &Turn) -> bool {
+fn short(t: &Turn, report: &Assessment) -> bool {
     t.policy.knobs.on("tank-match")
         && line(t)
         && t.w.frame < DUEL
         && t.intel.knowledge.primary().is_none_or(|p| p.crowd < 14)
-        && look(t).1 > 0
+        && report.armor_gap(t).recruitment == Recruitment::Priority
         && column(t)
 }
 
@@ -246,12 +363,12 @@ pub(super) fn close(t: &Turn) -> bool {
 }
 
 /// Whether the next of these men comes before every other purchase.
-pub(super) fn urgent(t: &Turn, code: &str) -> bool {
+pub(super) fn urgent(t: &Turn, report: &Assessment, code: &str) -> bool {
     if !serves(t, code) || !line(t) {
         return false;
     }
-    let (_, wanted, near) = look(t);
-    near && wanted > 0
+    let gap = report.armor_gap(t);
+    gap.near && gap.recruitment == Recruitment::Priority
 }
 
 /// Whether he comes before the next tank although nobody is near yet. Two of
@@ -259,8 +376,11 @@ pub(super) fn urgent(t: &Turn, code: &str) -> bool {
 /// they stand in line. One of them waited at seven percent for 1,500 frames
 /// while a tank and a harvester took the money, and nine heavy tanks met two
 /// men with missiles.
-pub(super) fn pending(t: &Turn, code: &str) -> bool {
-    serves(t, code) && t.policy.knobs.on("armor-early") && line(t) && look(t).1 > 0
+pub(super) fn pending(t: &Turn, report: &Assessment, code: &str) -> bool {
+    serves(t, code)
+        && t.policy.knobs.on("armor-early")
+        && line(t)
+        && report.armor_gap(t).recruitment == Recruitment::Priority
 }
 
 /// Work on another man that is thrown away for one with missiles, in credits.
@@ -276,12 +396,12 @@ fn usurps(t: &Turn, code: &str, category: &str) -> bool {
     category == "infantry" && !serves(t, code) && !code.ends_with("ENGINEER")
 }
 
-fn missing(t: &Turn) -> bool {
+fn missing(t: &Turn, report: &Assessment) -> bool {
     t.policy.knobs.on("armor-lane")
         && line(t)
         && (t.w.offers.iter()).any(|a| a["kind"] == "produce" && CREW.contains(&text(a, "type")))
         && t.intel.knowledge.primary().is_none_or(|p| p.crowd < 14)
-        && look(t).1 > 0
+        && report.armor_gap(t).recruitment == Recruitment::Priority
 }
 
 /// Takes such a man out of the barracks while the tanks are ahead.
@@ -299,7 +419,7 @@ pub(super) fn clear_lane<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<
         || head["state"] == "ready"
         || done >= focus::NEARLY
         || price * done / 100 > SUNK
-        || !missing(t)
+        || !missing(t, &a.assessment)
     {
         return;
     }
@@ -328,9 +448,10 @@ pub(super) fn clear_belt<'a>(
             && q["state"] != "ready"
             && done < focus::NEARLY
             && (price * done / 100 <= SUNK
-                && (light(t, code) || spare_worker(t, code))
-                && short(t)
-                || price * done / 100 <= kennel::SUNK && kennel::yields(t, workers, code)))
+                && (light(t, &a.assessment, code) || spare_worker(t, code))
+                && short(t, &a.assessment)
+                || price * done / 100 <= kennel::SUNK
+                    && a.assessment.escort(t).yields(t, workers, code)))
         .then_some(code)
     });
     let Some(code) = found else {
@@ -350,12 +471,12 @@ fn spare_worker(t: &Turn, code: &str) -> bool {
 }
 
 /// A vehicle that neither stops a tank nor earns anything.
-fn light(t: &Turn, code: &str) -> bool {
+fn light(t: &Turn, report: &Assessment, code: &str) -> bool {
     !t.book.has_role(code, Role::Miner)
         && !t.book.has_role(code, Role::Mcv)
         && !heavy(t, code, "vehicle")
         && !raided(t)
-        && kennel::wanted(t) != Some(code)
+        && report.escort(t).wanted() != Some(code)
 }
 
 /// Rival aircraft that shoot. A spy plane is no reason for flak.
@@ -376,7 +497,7 @@ fn raided(t: &Turn) -> bool {
 
 /// Growth beyond the second refinery and the fourth worker waits, and so does
 /// everything that neither stops a tank nor feeds the factory.
-pub(super) fn premature(t: &Turn, code: &str) -> bool {
+pub(super) fn premature(t: &Turn, report: &Assessment, code: &str) -> bool {
     // The island buyer may have no land tanks on offer at all. Keep the
     // alarm for local defenders but leave the tech and mining queues to it.
     if !t.policy.knobs.on("armor-gap") || harbour::active(t) || !has_recruits(t) {
@@ -391,26 +512,26 @@ pub(super) fn premature(t: &Turn, code: &str) -> bool {
             a["kind"] == "produce"
                 && text(a, "type") == code
                 && text(a, "category") == "vehicle"
-                && light(t, code)
+                && light(t, report, code)
         }) && t.intel.knowledge.primary().is_none_or(|p| p.crowd < 14);
     if (t.w.offers.iter()).any(|a| {
         a["kind"] == "produce" && text(a, "type") == code && usurps(t, code, text(a, "category"))
-    }) && missing(t)
+    }) && missing(t, report)
     {
         return true;
     }
     // A radar and power for later cost as much as five of the missing men.
     let later = kind == Kind::Radar || kind == Kind::Power && t.w.surplus.is_some_and(|v| v >= 0);
-    if later && short(t) {
+    if later && short(t, report) {
         return true;
     }
     if !(dock || worker || luxury) {
         return false;
     }
-    let (behind, _, near) = look(t);
+    let gap = report.armor_gap(t);
     // A distant gap can be closed with income, but nearby armor takes priority.
-    behind
-        && (near
+    gap.behind
+        && (gap.near
             || !(t.policy.knobs.on("engine-workers")
                 && engine::growth(t)
                 && (!engine::adaptive(t) || dock || worker)))
@@ -424,20 +545,23 @@ fn braves(t: &Turn) -> bool {
     t.policy.knobs.on("men-anyway") && line(t) && estimate(t).0 >= COLUMN * TANK
 }
 
-pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
+pub(super) fn request(t: &Turn, report: &Assessment, p: &Production) -> Option<(u8, String)> {
     if !t.policy.knobs.on("shock-troops") || !has_recruits(t) {
         return None;
     }
-    let (_, wanted, near) = look(t);
-    let cash = t.w.cash.unwrap_or(0);
-    let men = crew(t);
-    let rich = line(t) && spare(rival(t).0, men.0, cash, false) > 0
-        || idle(t) && spare(counted(t), men.0 + men.1, cash, true) > 0;
-    if rich && wanted == 0 {
-        return next(t, p).map(|c| (206, c));
+    let gap = report.armor_gap(t);
+    if gap.recruitment == Recruitment::Covered {
+        let cash = t.w.cash.unwrap_or(0);
+        let (missiles, rifles) = gap.crew;
+        let rich = line(t) && spare(rival(t).0, missiles, cash, false) > 0
+            || idle(t) && spare(counted(t), missiles + rifles, cash, true) > 0;
+        return if rich {
+            next(t, p, gap.crew).map(|c| (206, c))
+        } else {
+            None
+        };
     }
-    // A radiation field kills them on the way. At the gates there is no choice.
-    if wanted == 0 || !near && !braves(t) && !crate::fronts::eruption::threats(t).is_empty() {
+    if !gap.near && !braves(t) && t.intel.knowledge.remembers_radiation_infantry(t.book) {
         return None;
     }
     // A neighbouring garrison can outlive many waves of recruits. Let a
@@ -452,21 +576,23 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
         && p.forecast(t, t.policy.knobs.get(P::EconomyAllocateWindow) as u32)
             .shortfall
             > 0
-        && !t.intel.targets.iter().any(|e| {
-            e.enemy
-                && e.object.hp != Some(0)
-                && crate::memory::in_striking_distance(t.w.home, e.center(), e.stats)
-                && heavy(t, e.object.code, e.object.category)
-        })
+        && !tank_can_strike(t, t.w.home)
     {
         return None;
     }
-    next(t, p).map(|c| (if near { 241 } else { 233 }, c))
+    let code = next(t, p, gap.crew)?;
+    let priority = if gap.recruitment == Recruitment::SpareCashOnly {
+        206
+    } else if gap.near {
+        241
+    } else {
+        233
+    };
+    Some((priority, code))
 }
 
 /// The man that this side can train now, unless he is ordered already.
-fn next(t: &Turn, p: &Production) -> Option<String> {
-    let (missiles, rifles) = crew(t);
+fn next(t: &Turn, p: &Production, (missiles, rifles): (usize, usize)) -> Option<String> {
     let rifle = (mixed(t) && rifles < missiles).then_some(&RIFLE);
     (rifle.into_iter().chain(CREW))
         .find(|c| {
@@ -477,6 +603,9 @@ fn next(t: &Turn, p: &Production) -> Option<String> {
         })
         .map(|c| (*c).to_owned())
 }
+
+#[cfg(test)]
+mod pressure;
 
 #[cfg(test)]
 mod tests {
@@ -540,7 +669,7 @@ mod tests {
                     p.submitted(&t, &["car".to_owned()]);
                 }
                 assert_eq!(
-                    request(&t, &p),
+                    request(&t, &Assessment::default(), &p),
                     want.then(|| (241, "SHK".to_owned())),
                     "{case} tick={tick}"
                 );
@@ -641,15 +770,17 @@ mod tests {
             policy,
         };
         let mut out = Vec::new();
-        clear_lane(&t, &mut Activity::default(), &mut out);
-        assert!(!premature(&t, "GGI") && !premature(&t, "ENGINEER"));
+        let mut activity = Activity::default();
+        clear_lane(&t, &mut activity, &mut out);
+        let report = &activity.assessment;
+        assert!(!premature(&t, report, "GGI") && !premature(&t, report, "ENGINEER"));
         let early = !options.contains(&"armor-early") && tanks > 1;
-        assert_eq!(pending(&t, "GGI"), early);
+        assert_eq!(pending(&t, report, "GGI"), early);
         assert!(
-            !pending(&t, "JUMPJET") && !urgent(&t, "GGI"),
+            !pending(&t, report, "JUMPJET") && !urgent(&t, report, "GGI"),
             "nobody is near"
         );
-        let refused = premature(&t, "JUMPJET");
+        let refused = premature(&t, report, "JUMPJET");
         (crate::execute::resolve(&w, out), refused)
     }
 
@@ -719,8 +850,10 @@ mod tests {
             policy,
         };
         let mut out = Vec::new();
-        clear_belt(&t, miners.len(), &mut Activity::default(), &mut out);
-        let waits = ["GAAIRC", "GAPOWR", "GAPILL"].map(|c| premature(&t, c));
+        let mut activity = Activity::default();
+        clear_belt(&t, miners.len(), &mut activity, &mut out);
+        let report = &activity.assessment;
+        let waits = ["GAAIRC", "GAPOWR", "GAPILL"].map(|c| premature(&t, report, c));
         (crate::execute::resolve(&w, out), waits)
     }
 
@@ -791,7 +924,7 @@ mod tests {
             policy,
         };
         assert_eq!(stops_tanks(&t, "E1"), !options.contains(&"cheap-line"));
-        request(&t, &Production::default()).map(|r| r.1)
+        request(&t, &Assessment::default(), &Production::default()).map(|r| r.1)
     }
 
     #[test]

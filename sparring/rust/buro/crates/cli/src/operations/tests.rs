@@ -1,6 +1,9 @@
 use super::*;
+mod air;
+mod arrival;
 mod factory;
 mod hierarchy;
+mod return_time;
 use crate::{
     atlas::Field, campaign::Phase, execute::resolve, fronts, geography::Geography,
     options::Options, rules::tests::compile, strategic::Intel, tracking::Registry,
@@ -204,6 +207,14 @@ impl Bench {
         b
     }
     fn step(&mut self, g: &mut Geography, v: &Value) -> ResultRow {
+        self.observed(g, v, |_| {})
+    }
+    fn observed(
+        &mut self,
+        g: &mut Geography,
+        v: &Value,
+        observe: impl FnOnce(&mut Intel),
+    ) -> ResultRow {
         let w = World::read(v).unwrap();
         let b = Self::book();
         let ids = self.registry.advance(&w, &b);
@@ -216,6 +227,7 @@ impl Bench {
         policy.algorithms = self.algorithms;
         g.update(&w);
         let mut intel = Intel::read(&w, &b, policy);
+        observe(&mut intel);
         if self.enemy_output > 0 {
             intel.knowledge.enemies.insert(
                 "red".into(),
@@ -296,7 +308,7 @@ impl Bench {
         };
         self.fronts.plan(&t, &mut a);
         let mut q = vec![];
-        self.fronts.march(&t, &a, &mut q);
+        self.fronts.march(&t, &a, &mut Default::default(), &mut q);
         let orders = if self.allow {
             resolve(&w, q)
         } else {
@@ -1169,7 +1181,7 @@ fn distant_third_parties_only_reinforce_when_closing_on_the_objective() {
         };
         let foes = forces::scan(&t, tank);
         let target = foes.iter().find(|e| e.fixed).unwrap();
-        let enemy = forces::estimate(&t, &foes, tank, Some(target), 1800, None);
+        let enemy = forces::estimate(&t, &foes, tank, Some(target), 1800, None, &[]);
         let r = &enemy.relief;
         assert_eq!(
             (r.local, r.reinforce, r.other_front, enemy.input.mobile),
@@ -1560,6 +1572,49 @@ fn frontier_force() -> Value {
     }));
     v
 }
+
+#[test]
+fn side_pressure_requires_marginal_loss_and_keeps_the_siege_closed() {
+    for (code, premium, cut, adjustment, unsafe_blast, expected) in [
+        ("BASE", 2200, false, 0, false, true),
+        ("BASE", 0, false, 0, false, false),
+        ("BASE", 2200, false, 0, true, false),
+        ("PLANT", 0, true, 800, false, true),
+        ("PLANT", 0, false, 800, false, false),
+        ("PLANT", 0, true, 0, false, false),
+    ] {
+        let mut v = frontier_force();
+        let site = Cell(65, 20);
+        v["enemies"].as_array_mut().unwrap().last_mut().unwrap()["type"] = json!(code);
+        let r = Bench::default().observed(&mut board(false), &v, |intel| {
+            let e = intel
+                .targets
+                .iter_mut()
+                .find(|e| e.center() == site)
+                .unwrap();
+            e.technology = premium;
+            e.would_cut_power = cut;
+            e.disruption.adjustment = adjustment;
+            if unsafe_blast {
+                e.chain = -e.value - 1;
+            }
+        });
+        assert!(!r.op.allocation.now.assault && !r.roles.contains(&Role::Advance));
+        let post = r.op.pressure.filter(|p| p.focus == "technology");
+        assert_eq!(
+            post.is_some(),
+            expected,
+            "{code} {premium} {cut} {adjustment} {:?}",
+            r.op.diagnostic()
+        );
+        if let Some(mut p) = post {
+            assert_eq!(p.goal, site);
+            assert_eq!(p.fire_target(), None);
+            p.step = Cell(60, 20);
+            assert_eq!(p.fire_target(), Some(site));
+        }
+    }
+}
 #[test]
 fn a_paid_march_can_keep_nearby_rear_armor_but_never_a_distant_reserve() {
     for (name, delta, disable, expected) in [
@@ -1771,6 +1826,22 @@ fn pressure_is_a_separate_bounded_task_and_never_waives_the_siege_gate() {
 }
 
 #[test]
+fn an_exposed_first_leg_cannot_promise_a_shot_inside_a_factory_reserve() {
+    let mut v = frontier_force();
+    v["enemies"].as_array_mut().unwrap().push(json!({
+        "id":"reserve","owner":"red","type":"NAWEAP","category":"building",
+        "x":67,"y":23,"health":100
+    }));
+    let r = Bench::default().step(&mut board(false), &v);
+    assert!(
+        r.op.pressure.is_none_or(|p| p.goal != Cell(65, 20)),
+        "{:?}",
+        r.op.diagnostic()
+    );
+    assert!(!r.roles.contains(&Role::Advance));
+}
+
+#[test]
 fn release_the_next_post_only_after_the_column_arrives_and_holds() {
     let mut c = Bench {
         allow: true,
@@ -1930,15 +2001,26 @@ fn confirmed_capacity_loss_changes_reassessment_but_not_the_stop_loss() {
 
 #[test]
 fn hypothetical_mine_cannot_steal_the_last_vehicle_from_an_active_column() {
+    // The loss forecast can lift a four-vehicle requirement to five.
+    // Keep that veto, then isolate the handoff at exactly four vehicles.
+    let mut plain = Bench {
+        allow: true,
+        ..Default::default()
+    };
+    let waiting = plain.step(&mut board(false), &scenario(4, 3));
+    assert_eq!(waiting.op.required, 4);
+    assert_eq!(waiting.op.gate_final, 5);
+    assert!(!waiting.op.allocation.now.assault && !waiting.roles.contains(&Role::Advance));
     for case in [
         "plan", "queued", "mobile", "risk", "disabled", "extra", "transfer",
     ] {
         let mut c = Bench {
             allow: true,
+            opt: vec!["--tune", "operations.gate_max=4"],
             ..Default::default()
         };
         if case == "disabled" {
-            c.opt = vec!["--ablate", "campaign-follow"];
+            c.opt.extend(["--ablate", "campaign-follow"]);
         }
         let mut g = board(false);
         let mut v = scenario(4, 3);

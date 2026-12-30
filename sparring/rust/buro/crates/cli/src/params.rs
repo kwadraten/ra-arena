@@ -58,6 +58,12 @@ registry! {
     (EconomyRepairInstallmentsNormal, "economy.repair_installments_normal", None, 4, 0, 10, "count", "repair installments held for a normal building");
     (EconomyRepairInstallmentFloor, "economy.repair_installment_floor", None, 100, 0, 2000, "credits", "minimum cash held for a normal building repair");
     (EconomyAllocateWindow, "economy.allocate_window", None, 384, 0, 3600, "frames", "forecast window for production allocation");
+    (CounterJump, "counter.jump", Some("counter-orders"), 1000, 0, 1000, "permille", "interception credit for an unopposed parasite");
+    (CounterJumpGuard, "counter.jump_guard", Some("counter-orders"), 500, 0, 1000, "permille", "interception credit for a parasite facing covering fire");
+    (CounterCar, "counter.car", Some("counter-orders"), 1000, 0, 1000, "permille", "interception credit for a light vehicle");
+    (CounterCarGuard, "counter.car_guard", Some("counter-orders"), 500, 0, 1000, "permille", "interception credit for a light vehicle facing covering fire");
+    (CounterPlane, "counter.plane", Some("counter-orders"), 1000, 0, 1000, "permille", "interception credit for a runway sortie with a clear path");
+    (CounterFlyer, "counter.flyer", Some("counter-orders"), 1000, 0, 1000, "permille", "interception credit for flying infantry with a clear path");
     (EconomyUrgentPriority, "economy.allocate_urgent_priority", None, 235, 0, 255, "priority", "priority at or above which a request ignores available cash");
     (EconomyUrgentVehiclePriority, "economy.allocate_urgent_vehicle_priority", None, 220, 0, 255, "priority", "vehicle priority at or above which a request ignores available cash");
     (EconomyPowerCashGate, "economy.power_cash_gate", None, 600, 0, 6000, "credits", "cash gate on an uncovered power shortage");
@@ -196,7 +202,7 @@ registry! {
     (FrontsRetryGrowthPct, "fronts.retry_growth_pct", Some("fronts"), 35, 0, 100, "pct", "increase in launch threshold after each repelled wave");
     (FrontsFollowCells, "fronts.follow_cells", Some("fronts"), 512, 0, 512, "cells", "maximum distance behind the leading column for follow-up units");
     (FrontsSustainUnits, "fronts.sustain_units", Some("fronts"), 2, 1, 64, "count", "remaining free force that keeps an advancing wave moving");
-    (FrontsPaceCells, "fronts.pace_cells", Some("fronts"), 48, 0, 128, "cells", "front cluster depth for pacing faster vehicles with the slowest front unit");
+    (FrontsPaceCells, "fronts.pace_cells", Some("fronts"), 48, 0, 128, "cells", "front cluster depth for pacing the lead with its advancing group");
     (SquadsClearAlarmsAdvancing, "squads.clear_alarms_advancing", None, 1, 0, 1, "flag", "clear temporary local alarm responses while the campaign is advancing");
     (CombatAdvanceBuildingBonus, "combat.advance_building_bonus", None, 0, 0, 10000, "score", "combat score bonus for structures attacked by advancing units");
     (RelayMaxDistanceCells, "relay.max_distance_cells", None, 128, 16, 512, "cells", "maximum base distance for an early engineer capture ride");

@@ -2,12 +2,19 @@
 //! by land, so the chokepoint of a land war lies in some empty corner. Three
 //! men once drove a Tesla tank off and were then sent there. They came back
 //! one by one when the next tank landed, and the base burned down.
-use super::{TRANSPORT, busy, landing::afar, water};
+use super::{
+    TRANSPORT, available,
+    landing::{COMMANDOS, HOME, ROBOT, afar},
+    swimmers, water,
+};
 use crate::{
     combat::{Activity, Turn},
+    economy::harbour::ShoreCover,
     execute::{Intent, Plan},
+    strategic::Target,
     world::{Cell, Object},
 };
+use buro_tasks::Actor;
 
 /// Men that hit a tank from farther away than it can shoot.
 const MEN: &[&str] = &["GGI"];
@@ -24,6 +31,13 @@ pub(super) struct Beach {
     /// A visitor who drives on through the base does not move the post.
     door: Option<Cell>,
     visited: bool,
+    /// First and last frame of the current warning, never ship aliases.
+    warning: Option<(u32, u32)>,
+    /// Our own basic defenders counted by the harbour on this warning.
+    cover: ShoreCover,
+    /// One robot already on our side, its post and the start of its watch.
+    /// No passenger assumption or ship alias survives the observation.
+    picket: Option<(Actor, Cell, u32)>,
 }
 
 /// Boats that can carry a tank, and armed vehicles, near one of our houses.
@@ -54,6 +68,31 @@ fn post(t: &Turn, door: Cell) -> Cell {
         .unwrap_or(house)
 }
 
+/// A better target without an attack order must not hide a live shot.
+/// Each guard retains its own patrol limits. Keep confirmed fire and
+/// rationed direct attacks under the same arbitration as the fleet.
+pub(super) fn intercept<'a>(
+    t: &Turn<'_, 'a>,
+    u: Object<'a>,
+    out: &mut Plan<'a>,
+    rank: impl Fn(&Target) -> Option<i32>,
+) -> bool {
+    let mut shots = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.object.hp != Some(0) && swimmers::soldier(e))
+        .filter_map(|e| {
+            let commando = COMMANDOS.contains(&e.object.code);
+            Some(((!commando, rank(e)?, e.center()), e))
+        })
+        .collect::<Vec<_>>();
+    shots.sort_by_key(|x| x.0);
+    shots
+        .into_iter()
+        .any(|(_, e)| super::bombard::attack(t, u, e, out))
+}
+
 /// A swimmer can demolish a yard before the first submarine leaves it.
 /// Cover both the bank and the approaches to the buildings behind it.
 fn watch_dock<'a>(t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
@@ -69,22 +108,15 @@ fn watch_dock<'a>(t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
             .ids
             .units
             .iter()
-            .filter(|(id, u)| u.code == "VIRUS" && !busy(**id, **u, tasks, out))
+            .filter(|(id, u)| u.code == "VIRUS" && available(**id, **u, tasks, out))
             .min_by_key(|(id, u)| (u.pos.d(post), **id))
         else {
             break;
         };
         let reach = (t.book.profile(u).primary.range / buro_search::SCALE).clamp(1, 24);
-        if let Some(e) = t
-            .intel
-            .targets
-            .iter()
-            .filter(|e| {
-                e.enemy && e.object.category == "infantry" && e.center().d(u.pos) <= reach * reach
-            })
-            .min_by_key(|e| (e.object.code != "GHOST", e.center().d(post), e.center()))
-            && super::bombard::attack(t, u, e, out)
-        {
+        if intercept(t, u, out, |e| {
+            (e.center().d(u.pos) <= reach * reach).then(|| e.center().d(post))
+        }) {
             tasks.occupied.insert(id);
             tasks.events.push("beach_snipe");
         } else if u.pos.d(post) <= 25 && u.raw["moving"] != true {
@@ -108,7 +140,456 @@ fn watch_dock<'a>(t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
     }
 }
 
+/// For how long two ships of unknown load justify holding a patrol. A brief
+/// interruption of sight or a change of public aliases cannot restart the wait.
+const ALERT: u32 = 320;
+
+/// A one-step reservation, not an order. The normal crews retain responsibility
+/// for legal targets, avoiding explosions, and actually commanding their men.
+#[derive(Default)]
+pub(super) struct Screen {
+    /// No transport, escort or wave authority outside the island operation.
+    local_only: bool,
+    pub(super) boat: Option<Cell>,
+    robots: Vec<Actor>,
+    /// Exclude only from new boarding. Their land orders remain free.
+    pub(super) cover: ShoreCover,
+    pub(super) picket: Option<(Actor, Cell)>,
+    men: Vec<Actor>,
+    post: Option<Cell>,
+}
+
+impl Screen {
+    pub(super) fn held(&self, id: Actor) -> bool {
+        self.robots.contains(&id)
+            || self.men.contains(&id)
+            || self.picket.is_some_and(|(guard, _)| guard == id)
+    }
+
+    /// Outside the crossing only a real local duty can displace a rider.
+    /// Settle that here, before Ferry looks at reservations. If no legal
+    /// shot or post exists the ordinary land and transport chains stay free.
+    pub(super) fn local<'a>(
+        self,
+        t: &Turn<'_, 'a>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+        committed: impl Fn(Actor) -> bool,
+    ) -> Self {
+        if !self.local_only {
+            return self;
+        }
+        for (&id, &u) in &t.ids.units {
+            let held = self.held(id);
+            let escort = u.code == "HYD";
+            if !held && u.code != "VIRUS" && !escort
+                || !available(id, u, tasks, out)
+                || committed(id)
+                || !local_unit(t, u)
+                || !held && u.raw["moving"] == true
+                || escort && !t.policy.knobs.on("coast-patrol")
+            {
+                continue;
+            }
+            let s = t.book.profile(u);
+            if s.engineer || super::fuse::duty(t, u, &s).is_some() {
+                continue;
+            }
+            // Preserve an actual shot without moving, firing again or
+            // acquiring a different target. A stale aim is not a post.
+            let aimed = u.raw["targetInRange"] == true;
+            let reaches = |e: &Target| {
+                let same = u.pursues(e.object.id);
+                (!aimed || same)
+                    && (!same || u.raw["targetInRange"] != false)
+                    && s.hit(&e.stats).damage > 0
+                    && s.selected(&e.stats)
+                        .is_some_and(|gun| super::bombard::in_range(u, e.center(), gun))
+            };
+            // No movement of a patrol vessel. A current anti-air shot has
+            // precedence even if that actor has no recorded mission yet.
+            if escort
+                && t.intel
+                    .targets
+                    .iter()
+                    .any(|e| e.enemy && e.stats.air && reaches(e))
+            {
+                continue;
+            }
+            let robot = u.code == ROBOT;
+            let firing = if robot {
+                t.intel
+                    .targets
+                    .iter()
+                    .filter(|e| near_ferry(t, e) && water(t.map, e.center()) && reaches(e))
+                    .any(|e| super::bombard::attack(t, u, e, out))
+            } else {
+                intercept(t, u, out, |e| {
+                    let d = e.center().d(t.w.home);
+                    (d <= REACH * REACH
+                        && reaches(e)
+                        && (!escort || COMMANDOS.contains(&e.object.code)))
+                    .then_some(d)
+                })
+            };
+            if firing {
+                tasks.occupied.insert(id);
+                tasks.events.push("shore_fire");
+                continue;
+            }
+            if aimed {
+                continue;
+            }
+            let at = if robot {
+                self.boat.map(|p| super::landing::berth(t, p, t.w.home))
+            } else {
+                self.sentry(id)
+            };
+            if let Some(at) = at
+                && station(t, u, at, out)
+            {
+                tasks.occupied.insert(id);
+                tasks.events.push("shore_intercept");
+            }
+        }
+        Self::default()
+    }
+
+    pub(super) fn passenger(&self, id: Actor, u: Object, tasks: &Activity, out: &Plan) -> bool {
+        !self.held(id) && available(id, u, tasks, out)
+    }
+
+    pub(super) fn sentry(&self, id: Actor) -> Option<Cell> {
+        self.post.filter(|_| self.men.contains(&id))
+    }
+}
+
+/// A previous march across the sea outlives its assignment. Do not stop a
+/// shot in progress or a move that already ends close to the post.
+pub(super) fn halt<'a>(t: &Turn, u: Object<'a>, to: Cell, out: &mut Plan<'a>) {
+    let boarding = u.raw["mission"] == "Enter"
+        && t.w
+            .units
+            .iter()
+            .any(|b| u.raw["target"] == b.id && TRANSPORT.contains(&b.code));
+    if u.can("stop") && (boarding || u.destination().is_some_and(|p| afar(p, to, 6))) {
+        out.push((207, Intent::Stance(u, "stop")));
+    }
+}
+
+fn local_unit(t: &Turn, u: Object) -> bool {
+    u.hp != Some(0)
+        && !afar(u.pos, t.w.home, HOME)
+        && u.raw["online"] != false
+        && u.raw["mission"] != "Enter"
+        && (u.raw["targetInRange"] != true
+            || u.code != "HYD"
+                && t.w.enemy(crate::world::text(u.raw, "target"))
+                && (u.raw["canFireAtTarget"] != false || u.raw["weaponReady"] == false))
+        && !t.w.loaded(u)
+}
+
+fn station<'a>(t: &Turn, u: Object<'a>, at: Cell, out: &mut Plan<'a>) -> bool {
+    if afar(at, t.w.home, HOME)
+        || !t.map.in_playfield(at)
+        || t.map.obstruction(at)
+        || !(water(t.map, at) || t.map.walk(at))
+        || !t.w.view["exploredTerrain"].is_array()
+        || !u.can("march")
+    {
+        return false;
+    }
+    if u.moving_to(at) {
+        return true;
+    }
+    if afar(u.pos, at, 3) {
+        out.push((207, Intent::Route(u, at, false)));
+    } else if u.raw["moving"] == true {
+        if !u.can("stop") || u.destination().is_none() {
+            return false;
+        }
+        halt(t, u, at, out);
+    }
+    true
+}
+
+fn coast(t: &Turn) -> bool {
+    t.policy.knobs.on("beach-watch")
+        && (crate::campaign::island::crossing(t)
+            || t.w.bases.iter().any(|b| {
+                !afar(b.pos, t.w.home, HOME)
+                    && b.hp != Some(0)
+                    && b.raw["underConstruction"] != true
+                    && b.raw["online"] != false
+                    && t.book.kind(b.code) == crate::rules::Kind::Dock
+            }))
+}
+
+/// Oil income keeps its own budget and opening. Only the local guard can
+/// be shared with the fleet, and only on a crossing or at a working dock.
+pub(crate) fn shore_guard(t: &Turn) -> bool {
+    if t.policy.megawealth() {
+        coast(t)
+    } else {
+        crate::campaign::island::active(t) && t.policy.knobs.on("beach-watch")
+    }
+}
+
+/// A transport close enough to put a party ashore here. Absence of a
+/// manifest does not establish either passengers or an empty ship.
+pub(super) fn near_ferry(t: &Turn, e: &Target) -> bool {
+    e.enemy
+        && e.object.hp != Some(0)
+        && TRANSPORT.contains(&e.object.code)
+        && !afar(e.center(), t.w.home, HOME)
+        && e.object.occupants() != Some(0)
+}
+
+/// One ship on a confirmed inbound course or a pair near home.
+pub(crate) fn incoming(t: &Turn) -> Option<(Cell, usize)> {
+    let home = t.w.home;
+    // Off the island chain two vehicles crossing land do not establish
+    // a naval incident, even when one has already reached water.
+    let mut boats = t.intel.targets.iter().filter(|e| {
+        near_ferry(t, e) && (water(t.map, e.center()) || crate::campaign::island::active(t))
+    });
+    let first = boats.next()?;
+    let key = |p: Cell| (p.d(home), p);
+    if let Some(other) = boats.map(|e| key(e.center())).min() {
+        Some((other.min(key(first.center())).1, 2))
+    } else {
+        crate::campaign::island::approach(t, first)?;
+        Some((first.center(), 1))
+    }
+}
+
+/// Before a landing is close enough to sound the alarm, one trailing
+/// member of a crossing can still cover the near end of the waterway.
+/// Compare the first shot and the ship's passage in frames, not cells.
+fn picket(
+    t: &Turn,
+    old: Option<(Actor, Cell, u32)>,
+    ready: impl Fn(Actor, Object) -> bool,
+) -> Option<(Actor, Cell, u32)> {
+    use crate::{ballistics, campaign::island, strategic::point};
+    use buro_search::SCALE;
+    let home = t.w.home;
+    if !t.policy.knobs.on("beach-watch")
+        || !t.w.view["exploredTerrain"].is_array()
+        || !t
+            .w
+            .units
+            .iter()
+            .any(|u| u.code == ROBOT && u.hp != Some(0) && afar(u.pos, home, HOME))
+    {
+        return None;
+    }
+    let fit = |id, u: Object| {
+        u.code == ROBOT
+            && u.hp.is_some_and(|h| h > 25)
+            && u.raw["mission"] != "Attack"
+            && u.raw["targetInRange"] != true
+            && u.can("march")
+            && ready(id, u)
+    };
+    let now = t.w.frame;
+    let mut seen = false;
+    let ferry = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && TRANSPORT.contains(&e.object.code))
+        .inspect(|_| seen = true)
+        .filter(|e| afar(e.center(), home, HOME) && e.object.occupants() != Some(0))
+        .filter(|e| {
+            island::ferry_course(t, e)
+                .is_some_and(|next| island::closing_on(e.center(), next, home))
+        })
+        .min_by_key(|e| (e.center().d(home), e.center()));
+    if !seen {
+        // In fog only an already observed move (or arrival) continues. A
+        // rejected order, changed actor or handoff leaves no replacement.
+        let (id, at, since) = old?;
+        let &u = t.ids.units.get(&id)?;
+        return (now.checked_sub(since)? < ALERT
+            && fit(id, u)
+            && !afar(at, home, HOME)
+            && (u.moving_to(at) || !afar(u.pos, at, 2) && u.destination().is_none()))
+        .then_some((id, at, since));
+    }
+    let e = ferry?;
+    let gate = super::bombard::stand(e.center(), home, HOME - 2);
+    let at = super::landing::berth(t, gate, home);
+    if afar(at, home, HOME)
+        || !t.map.in_playfield(at)
+        || t.map.obstruction(at)
+        || !(water(t.map, at) || t.map.walk(at))
+    {
+        return None;
+    }
+    let line = point(e.center()).distance(point(home)) - HOME * SCALE;
+    let pass = ballistics::approach_delay(point(e.center()).distance(point(at)), e.stats.speed);
+    let (_, id) = t
+        .ids
+        .units
+        .iter()
+        .filter(|(id, u)| fit(**id, **u))
+        .filter_map(|(&id, &u)| {
+            let s = t.book.profile(u);
+            let hit = s.hit(&e.stats);
+            if hit.damage <= 0
+                || ballistics::approach_delay((line - hit.range).max(0), e.stats.speed)
+                    > ALERT as i32
+            {
+                return None;
+            }
+            let travel = ballistics::closing(point(u.pos).distance(point(at)), 0, 0, s.speed)?;
+            let shot = ballistics::opening(u, &s, travel, hit.reload)?
+                + ballistics::aim_delay(s.selected(&e.stats)?.inviso);
+            (shot <= pass.min(ALERT as i32)).then_some((shot, id))
+        })
+        .min()?;
+    let since = old.map_or(now, |(_, _, since)| since);
+    (now.checked_sub(since)? < ALERT).then_some((id, at, since))
+}
+
 impl Beach {
+    pub(super) fn screen(&mut self, t: &Turn, tasks: &Activity, out: &Plan) -> Screen {
+        let mut guard = Screen::default();
+        let prior_cover = std::mem::take(&mut self.cover);
+        let local = !crate::campaign::island::active(t);
+        if t.w.bases.is_empty()
+            || local && (t.intel.targets.is_empty() && self.warning.is_none() || !coast(t))
+        {
+            self.warning = None;
+            self.picket = None;
+            return guard;
+        }
+        let now = t.w.frame;
+        let contact = incoming(t);
+        if self.warning.is_some_and(|(_, last)| {
+            now < last || contact.is_none() && now.saturating_sub(last) >= 96
+        }) {
+            self.warning = None;
+        }
+        let boat = contact.filter(|_| {
+            let (start, last) = self.warning.get_or_insert((now, now));
+            *last = now;
+            now.saturating_sub(*start) < ALERT
+        });
+        if shore_guard(t) {
+            if boat.is_some() {
+                self.cover = tasks.assessment.shore_cover(t);
+            } else if contact.is_none()
+                && self
+                    .warning
+                    .is_some_and(|(since, _)| now.saturating_sub(since) < ALERT)
+                && !t
+                    .intel
+                    .targets
+                    .iter()
+                    .any(|e| e.enemy && TRANSPORT.contains(&e.object.code))
+            {
+                // A visible empty or departing ship is not a loss of sight.
+                self.cover = prior_cover.in_fog(t);
+            }
+            guard.cover = self.cover;
+        }
+        let home = t.w.home;
+        let prior = self.picket.take();
+        if local {
+            // A land battle beside a dock is not a landing. A visible
+            // swimmer or the short existing ferry warning is required.
+            if t.w.limit == 0
+                || !(self
+                    .warning
+                    .is_some_and(|(since, _)| now.saturating_sub(since) < ALERT)
+                    || t.intel.targets.iter().any(|e| {
+                        e.enemy
+                            && e.object.hp != Some(0)
+                            && COMMANDOS.contains(&e.object.code)
+                            && swimmers::soldier(e)
+                            && !afar(e.center(), home, REACH)
+                            && water(t.map, e.center())
+                    }))
+            {
+                return guard;
+            }
+            guard.local_only = true;
+        }
+        let ready = |id, u: Object| {
+            u.hp != Some(0)
+                && !afar(u.pos, home, HOME)
+                && (!local
+                    || local_unit(t, u)
+                        && (u.raw["targetInRange"] == true
+                            || u.can("march")
+                            || t.w.actions(u).any(|a| a["kind"] == "attack")
+                            || t.w.rationed
+                                && t.policy.knobs.on("direct-attack")
+                                && u.can("attack_move_target")))
+                && t.book.profile(u).armed_on_ground()
+                && available(id, u, tasks, out)
+        };
+        if (local || t.policy.knobs.on("sea-landing")) && t.policy.knobs.on("robot-guard") {
+            if let Some((p, count)) = boat {
+                guard.boat = Some(p);
+                // Do not release the second gun to scout when a second
+                // ship arrives, or count a cripple ahead of a fit guard.
+                let mut robots: Vec<_> = t
+                    .ids
+                    .units
+                    .iter()
+                    .filter(|(id, u)| u.code == ROBOT && ready(**id, **u))
+                    .map(|(&id, u)| (u.hp.is_none_or(|h| h <= 25), u.pos.d(p), id))
+                    .collect();
+                robots.sort_unstable();
+                guard.robots = robots
+                    .into_iter()
+                    .take(count)
+                    .map(|(_, _, id)| id)
+                    .collect();
+            } else if !local && contact.is_none() {
+                self.picket = picket(t, prior, ready);
+                guard.picket = self.picket.map(|(id, p, _)| (id, p));
+            }
+        }
+        if !t.policy.knobs.on("sea-commandos") || !t.policy.knobs.on("beach-watch") {
+            return guard;
+        }
+        // After unloading, the actual intruders matter even if both ships leave.
+        let landed = t
+            .intel
+            .targets
+            .iter()
+            .filter(|e| e.enemy && e.object.hp != Some(0) && swimmers::soldier(e))
+            .filter(|e| e.danger > 0 || e.stats.engineer || COMMANDOS.contains(&e.object.code))
+            .map(|e| e.center())
+            .filter(|&p| !afar(p, home, REACH))
+            .min_by_key(|&p| (home.d(p), p));
+        if let Some(p) = landed.or(boat.map(|(p, _)| p)) {
+            let mut men: Vec<_> = t
+                .ids
+                .units
+                .iter()
+                .filter(|(id, u)| {
+                    COMMANDOS.contains(&u.code) && ready(**id, **u) && !water(t.map, u.pos)
+                })
+                .map(|(&id, u)| (u.pos.d(p), id))
+                .collect();
+            men.sort_unstable();
+            guard.men = men
+                .into_iter()
+                .take(swimmers::GUARD)
+                .map(|(_, id)| id)
+                .collect();
+            if !guard.men.is_empty() {
+                guard.post = Some(post(t, p));
+            }
+        }
+        guard
+    }
+
     pub(super) fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         if !t.policy.knobs.on("beach-watch") || !crate::campaign::island::active(t) {
             return;
@@ -129,7 +610,7 @@ impl Beach {
             .map(|e| e.center())
             .collect();
         let men: Vec<(_, Object<'a>)> = (t.ids.units.iter())
-            .filter(|(id, u)| MEN.contains(&u.code) && !busy(**id, **u, tasks, out))
+            .filter(|(id, u)| MEN.contains(&u.code) && available(**id, **u, tasks, out))
             .map(|(&id, &u)| (id, u))
             .collect();
         for (id, u) in men {
@@ -296,6 +777,25 @@ mod tests {
         v["units"][0]["target"] = serde_json::Value::Null;
         v["actions"][0]["id"] = "again".into();
         assert_eq!(guard(&v, false), ["again"]);
+        let mut blocked = v.clone();
+        blocked["enemies"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(
+                {"id":"near","type":"GHOST","category":"infantry","x":17,"y":8}
+            ));
+        assert_eq!(
+            guard(&blocked, false),
+            ["again"],
+            "the closer swimmer has no attack offer"
+        );
+        blocked["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(
+                {"id":"near-fire","kind":"attack","unit":"guard","target":"near"}
+            ));
+        assert_eq!(guard(&blocked, false), ["near-fire"]);
         // A second swimmer can bypass the yard on the far side of the base.
         v["units"].as_array_mut().unwrap().push(serde_json::json!(
             {"id":"rear","type":"VIRUS","category":"infantry","x":33,"y":8}

@@ -1,5 +1,6 @@
 //! A strategic directive survives a tactical target switch. Country IDs are
 //! roster information. All build requests remain conditional on current offers.
+pub(crate) mod guard;
 pub(crate) mod island;
 use crate::{
     combat::combatant,
@@ -64,6 +65,15 @@ impl Phase {
 
 pub use crate::knowledge::Country;
 
+fn raid_share(policy: Policy, core: usize) -> usize {
+    let share = policy.knobs.get(if policy.style == Style::Control {
+        P::CampaignRaidShareControlPct
+    } else {
+        P::CampaignRaidSharePct
+    }) as usize;
+    core.saturating_mul(share)
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Directive {
     pub operation: crate::operations::Directive,
@@ -116,6 +126,31 @@ impl Directive {
             0
         }
     }
+    /// Only a confirmed worker can justify rounding up a small detachment.
+    /// The Contain maneuver allows pressure. A home Contain phase forbids it.
+    pub(crate) fn miner_limit(&self, policy: Policy) -> usize {
+        let op = &self.operation;
+        if !policy.knobs.on("campaign-pressure")
+            || self.core < 3
+            || !self.phase.permits_pressure(self.development.goal)
+            || self.phase == Phase::Finish
+            || self.local_pressure > 0
+            || self.trade.active()
+            || op.halted()
+            || op.has_column()
+            || op.advancing
+            || op.engaged
+            || op.riposte
+            || op.pressure.is_some()
+        {
+            return 0;
+        }
+        if self.core == 3 || self.development.goal == Some(Goal::Contain) {
+            usize::from(raid_share(policy, self.core) >= 50)
+        } else {
+            self.raid_limit()
+        }
+    }
     pub fn early_entry(&self, frame: u32) -> bool {
         self.opening == Opening::Infiltration && frame < 3000
     }
@@ -152,21 +187,42 @@ pub struct Director {
     recent: VecDeque<(u32, i64)>,
     scout: Option<(Cell, u32)>,
     pub island: Option<bool>,
+    observed_line: Option<FiringLine>,
+    firing: Option<FiringLine>,
+}
+
+/// A free march may end while rifles are already firing. Keep the
+/// coordinates and time of that opportunity, never a target alias.
+struct FiringLine {
+    center: Cell,
+    admitted: u32,
+    last: u32,
+    sentry: Option<crate::swarm::Sentry>,
 }
 /// Public roster and room conditions for evaluating a land opening. No
 /// commitments are inferred from a country name or an unconfirmed seat.
 pub(crate) fn land_duel(w: &World, p: Policy) -> bool {
+    human_land(w, p).is_some_and(Country::soviet)
+}
+
+fn human_land(w: &World, p: Policy) -> Option<Country> {
     let players = list(w.view, "players");
-    players.len() == 2
+    if players.len() == 2
         && list(w.view, "allies").is_empty()
         && p.short_game == Some(true)
         && !p.maritime()
         && p.entry == crate::options::Entry::Adaptive
         && p.knobs.on("fronts")
         && p.knobs.on("campaign-search")
-        && players
+    {
+        players
             .iter()
-            .any(|r| r["human"] == true && Country::rival(r).is_some_and(Country::soviet))
+            .filter(|r| r["human"] == true)
+            .find_map(Country::rival)
+            .filter(|c| *c != Country::Unknown)
+    } else {
+        None
+    }
 }
 
 /// Resolve the public map's ore and yard pad before the economic opening.
@@ -208,7 +264,11 @@ fn industrial_start(w: &World, g: &Geography, policy: Policy, nation: Country) -
         && policy.redeploy == Some(true)
         && nation != Country::Unknown
         && (nation != Country::Yuri || policy.knobs.on("yuri-economy"))
-        && land_duel(w, policy)
+        && if policy.knobs.on("camp-safety") {
+            human_land(w, policy).is_some()
+        } else {
+            land_duel(w, policy)
+        }
         && w.frame < 96
         && w.bases.is_empty()
         && w.units.len() == 1
@@ -225,6 +285,10 @@ fn opening(w: &World, g: &Geography, policy: Policy, nation: Country) -> Opening
     {
         return Opening::ForwardIndustry;
     }
+    local_opening(w, g, policy, nation)
+}
+
+fn local_opening(w: &World, g: &Geography, policy: Policy, nation: Country) -> Opening {
     let threshold = |p: P| policy.knobs.get(p);
     let distance = g.atlas.opposite.map(|p| p.d(w.home));
     let oil_radius = threshold(P::CampaignOpeningOilRadius);
@@ -338,10 +402,45 @@ impl Director {
         }
         d.operation = operation;
         d.development = development;
-        if !d.permits_detachments() {
-            d.volley = None;
-        }
+        self.commit_wave(now, d);
         d.raids = d.raid_limit();
+    }
+
+    fn commit_wave(&mut self, now: u32, d: &mut Directive) {
+        let previous = self.firing.take();
+        let contact = self.observed_line.take().filter(|l| l.last == now);
+        if d.permits_detachments() {
+            self.firing = d.volley.and(contact);
+            return;
+        }
+
+        // Securing the economy need not interrupt a paid-for volley. Only
+        // a continuous contact may finish, with no recruits or new march.
+        let Some(mut v) = d.volley.take() else { return };
+        let (Some(line), Some(mut current)) = (previous, contact) else {
+            return;
+        };
+        let elapsed = now.saturating_sub(line.admitted);
+        if d.development.goal != Some(Goal::Secure)
+            || d.development.pressure > 0
+            || d.phase.holding()
+            || d.trade.active()
+            || d.operation.halted()
+            || current.center != line.center
+            || current.sentry.is_some() != line.sentry.is_some()
+            || current
+                .sentry
+                .as_ref()
+                .is_some_and(|s| !s.finishing(elapsed))
+            || !(1..=48).contains(&now.saturating_sub(line.last))
+            || elapsed > 384
+        {
+            return;
+        }
+        current.admitted = line.admitted;
+        v.hold = Some(current.center);
+        self.firing = Some(current);
+        d.volley = Some(v);
     }
 
     pub fn decide(
@@ -357,9 +456,17 @@ impl Director {
         }
         let home = *self.initial.get_or_insert(w.home);
         let country = Country::read(w);
-        let choice = *self
-            .chosen
-            .get_or_insert_with(|| opening(w, g, policy, country));
+        let choice = *self.chosen.get_or_insert_with(|| {
+            let proposed = opening(w, g, policy, country);
+            if proposed == Opening::ForwardIndustry
+                && policy.knobs.on("camp-safety")
+                && !guard::ready(w, g, b, policy, country)
+            {
+                local_opening(w, g, policy, country)
+            } else {
+                proposed
+            }
+        });
         let kind = if self.island == Some(true) {
             Opening::Island
         } else {
@@ -444,6 +551,43 @@ impl Director {
                 && o.hp.is_some_and(|hp| hp < 65)
         });
         let objective = i.objective.or(i.knowledge.stale_goal).or(g.atlas.opposite);
+        let paid = volley.is_some_and(|v| v.wave.train == 0)
+            && yard
+            && policy.knobs.on("volley-anchor")
+            && (country.allied() || policy.knobs.on("volley-sentry"));
+        let previous = self
+            .firing
+            .as_ref()
+            .filter(|l| paid && (1..=48).contains(&w.frame.saturating_sub(l.last)));
+        let contact = if losses < field
+            && !attacked
+            && local_pressure == 0
+            && policy.knobs.on("volley-contact")
+        {
+            // Only the existing GI line may bias the loss decision.
+            let prior = previous.filter(|_| country.allied()).map(|l| l.center);
+            volley.and_then(|v| v.contact_at(w, i, &own, objective, prior))
+        } else {
+            None
+        };
+        self.observed_line = contact.filter(|_| paid).and_then(|center| {
+            let sentry = if country.allied() {
+                None
+            } else {
+                let old = previous
+                    .filter(|p| p.center == center)
+                    .and_then(|p| p.sentry.as_ref());
+                Some(crate::swarm::Sentry::observe(center, b, i, &own, old)?)
+            };
+            Some(FiringLine {
+                center,
+                admitted: w.frame,
+                last: w.frame,
+                sentry,
+            })
+        });
+        let holding_contact =
+            contact.is_some() && volley.is_some_and(crate::swarm::Volley::holds_after_losses);
         let rebuilding = !yard
             && (w.count(crate::knowledge::MCV_CODES) > 0
                 || w.count(FACTORY) > 0 && w.count(crate::knowledge::REPAIR_CODES) > 0);
@@ -481,15 +625,7 @@ impl Director {
             || attacked && local_pressure >= i64::from(policy.knobs.get(P::CampaignContainPressure))
         {
             (Phase::Contain, "threat near home", true)
-        } else if losses >= 1500
-            && losses > field / 2
-            && yard
-            && !(losses < field
-                && !attacked
-                && local_pressure == 0
-                && policy.knobs.on("volley-contact")
-                && volley.is_some_and(|v| v.in_contact(w, i, &own, objective)))
-        {
+        } else if losses >= 1500 && losses > field / 2 && yard && !holding_contact {
             (Phase::Regroup, "recent force loss", true)
         } else if w.frame > 3200
             && yard
@@ -523,15 +659,12 @@ impl Director {
         }) {
             self.scout = choose_scout(w, g, i, home, kind).map(|p| (p, w.frame));
         }
-        let share = policy.knobs.get(if policy.style == Style::Control {
-            P::CampaignRaidShareControlPct
-        } else {
-            P::CampaignRaidSharePct
-        }) as usize;
         let raids = if self.phase.holding() || core < 4 {
             0
         } else {
-            (core * share / 100).min(5).min(core.saturating_sub(3))
+            (raid_share(policy, core) / 100)
+                .min(5)
+                .min(core.saturating_sub(3))
         };
         Directive {
             position: Default::default(),

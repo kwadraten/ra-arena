@@ -1,4 +1,4 @@
-//! Public offers only. Loaded ammunition, hit and docking completion are hidden.
+//! Public commands only. A sortie does not establish damage or docking.
 //! A salvo groups current attack offers. Old aliases never become new targets.
 use crate::{
     campaign::{Country, Opening},
@@ -15,12 +15,14 @@ use buro_tasks::Actor;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod airspace;
 mod basin;
 mod beach;
 mod blackout;
 mod blockade;
 mod bombard;
 mod boomer;
+mod column;
 mod cover;
 mod decks;
 mod disks;
@@ -41,6 +43,9 @@ pub(crate) mod swimmers;
 #[cfg(test)]
 mod tests;
 mod wing;
+pub(crate) use airspace::Airspace;
+pub(crate) use beach::{incoming as incoming_landing, shore_guard};
+pub(crate) use cover::hazardous_air_route;
 pub(crate) use wing::urgent;
 
 const DECK: &[&str] = crate::knowledge::DECK_CODES;
@@ -220,7 +225,7 @@ fn enemy_air(t: &Turn) -> bool {
     })
 }
 
-pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
+pub(crate) fn needs(t: &Turn, space: &Airspace) -> Vec<(u8, &'static str)> {
     let w = t.w;
     let mut result = vec![];
     let cash = w.cash.unwrap_or_default().max(0);
@@ -246,7 +251,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     };
     let mut ask = |priority, types: &[&'static str]| {
         if let Some(&code) = types.iter().find(|&&c| {
-            if !t.book.known(c) || !offered(c) {
+            if !t.book.known(c) || !offered(c) || !space.admits(c) {
                 return false;
             }
             let s = t.book.get(c, "", 0, None);
@@ -366,10 +371,12 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         .targets
         .values()
         .any(|e| !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil);
+    let first_lift = outing::first_lift(t);
     if maritime
         && t.policy.knobs.on("amphibious")
         && (island || cut_off || mw)
         && (neutral_oil || (mw && own_oils < 4))
+        && !first_lift
         && count(AIR_TRANSPORT) < 1
         && AIR_TRANSPORT.iter().any(|c| offered(c))
     {
@@ -400,6 +407,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             if t.policy.knobs.on("amphibious")
                 && (island || cut_off || mw)
                 && count(TRANSPORT) < 2
+                && !first_lift
                 && count(WARSHIPS) + count(TRANSPORT) < fleet_cap
             {
                 let tr_prio = if maritime
@@ -485,7 +493,7 @@ fn distance_to_path(p: Cell, a: Cell, b: Cell, r: i32) -> bool {
     let dy = i64::from(p.1 - a.1) * i64::from(len) - i64::from(q) * i64::from(v.1);
     dx * dx + dy * dy <= (i64::from(len) * i64::from(r)).pow(2)
 }
-fn aa_along_path(t: &Turn, from: Cell, to: Cell) -> usize {
+pub(crate) fn aa_along_path(t: &Turn, from: Cell, to: Cell) -> usize {
     t.intel
         .targets
         .iter()
@@ -503,12 +511,24 @@ fn coast_target(t: &Turn, p: Cell) -> bool {
     (-3..=3).any(|x| (-3..=3).any(|y| water(t.map, Cell(p.0 + x, p.1 + y))))
 }
 
+/// Economic harassment belongs to the ground raiders. A worker already
+/// firing on this aircraft remains a legitimate self-defence target.
+pub(crate) fn air_target(u: Object, s: Stats, e: Target) -> bool {
+    !e.miner
+        || e.object.pursues(u.id)
+            && e.stats.hit(&s).damage > 0
+            && crate::memory::in_striking_distance(u.pos, e.center(), e.stats)
+}
+
 fn strike(t: &Turn, o: Object, s: Stats, role: Role, e: Target) -> Option<i32> {
     if !e.enemy || !t.book.known(e.object.code) {
         return None;
     }
     let afloat = e.stats.naval || e.object.category == "naval";
     if role != Role::Ship {
+        if !air_target(o, s, e) {
+            return None;
+        }
         let heavy = t.policy.knobs.on("siege-shift")
             && role == Role::Air
             && HEAVY_AIR.contains(&o.code)
@@ -518,7 +538,8 @@ fn strike(t: &Turn, o: Object, s: Stats, role: Role, e: Target) -> Option<i32> {
         } else {
             0
         };
-        if aa_along_path(t, o.pos, e.center()) > limit {
+        let guns = aa_along_path(t, o.pos, e.center());
+        if guns > limit || guns > 0 && cover::lethal(t, o.pos, e.center(), &s, s.hp(o)) {
             return None;
         }
     } else {
@@ -560,7 +581,7 @@ fn strike(t: &Turn, o: Object, s: Stats, role: Role, e: Target) -> Option<i32> {
 #[derive(Clone, Copy)]
 struct Pick<'a> {
     actor: Actor,
-    order: &'a Value,
+    order: Intent<'a>,
     unit: Object<'a>,
     role: Role,
     projected: i32,
@@ -581,6 +602,7 @@ struct Mission {
 #[derive(Default)]
 pub struct AirSea {
     cover: cover::Cover,
+    meeting: column::Meeting,
     boomer: boomer::Group,
     salvo: bombard::Salvo,
     spot: spot::Watch,
@@ -607,8 +629,10 @@ fn pad(t: &Turn, u: Object) -> Option<Cell> {
         .min_by_key(|b| u.pos.d(b.pos))
         .map(|b| b.pos)
 }
+/// One test covers the shore patrol, pack and generic fleet, including
+/// accepted missions carried from the previous observation.
 fn busy(id: Actor, u: Object, tasks: &Activity, out: &Plan) -> bool {
-    tasks.occupied.contains(&id)
+    !tasks.free_for_front(id)
         || tasks.riders.contains_key(&id)
         || out.iter().any(|(_, i)| match i {
             Intent::Offered(a) => text(a, "unit") == u.id || text(a, "target") == u.id,
@@ -616,6 +640,12 @@ fn busy(id: Actor, u: Object, tasks: &Activity, out: &Plan) -> bool {
             Intent::Interact(o, _, other) => o.id == u.id || other.id == u.id,
             Intent::Drop(..) => false,
         })
+}
+
+/// An earlier owner or an order already planned this step also vetoes a
+/// continuing assignment. Looking only at the newly selected crew is too late.
+fn available(id: Actor, u: Object, tasks: &Activity, out: &Plan) -> bool {
+    !busy(id, u, tasks, out)
 }
 
 fn rebase(t: &Turn, m: &Mission, u: Object) -> Option<Cell> {
@@ -676,16 +706,20 @@ impl AirSea {
     /// and manifest can cancel last turn's request before the economy runs.
     pub(crate) fn oil_lift(&self, t: &Turn, tasks: &Activity, out: &Plan) -> Option<Cell> {
         if !t.policy.maritime()
-            || t.policy.megawealth()
             || !t.policy.knobs.on("specials")
             || !(1..=64).contains(&t.ids.elapsed)
             || self.frame != t.w.frame.checked_sub(t.ids.elapsed)
         {
             return None;
         }
-        self.outing
-            .oil_lift(t, tasks, out)
-            .or_else(|| self.ferry.oil_lift(t, tasks, out))
+        // A generic troop ferry has no reserved seat for the opening survey.
+        self.outing.oil_lift(t, tasks, out).or_else(|| {
+            if t.policy.megawealth() {
+                None
+            } else {
+                self.ferry.oil_lift(t, tasks, out)
+            }
+        })
     }
 
     /// Whether dolphins have a house of the enemy within reach.
@@ -719,17 +753,48 @@ impl AirSea {
                 m.observed = true;
                 tasks.events.push("sortie_target_hp_down");
             }
+            if m.role == Role::Air
+                && column::recalling(t)
+                && unique.is_none_or(|e| !self.cover.local_defence(t, u, *e))
+            {
+                tasks.interrupted += 1;
+                tasks.events.push("air_column_recalled");
+                return false;
+            }
             let heavy_air =
                 m.role == Role::Air && HEAVY_AIR.contains(&u.code) && u.hp.is_none_or(|hp| hp > 35);
             let threatened_now = m.role != Role::Ship
-                && !heavy_air
-                && (threatened(t, u.pos, m.pos) || self.cover.memory(t, u.pos, m.pos));
+                && (self.cover.memory(t, u.pos, m.pos)
+                    || if heavy_air {
+                        let s = t.book.profile(u);
+                        cover::lethal(t, u.pos, m.pos, &s, s.hp(u))
+                    } else {
+                        threatened(t, u.pos, m.pos)
+                    });
             let urgent = u.hp.is_some_and(|hp| hp <= 35) || threatened_now;
             if m.role == Role::Air && unique.is_none() && !urgent {
                 tasks.events.push("sortie_released");
                 return false;
             }
-            let retreat = urgent || unique.is_none();
+            // A moving ship leaves its old cell. The current attack lock can
+            // keep the torpedo order alive until its original expiry, but it
+            // is not evidence of damage to the previous contact.
+            let tracking = m.role == Role::Ship
+                && matches!(u.code, "SUB" | "BSUB")
+                && !m.returning
+                && !m.owner.is_empty()
+                && u.raw["mission"] == "Attack"
+                && u.raw["targetInRange"] == true
+                && t.intel.by_id(text(u.raw, "target")).is_some_and(|e| {
+                    e.enemy
+                        && e.stats.naval
+                        && !e.stats.building
+                        && e.object.hp != Some(0)
+                        && e.object.code == m.code
+                        && text(e.object.raw, "owner") == m.owner
+                        && t.book.profile(u).hit(&e.stats).damage > 0
+                });
+            let retreat = urgent || unique.is_none() && !tracking;
             let end = if m.role == Role::Plane { 240 } else { 80 };
             if age >= end {
                 self.cool.insert(*id, now.saturating_add(32));
@@ -784,6 +849,10 @@ impl AirSea {
                     tasks.occupied.insert(*id);
                     return true;
                 }
+                if heavy_air && threatened_now {
+                    self.cover.hold(t, u, out);
+                    tasks.occupied.insert(*id);
+                }
                 self.cool.insert(*id, now.saturating_add(32));
                 tasks.interrupted += 1;
                 tasks.events.push("sortie_interrupted");
@@ -832,27 +901,35 @@ impl AirSea {
         }
         self.outing.plan(t, tasks, out);
         self.beach.plan(t, tasks, out);
-        self.ferry
-            .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
-        self.swimmers.plan(
+        let screen = self
+            .beach
+            .screen(t, tasks, out)
+            .local(t, tasks, out, |id| self.live.contains_key(&id));
+        self.ferry.plan(
+            t,
+            tasks,
+            out,
+            island || cut_off,
+            &self.visited_blocks,
+            &screen,
+        );
+        let escorts = self.swimmers.plan(
             t,
             self.landing.shore().is_some() || last && swimmers::open(t),
             self.landing.rally(),
             tasks,
             out,
+            &screen,
         );
         let surveying = self.strand.plan(t, tasks, out);
         pack::hunt(t, tasks, out);
-        self.landing.plan(t, tasks, out);
+        self.landing.plan(t, tasks, out, &screen, escorts);
         self.pack.plan(t, self.landing.shore(), tasks, out);
         if t.policy.maritime() {
             self.island_rocketeers(t, tasks, out, island, cut_off);
         }
-        if crate::campaign::mobile_mines(t) || fleet == Doctrine::Yuri {
-            disks::plan(t, tasks, out, &self.visited_blocks);
-        }
-        self.wing.plan(t, tasks, out);
-        self.assign(t, tasks, out);
+        let disk_wing = crate::campaign::mobile_mines(t) || fleet == Doctrine::Yuri;
+        self.assign(t, tasks, out, disk_wing);
         self.raid(t, tasks, out);
         if !surveying {
             naval::reveal_shore(t, tasks, out, island, cut_off);
@@ -883,7 +960,108 @@ impl AirSea {
         }
     }
 
-    fn assign<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
+    fn candidates<'a>(
+        &self,
+        t: &Turn<'_, 'a>,
+        tasks: &Activity,
+        out: &Plan,
+    ) -> BTreeMap<&'a str, Vec<Pick<'a>>> {
+        let mut groups: BTreeMap<&str, Vec<Pick<'a>>> = BTreeMap::new();
+        if t.w.limit == 0 || self.live.len() >= 16 {
+            return groups;
+        }
+        // When the host has exhausted its targeted menu, only a present
+        // local field carrier can justify another directed air proposal.
+        let fields = t
+            .intel
+            .targets
+            .iter()
+            .copied()
+            .filter(|&e| t.w.rationed && crate::combat::screening::local_field(t, e))
+            .collect::<Vec<_>>();
+        let mut tested = 0;
+        for (&id, &u) in &t.ids.units {
+            if !SORTIE.contains(&u.code) && !FLEET.contains(&u.code) {
+                continue;
+            }
+            if busy(id, u, tasks, out)
+                || self.cover.restrict(t, u)
+                || self.cool.contains_key(&id)
+                || !matches!(u.hp, Some(50..=100))
+                || !t.book.known(u.code)
+            {
+                continue;
+            }
+            let s = t.book.profile(u);
+            let Some(kind) = role(u, s) else {
+                continue;
+            };
+            if kind == Role::Plane && !wing::ready(t, u) {
+                continue;
+            }
+            let recalled = kind == Role::Air && column::recalling(t);
+            if recalled && !crate::operations::is_ours(t, u) {
+                continue;
+            }
+            let directed = fields.iter().filter_map(|e| {
+                if kind != Role::Plane
+                    || u.raw["ammo"].as_i64().is_none_or(|n| n <= 0)
+                    || !u.can("attack_move_target")
+                {
+                    return None;
+                }
+                match blow::blow(t, u, e) {
+                    Some(blow::Blow::Give(action @ Intent::Interact(..))) => Some((*e, action)),
+                    _ => None,
+                }
+            });
+            let offered =
+                t.w.actions(u)
+                    .take(96)
+                    .filter(|a| a["kind"] == "attack")
+                    .filter_map(|a| Some((t.intel.by_id(text(a, "target"))?, Intent::Offered(a))));
+            for (e, order) in directed.chain(offered) {
+                if tested >= 256 {
+                    return groups;
+                }
+                tested += 1;
+                if recalled && !self.cover.local_defence(t, u, e) {
+                    continue;
+                }
+                if self.meeting.joins(id)
+                    && (!self.meeting.same_front(e) || threatened(t, u.pos, e.center()))
+                {
+                    continue;
+                }
+                if kind != Role::Ship && self.cover.memory(t, u.pos, e.center()) {
+                    continue;
+                }
+                let Some(projected) = strike(t, u, s, kind, e) else {
+                    continue;
+                };
+                let group = groups.entry(e.object.id).or_default();
+                if !group.iter().any(|p| p.actor == id) {
+                    group.push(Pick {
+                        actor: id,
+                        order,
+                        unit: u,
+                        role: kind,
+                        projected,
+                        target: e,
+                    });
+                }
+            }
+        }
+        groups
+    }
+
+    fn assign<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+        disk_wing: bool,
+    ) {
         let now = t.w.frame;
         if self.frame == Some(now) {
             return;
@@ -896,10 +1074,29 @@ impl AirSea {
         if t.w.units.len() > 512 || t.intel.targets.len() > 256 || t.w.bases.len() > 256 {
             self.live.clear();
             self.cool.clear();
+            self.meeting = Default::default();
             return;
         }
         self.cover.refresh(t, &self.live, tasks);
         self.observe(t, tasks, out);
+        self.link(t, tasks, out);
+        // Independent disks get only the remaining seats. Follow and
+        // recall retain the same target, fire and route gates as bombers.
+        if disk_wing && t.w.limit > 0 && !column::recalling(t) {
+            disks::plan(t, tasks, out, &self.visited_blocks, &self.cover, |id| {
+                !self.cool.contains_key(&id) && !self.meeting.joins(id)
+            });
+        }
+        // Keep an accepted mission first. An idle wing may wait for a
+        // larger raid only when no plane can intervene at a threatened post.
+        let groups = self.candidates(t, tasks, out);
+        let intercept = groups.values().any(|group| {
+            group
+                .iter()
+                .find(|p| p.role == Role::Plane)
+                .is_some_and(|p| crate::combat::screening::local_field(t, p.target))
+        });
+        self.wing.plan(t, tasks, out, &self.cool, intercept);
         self.cover.guide(t, tasks, out);
         // Compete with other actors only at final arbitration. A list of
         // pending intents may include many bids for the same queue or unit.
@@ -921,69 +1118,23 @@ impl AirSea {
         if space == 0 {
             return;
         }
-        let mut groups: BTreeMap<&str, Vec<Pick<'a>>> = BTreeMap::new();
-        let mut tested = 0;
-        for (&id, &u) in &t.ids.units {
-            if !SORTIE.contains(&u.code) && !FLEET.contains(&u.code) {
-                continue;
-            }
-            if busy(id, u, tasks, out)
-                || self.cover.restrict(t, u)
-                || self.cool.contains_key(&id)
-                || !matches!(u.hp, Some(50..=100))
-                || !t.book.known(u.code)
-            {
-                continue;
-            }
-            let s = t.book.profile(u);
-            let Some(kind) = role(u, s) else {
-                continue;
-            };
-            if kind == Role::Plane && pad(t, u).is_none_or(|p| p.d(u.pos) > 25) {
-                continue;
-            }
-            for &a in t.w.by_actor.get(u.id).into_iter().flatten().take(96) {
-                if text(a, "kind") != "attack" {
-                    continue;
-                }
-                let Some(e) = t.intel.by_id(text(a, "target")) else {
-                    continue;
-                };
-                if tested >= 256 {
-                    break;
-                }
-                tested += 1;
-                if kind != Role::Ship && self.cover.memory(t, u.pos, e.center()) {
-                    continue;
-                }
-                let Some(projected) = strike(t, u, s, kind, e) else {
-                    continue;
-                };
-                let group = groups.entry(e.object.id).or_default();
-                if !group.iter().any(|p| p.actor == id) {
-                    group.push(Pick {
-                        actor: id,
-                        order: a,
-                        unit: u,
-                        role: kind,
-                        projected,
-                        target: e,
-                    });
-                }
-            }
-        }
         let mut choice = vec![];
         let mut best = i64::MIN;
         for mut group in groups.into_values() {
-            let target = group[0].target;
+            // Existing flights and protected actors have first refusal.
+            group.retain(|p| !tasks.occupied.contains(&p.actor));
+            let Some(target) = group.first().map(|p| p.target) else {
+                continue;
+            };
             let object = target.object;
             let p = object.pos;
             let ground = support(t, p);
-            let urgent = p.d(t.w.home) <= 100 && target.stats.primary.base > 0;
+            let urgent = p.d(t.w.home) <= 100 && target.stats.primary.base > 0
+                || crate::combat::screening::local_field(t, target);
             let key = matches!(
                 t.book.kind(object.code),
                 Kind::Factory | Kind::Refinery | Kind::ConYard
-            ) || t.book.has_role(object.code, crate::rules::Role::Miner);
+            ) || target.miner && group.iter().all(|p| p.role == Role::Ship);
             let missing = object.hp.unwrap_or(100);
             let remaining =
                 (i64::from(target.stats.full) * i64::from((missing + 5).min(100)) + 99) / 100;
@@ -1044,7 +1195,7 @@ impl AirSea {
                 Role::Ship => "fleet_claim",
                 Role::Air => "air_support_claim",
             });
-            out.push((180, Intent::Offered(pick.order)));
+            out.push((180, pick.order));
         }
     }
     fn raid_destination(t: &Turn, from: Cell, e: Target) -> Option<Cell> {
@@ -1071,29 +1222,39 @@ impl AirSea {
             .or_else(|| (t.map.atlas.inside(p) && t.map.in_playfield(p)).then_some(p))
     }
 
-    fn raid_target<'a>(t: &Turn<'_, 'a>, u: Object, s: Stats) -> Option<Target<'a>> {
-        let mut best: Option<(i64, Target<'a>)> = None;
-        for e in t.intel.targets.iter().copied().filter(|e| e.enemy) {
-            if !t.book.known(e.object.code)
+    fn raid_target<'w, 'a>(
+        &self,
+        t: &'w Turn<'_, 'a>,
+        u: Object,
+        s: Stats,
+        joining: bool,
+        blocked: impl Fn(Cell) -> bool,
+    ) -> cover::Flight<'w, 'a> {
+        let candidates = t.intel.targets.iter().filter_map(|e| {
+            if !e.enemy
+                || e.object.hp == Some(0)
+                || joining
+                    && (!self.meeting.same_front(*e)
+                        || threatened(t, u.pos, e.center())
+                        || self.cover.memory(t, u.pos, e.center()))
+                || !t.book.known(e.object.code)
                 || !(e.stats.building || crate::strategic::building(e.object))
+                || s.hit(&e.stats).damage <= 0
             {
-                continue;
-            }
-            if s.hit(&e.stats).damage <= 0 {
-                continue;
+                return None;
             }
             let kind = t.book.kind(e.object.code);
             let value = i64::from(crate::knowledge::assault_value(kind))
                 + i64::from(e.priority().clamp(0, 20000));
             let d = i64::from(u.pos.d(e.center()).isqrt());
-            let score = value * 1000 / (100 + d);
-            if best.is_none_or(|b| score > b.0 || score == b.0 && e.center() < b.1.center()) {
-                best = Some((score, e));
-            }
-        }
-        best.map(|b| b.1)
+            Some(((value * 1000 / (100 + d), std::cmp::Reverse(e.center())), e))
+        });
+        cover::select(
+            candidates,
+            |e| Self::raid_destination(t, u.pos, *e),
+            blocked,
+        )
     }
-
     fn raid_goal(t: &Turn, u: Object) -> Option<Cell> {
         let op = &t.intel.directive.operation;
         let goal = op
@@ -1187,7 +1348,11 @@ impl AirSea {
                 let Some(e) = t.intel.by_id(text(a, "target")) else {
                     continue;
                 };
-                if !e.enemy || !t.book.known(e.object.code) || s.hit(&e.stats).damage <= 0 {
+                if !e.enemy
+                    || !air_target(u, s, e)
+                    || !t.book.known(e.object.code)
+                    || s.hit(&e.stats).damage <= 0
+                {
                     continue;
                 }
                 if aa_along_path(t, u.pos, e.center()) > 0 || air_defence(e.stats) > 0 {
@@ -1197,7 +1362,6 @@ impl AirSea {
                 let bonus = match kind {
                     Kind::Oil | Kind::Refinery => 1800,
                     Kind::Power | Kind::ConYard | Kind::Factory => 1400,
-                    _ if t.book.has_role(e.object.code, crate::rules::Role::Miner) => 1700,
                     _ if e.object.category == "infantry" => 1100,
                     _ => 700,
                 };
@@ -1221,6 +1385,7 @@ impl AirSea {
                 .copied()
                 .filter(|e| {
                     e.enemy
+                        && air_target(u, s, *e)
                         && t.book.known(e.object.code)
                         && s.hit(&e.stats).damage > 0
                         && air_defence(e.stats) == 0
@@ -1231,7 +1396,6 @@ impl AirSea {
                     let bonus = match kind {
                         Kind::Oil | Kind::Refinery => 1800,
                         Kind::Power | Kind::ConYard | Kind::Factory => 1400,
-                        _ if t.book.has_role(e.object.code, crate::rules::Role::Miner) => 1700,
                         _ => 700,
                     };
                     bonus - i64::from(u.pos.d(e.center()).isqrt()) * 10
@@ -1264,10 +1428,11 @@ impl AirSea {
         {
             return;
         }
+        let recalled = column::recalling(t);
         for (&id, &u) in &t.ids.units {
             if tasks.occupied.contains(&id)
                 || tasks.riders.contains_key(&id)
-                || self.cool.contains_key(&id)
+                || !recalled && self.cool.contains_key(&id)
                 || busy(id, u, tasks, out)
             {
                 continue;
@@ -1276,31 +1441,83 @@ impl AirSea {
             if role(u, s) != Some(Role::Air) {
                 continue;
             }
-            let (dest, attack) = if let Some(e) = Self::raid_target(t, u, s) {
-                let Some(dest) = Self::raid_destination(t, u.pos, e) else {
-                    continue;
-                };
-                if u.pos == dest {
-                    continue;
+            if recalled {
+                if crate::operations::is_ours(t, u) {
+                    self.recall(t, u, out);
+                    tasks.occupied.insert(id);
                 }
-                (dest, u.can("attack_march"))
-            } else if let Some(goal) = Self::raid_goal(t, u) {
-                (goal, u.can("attack_march"))
-            } else {
+                continue;
+            }
+            let joining = self.meeting.joins(id);
+            // An alternative route must satisfy the original flight's
+            // mandate. A joining wing may never peel off to a remote base.
+            let heavy = HEAVY_AIR.contains(&u.code);
+            let blocked = |dest| {
+                self.cover.memory(t, u.pos, dest)
+                    || if joining || !heavy {
+                        threatened(t, u.pos, dest)
+                    } else {
+                        cover::lethal(t, u.pos, dest, &s, s.hp(u))
+                    }
+            };
+            use cover::Flight;
+            let route = match self.raid_target(t, u, s, joining, blocked) {
+                Flight::Open {
+                    destination,
+                    diverted,
+                    ..
+                } => {
+                    if destination == u.pos {
+                        continue;
+                    }
+                    Some((destination, diverted))
+                }
+                Flight::Denied => None,
+                Flight::Unassigned => {
+                    let fallback = if joining {
+                        t.intel.directive.operation.goal.filter(|&p| {
+                            t.map.atlas.inside(p) && t.map.in_playfield(p) && u.pos != p
+                        })
+                    } else {
+                        Self::raid_goal(t, u)
+                    };
+                    let Some(goal) = fallback else { continue };
+                    (!blocked(goal)).then_some((goal, false))
+                }
+            };
+            let Some((dest, diverted)) = route else {
+                if joining || heavy {
+                    // The ordinary fire selector must not undo the air veto.
+                    self.cover.hold(t, u, out);
+                    tasks.occupied.insert(id);
+                    tasks.events.push(if joining {
+                        "air_column_blocked"
+                    } else {
+                        "air_raid_blocked"
+                    });
+                }
                 continue;
             };
+            let attack = !joining && u.can("attack_march");
             if !attack && !u.can("march") {
                 continue;
             }
             tasks.occupied.insert(id);
-            tasks.events.push("air_raid_move");
-            out.push((168, Intent::Route(u, dest, attack)));
+            tasks.events.push(if diverted {
+                "air_raid_divert"
+            } else {
+                "air_raid_move"
+            });
+            if !joining || !u.moving_to(dest) {
+                out.push((168, Intent::Route(u, dest, attack)));
+            }
         }
     }
 
     pub fn submitted(&mut self, t: &Turn, orders: &[String], dispatch: &crate::execute::Dispatch) {
         self.landing.submitted(t, dispatch);
         self.salvo.submitted(dispatch);
+        self.wing.submitted(t, orders, dispatch);
         self.ferry.submitted(t, orders);
         self.outing.submitted(t, orders);
         for (id, m) in self.requests.drain(..) {
@@ -1324,7 +1541,25 @@ impl AirSea {
                             .is_some_and(|e| same(&m, *e))
                 }
             });
-            if sent {
+            // Dynamic receipts identify a cell. Never attribute a shot at
+            // another man sharing that cell to this mission.
+            let directed = || {
+                if m.returning
+                    || m.role != Role::Plane
+                    || !t.w.rationed
+                    || !u.can("attack_move_target")
+                    || dispatch.get(&id) != Some(&crate::execute::Issued::Fire(Some(m.pos)))
+                {
+                    return false;
+                }
+                let mut seen = t
+                    .intel
+                    .targets
+                    .iter()
+                    .filter(|e| e.enemy && e.center() == m.pos);
+                seen.next().is_some_and(|e| same(&m, e.object)) && seen.next().is_none()
+            };
+            if sent || directed() {
                 self.live.insert(id, m);
             }
         }

@@ -87,7 +87,26 @@ pub(in crate::airsea) fn torpedo<'a>(
         }
         return true;
     }
-    attack(t, u, e, out)
+    if attack(t, u, e, out) {
+        return true;
+    }
+    // The group cannot engage its preferred ship this step. A submarine
+    // already beside a landing may still have a direct shot. Never divert
+    // the group, turn a blind corner or chase a transport for that shot.
+    if !t.policy.knobs.on("beach-watch") {
+        return false;
+    }
+    let gun = t.book.profile(u).primary;
+    t.w.actions(u)
+        .filter(|a| a["kind"] == "attack")
+        .filter_map(|a| t.intel.by_id(crate::world::text(a, "target")))
+        .filter(|e| crate::airsea::beach::near_ferry(t, e))
+        .filter(|e| {
+            let p = e.center();
+            in_range(u, p, gun) && water(t.map, p) && clear(u.pos, p, |c| water(t.map, c))
+        })
+        .min_by_key(|e| (e.center().d(u.pos), e.center(), e.object.id))
+        .is_some_and(|e| attack(t, u, &e, out))
 }
 
 #[cfg(test)]

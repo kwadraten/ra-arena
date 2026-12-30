@@ -152,10 +152,33 @@ fn an_assembled_column_cannot_sell_a_blocked_axis_to_strategy() {
     let mut g = board(true);
     c.step(&mut g, &state(12, 16000));
     let r = c.step(&mut g, &state(12, 16016));
-    assert!(r.op.blocked && r.op.ready);
+    // All twelve are present, but none can reach firing range from
+    // this shore. A raw headcount must not latch strategic readiness.
+    assert!(
+        r.op.available >= r.op.required && r.op.required > 0,
+        "{:?}",
+        r.op.diagnostic()
+    );
+    assert_eq!(r.op.projectable(), 0, "{:?}", r.op.diagnostic());
+    assert!(
+        r.op.blocked && !r.op.ready && !r.op.stageable,
+        "{:?}",
+        r.op.diagnostic()
+    );
     held(&r);
     let plan = r.strategy.report.unwrap();
     assert!(plan.roots.iter().all(|p| p.maneuvers[0] != Goal::Attack));
+
+    let mut land = Bench::live();
+    let mut road = board(false);
+    land.step(&mut road, &state(12, 16000));
+    let open = land.step(&mut road, &state(12, 16016));
+    assert_eq!(open.op.projectable(), open.op.available);
+    assert!(
+        !open.op.blocked && open.op.ready,
+        "{:?}",
+        open.op.diagnostic()
+    );
 }
 #[test]
 fn last_force_cannot_override_water_but_may_finish_on_land() {

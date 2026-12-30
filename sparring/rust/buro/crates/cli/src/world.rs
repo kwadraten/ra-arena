@@ -25,6 +25,16 @@ pub(crate) fn sole_rival(players: &[serde_json::Value], owner: &str) -> bool {
 pub fn num(v: &Value, key: &str) -> Option<i32> {
     i32::try_from(v[key].as_i64()?).ok()
 }
+/// The current head is excluded from the extra count. A queued-only row
+/// describes its own copies and has no additional head.
+pub(crate) fn production_count(row: &Value) -> usize {
+    let n = num(row, "queued").unwrap_or(0).clamp(0, 8192) as usize;
+    if row["state"] == "queued" {
+        n.max(1)
+    } else {
+        1 + n
+    }
+}
 fn coord(v: &Value) -> Option<i32> {
     axis(v.as_i64()?.try_into().ok()?)
 }

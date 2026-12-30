@@ -2,15 +2,17 @@
 //! never a source of command permissions.
 use crate::{
     combat::Turn,
-    world::{list, num, text, valid},
+    world::{list, num, production_count, text, valid},
 };
 use buro_tasks::Actor;
 use std::collections::{BTreeMap, VecDeque};
 mod clock;
 mod haul;
-pub(crate) use clock::period_for;
+pub(crate) use crate::rules::period_for;
 use clock::*;
 const QUEUE_LIMIT: usize = 4;
+/// Two observations for an order to reach its queue.
+const RECEIPT_WINDOW: u32 = 32;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +38,9 @@ impl Forecast {
 #[derive(Default)]
 pub struct Production {
     pending: BTreeMap<String, VecDeque<Request>>,
+    // One stamp per catalog product and production line. Observing the
+    // same head a second time must not renew a recruitment cooldown.
+    accepted: BTreeMap<String, BTreeMap<String, u32>>,
     depth: BTreeMap<String, usize>,
     // Events are tied to one submitted request, even if another player
     // gives us the same type, or a ready queue disappears on capture.
@@ -46,6 +51,7 @@ pub struct Production {
     /// Credits that arrived in the last `SEASON` frames, sales left out.
     earned: VecDeque<(u32, i32)>,
     irregular_until: u32,
+    defense_cancel: Option<u32>,
     previous: Option<(u32, i32)>,
     pub deliveries: Vec<Actor>,
     counts: [u32; 5],
@@ -69,6 +75,7 @@ struct Head {
     step: u32,
     period: u32,
     pressure: u32,
+    observed_since: u32,
     changed: u32,
     paused: bool,
 }
@@ -94,6 +101,33 @@ impl Production {
             .values()
             .flatten()
             .any(|r| r.code == code && r.sent == start && r.accepted)
+    }
+    /// Observation of a submitted item entering its queue, not delivery.
+    pub(crate) fn last_accepted(&self, category: &str, code: &str) -> Option<u32> {
+        self.accepted.get(category)?.get(code).copied()
+    }
+    /// Did a real order reclaim this slip immediately after our cancellation?
+    /// Protect that head for at most one normal build. An unchanged head,
+    /// an unrelated acquisition or an unaccepted request is no replacement.
+    pub(crate) fn reordered_defense(&self, code: &str) -> bool {
+        let (Some(cancel), Some((now, _)), Some(h), Some(q)) = (
+            self.defense_cancel,
+            self.previous,
+            self.heads.get("defense"),
+            self.pending.get("defense"),
+        ) else {
+            return false;
+        };
+        h.code == code
+            && q.iter().any(|r| {
+                r.accepted
+                    && r.code == code
+                    && r.sent > cancel
+                    && r.sent - cancel <= RECEIPT_WINDOW
+                    && r.sent < h.observed_since
+                    && h.observed_since - r.sent <= RECEIPT_WINDOW
+                    && now.saturating_sub(r.sent) < 54 * h.period
+            })
     }
     pub fn receipt(&self, code: &str, start: u32) -> Option<bool> {
         self.finished
@@ -177,6 +211,15 @@ impl Production {
             };
             if orders.iter().any(|id| a["id"] == *id) {
                 self.irregular_until = self.irregular_until.max(turn.w.frame.saturating_add(delay));
+                if a["kind"] == "cancel"
+                    && a["category"] == "defense"
+                    && self
+                        .heads
+                        .get("defense")
+                        .is_some_and(|h| h.code == text(a, "type"))
+                {
+                    self.defense_cancel = Some(turn.w.frame);
+                }
             }
         }
         for &a in &turn.w.offers {
@@ -289,12 +332,7 @@ impl Production {
             let cat = text(row, "category");
             let code = text(row, "type");
             if valid(code) && valid(cat) {
-                let n = num(row, "queued").unwrap_or(0).clamp(0, 8192) as usize;
-                let count = if row["state"] == "queued" {
-                    n.max(1)
-                } else {
-                    1 + n
-                };
+                let count = production_count(row);
                 *depth.entry(cat.to_owned()).or_insert(0) += count;
                 *seen_counts
                     .entry(cat.to_owned())
@@ -334,6 +372,7 @@ impl Production {
                     step,
                     period,
                     pressure,
+                    observed_since: prior.map_or(now, |h| h.observed_since),
                     changed,
                     paused,
                 },
@@ -352,7 +391,7 @@ impl Production {
         for cat in cats {
             let old_h = old.get(&cat).cloned();
             let new_h = self.heads.get(&cat).cloned();
-            let seen = seen_counts.remove(&cat).unwrap_or_default();
+            let mut seen_rem = seen_counts.remove(&cat).unwrap_or_default();
             let Some(queue) = self.pending.get_mut(&cat) else {
                 continue;
             };
@@ -360,8 +399,19 @@ impl Production {
                 let ended = new_h
                     .as_ref()
                     .is_none_or(|nh| nh.code != oh.code || nh.step < oh.step);
-                if ended && !queue.is_empty() {
-                    let pos = queue.iter().position(|r| r.code == oh.code).unwrap_or(0);
+                // Observations precede submission. Even a matching order sent on
+                // the first visible frame of this head can only follow it.
+                let owner = queue
+                    .iter()
+                    .position(|r| r.accepted && r.code == oh.code && r.sent < oh.observed_since);
+                if !ended
+                    && owner.is_none()
+                    && let Some(n) = seen_rem.get_mut(&oh.code)
+                {
+                    // An inherited head contributes no evidence for a new order.
+                    *n = n.saturating_sub(1);
+                }
+                if ended && let Some(pos) = owner {
                     let r = queue.remove(pos).unwrap();
                     let steps = 54 - oh.step;
                     let plausible =
@@ -386,7 +436,6 @@ impl Production {
                     finished_new.push((r.code, r.sent, delivered));
                 }
             }
-            let mut seen_rem = seen;
             for r in queue.iter() {
                 if r.accepted
                     && let Some(n) = seen_rem.get_mut(&r.code)
@@ -405,9 +454,15 @@ impl Production {
                         }
                         queue[i].accepted = true;
                         queue[i].count = owned(turn, &queue[i].code);
+                        if turn.book.known(&queue[i].code) {
+                            self.accepted
+                                .entry(cat.clone())
+                                .or_default()
+                                .insert(queue[i].code.clone(), now);
+                        }
                         accepted_new += 1;
                         i += 1;
-                    } else if now.saturating_sub(queue[i].sent) >= 32 {
+                    } else if now.saturating_sub(queue[i].sent) >= RECEIPT_WINDOW {
                         let r = queue.remove(i).unwrap();
                         lost_count += 1;
                         finished_new.push((r.code, r.sent, false));
@@ -422,7 +477,7 @@ impl Production {
             if new_h.is_none() {
                 let mut i = 0;
                 while i < queue.len() {
-                    if queue[i].accepted || now.saturating_sub(queue[i].sent) >= 32 {
+                    if queue[i].accepted || now.saturating_sub(queue[i].sent) >= RECEIPT_WINDOW {
                         let r = queue.remove(i).unwrap();
                         lost_count += 1;
                         finished_new.push((r.code, r.sent, false));
@@ -478,7 +533,9 @@ impl Production {
         now > self.irregular_until
     }
 
-    fn receipt_estimate(&self, frames: u32) -> i32 {
+    /// Discounted receipt history used by `Forecast::income`. Callers
+    /// pricing income alone do not need to rescan the queue for bills.
+    pub(crate) fn receipt_estimate(&self, frames: u32) -> i32 {
         let dur: u32 = self.receipts.iter().map(|x| x.0).sum();
         if dur < 256 || self.receipts.iter().filter(|x| x.1 > 0).count() < 2 {
             return 0;

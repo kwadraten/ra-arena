@@ -4,6 +4,8 @@ use crate::{combat::Turn, economy::*, investment::Investment, production::Produc
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 pub mod clearance;
+mod delivery;
+pub(crate) use delivery::{Delivery, Departures};
 mod geometry;
 mod route;
 #[cfg(test)]

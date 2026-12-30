@@ -15,6 +15,50 @@ pub struct Salvo {
     pub damage: u32,
     pub reload: u32,
 }
+impl Salvo {
+    /// No roll-over from impossible or unobserved ammunition.
+    fn landed(self, start: u32, at: u32, rounds: u32) -> u64 {
+        let first = self.arrive.max(start);
+        if self.reload == 0 || at < first {
+            return 0;
+        }
+        let shots = ((at - first) / self.reload).saturating_add(1).min(rounds);
+        u64::from(shots) * u64::from(self.damage)
+    }
+}
+
+/// The first decision boundary at or before the deadline with sufficient
+/// projected damage. Waiting for a later gun never delays earlier hits.
+fn lethal_step(start: u32, end: u32, hp: u32, landed: impl Fn(u32) -> u64) -> Option<u32> {
+    let mut hi = end / STRIDE;
+    let mut lo = start.div_ceil(STRIDE);
+    if hp == 0 || lo > hi || landed(hi * STRIDE) < u64::from(hp) {
+        return None;
+    }
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if landed(mid * STRIDE) >= u64::from(hp) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Some(lo * STRIDE)
+}
+
+/// Optimistic first loss of one site without counterfire or repairs.
+/// Each element is a salvo and the number of complete bursts on hand.
+/// The caller has already bounded the roster and checked routes.
+pub fn first_breach(fire: &[(Salvo, u32)], hp: u32, start: u32, deadline: u32) -> Option<u32> {
+    if fire.len() > 48 {
+        return None;
+    }
+    lethal_step(start, deadline, hp, |at| {
+        fire.iter().fold(0u64, |total, &(gun, rounds)| {
+            total.saturating_add(gun.landed(start, at, rounds))
+        })
+    })
+}
 #[derive(Clone, Debug)]
 pub struct Site {
     pub hp: u32,
@@ -122,32 +166,14 @@ impl Siege {
         let landed = |at: u32| {
             let mut direct = 0u64;
             for gun in &site.fire {
-                let ready = gun.arrive.max(start);
-                if ready > at {
-                    continue;
-                }
-                let salvos = 1 + (at - ready) / gun.reload;
-                direct = direct.saturating_add(u64::from(salvos) * u64::from(gun.damage));
+                direct = direct.saturating_add(gun.landed(start, at, u32::MAX));
             }
             // Conservative stepwise loss of firepower. Use casualties at
             // contact rather than allowing late losses to undo earlier hits.
             direct.min(2_000_000_000) * u64::from(self.hit_points.saturating_sub(attrition(start)))
                 / u64::from(self.hit_points)
         };
-        let mut hi = HORIZON / STRIDE;
-        if landed(HORIZON) < u64::from(hp) {
-            return None;
-        }
-        let mut lo = start.div_ceil(STRIDE);
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            if landed(mid * STRIDE) >= u64::from(hp) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        let time = lo * STRIDE;
+        let time = lethal_step(start, HORIZON, hp, landed)?;
         let damage = attrition(time);
         if damage >= self.hit_points {
             return None;

@@ -255,6 +255,73 @@ fn save(u: Object) -> bool {
         || matches!(u.hp, Some(1..=50)) && num(u.raw, "veterancy").is_some_and(|v| v > 0)
 }
 
+/// Private post-arbitration diagnostic only. Nearby injuries are not proof
+/// of deployment, who caused damage, or a persistent exclusion zone.
+pub(crate) fn field_audit(t: &Turn, tasks: &Activity, sent: &Dispatch) -> Option<Value> {
+    let rad = t.book.radiation.as_ref()?;
+    if t.ids.elapsed != 16 || t.w.units.len() > 512 {
+        return None;
+    }
+    for e in t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| {
+            e.enemy
+                && e.object.category == "infantry"
+                && e.object.hp != Some(0)
+                && e.stats.deploys_radiation()
+        })
+        .take(4)
+    {
+        let center = e.center();
+        let slot = e.stats.deployed;
+        let injured = t
+            .ids
+            .previous
+            .iter()
+            .filter_map(|(&id, &(old, health, _))| {
+                let u = t.ids.get(id)?;
+                let (before, now) = health.zip(u.hp)?;
+                if u.category != "infantry" || now == 0 || now >= before || old.d(u.pos) > 4 {
+                    return None;
+                }
+                let s = t.book.profile(u);
+                let modeled = rad.exposure(slot, &s, center.d(u.pos));
+                (s.body_known && modeled > 0 && rad.exposure(slot, &s, center.d(old)) > 0)
+                    .then_some((id, u, before, now, modeled))
+            })
+            .take(MAX_ACTIVE)
+            .collect::<Vec<_>>();
+        if !injured
+            .windows(2)
+            .any(|pair| pair[0].1.pos != pair[1].1.pos)
+        {
+            continue;
+        }
+        // Sample one group per frame. Compare the existing short step with
+        // the final receipt; neither implies that the move was carried out.
+        let rows = injured.into_iter().map(|(id,u,before,now,modeled)| {
+            let step = shift(t, u, &t.book.profile(u), false).map(|(_,p)| [p.0,p.1]);
+            let nearby = (t.policy.knobs.on("projectiles") && t.w.view["enemyProjectiles"].is_array())
+                .then(|| t.intel.pressure(u.pos));
+            serde_json::json!({
+                "actor":id.0, "type":u.code, "at":[u.pos.0,u.pos.1],
+                "hp":[before,now], "modeled48":modeled, "low":save(u),
+                "projectiles":nearby, "shift":step,
+                "canFire":u.raw["canFireAtTarget"].as_bool(),
+                "role":tasks.assignments.get(&id).map(|a|format!("{:?}",a.role)),
+                "orderOwner":tasks.authors.get(&id), "issued":sent.get(&id).map(|x|format!("{x:?}"))
+            })
+        }).collect::<Vec<_>>();
+        return Some(serde_json::json!({
+            "carrier":[e.object.code,center.0,center.1],
+            "deployed":e.object.raw["deployed"].as_bool(), "injuries":rows
+        }));
+    }
+    None
+}
+
 fn shift<'a>(t: &Turn<'_, 'a>, u: Object, s: &Stats, rejoin: bool) -> Option<(&'a Value, Cell)> {
     let here = danger(t, s, u.pos);
     if !rejoin && here == 0 {

@@ -21,13 +21,22 @@ fn with_turn<R>(v: &Value, policy: Policy, f: impl FnOnce(&Turn) -> R) -> R {
     with_book(v, policy, Book::default(), f)
 }
 fn with_book<R>(v: &Value, policy: Policy, book: Book, f: impl FnOnce(&Turn) -> R) -> R {
+    with_history(v, policy, book, &mut crate::memory::Memory::default(), f)
+}
+fn with_history<R>(
+    v: &Value,
+    policy: Policy,
+    book: Book,
+    memory: &mut crate::memory::Memory,
+    f: impl FnOnce(&Turn) -> R,
+) -> R {
     let w = World::read(v).unwrap();
     let mut map = Geography::default();
     map.update(&w);
     let mut registry = Registry::default();
     let ids = registry.advance(&w, &book);
     let mut intel = Intel::read(&w, &book, policy);
-    crate::memory::Memory::default().observe(&w, &map, &book, &mut intel, policy);
+    memory.observe(&w, &map, &book, &mut intel, policy);
     intel.directive.country = Country::read(&w);
     if policy.maritime() {
         intel.directive.opening = crate::campaign::Opening::Island;
@@ -44,7 +53,7 @@ fn with_book<R>(v: &Value, policy: Policy, book: Book, f: impl FnOnce(&Turn) -> 
 fn procure(t: &Turn) -> Vec<(u8, String)> {
     let mut m = Investment::default();
     m.observe(t, &mut crate::combat::Activity::default());
-    procurement(t, &m).requests()
+    procurement(t, &m, &Assessment::default()).requests()
 }
 fn active(t: &Turn) -> bool {
     land(t) || harbour::doctrine(t) == harbour::Doctrine::Yuri
@@ -54,6 +63,169 @@ fn at_sea() -> Policy {
     Policy {
         mode: MatchMode::NavalWar,
         ..Policy::default()
+    }
+}
+
+#[test]
+fn a_restricted_technology_tree_keeps_ground_queues_and_growth_open() {
+    let rules = "[VehicleTypes]\n1=LTNK\n2=HTNK\n[BuildingTypes]\n1=YAWEAP\n2=YATECH\n[YAWEAP]\nFactory=UnitType\nTechLevel=2\n[YATECH]\nTechLevel=8\n[LTNK]\nArmor=heavy\nStrength=300\nSpeed=7\nCost=700\nTechLevel=2\n[HTNK]\nArmor=heavy\nStrength=400\nSpeed=6\nCost=900\nPrimary=Gun\n[Gun]\nRange=6\nROF=90\nDamage=90";
+    let mut v = view();
+    for code in ["YAPOWR", "YAREFN", "YABRCK", "YAREFN", "YAWEAP", "NAPSIS"] {
+        base(&mut v, code);
+    }
+    v["frame"] = json!(6400);
+    v["actions"] = json!([{"id":"tank","kind":"produce","category":"vehicle","type":"LTNK"}]);
+    for (active_column, restricted) in [(false, true), (true, true), (true, false), (false, false)]
+    {
+        let mut b = crate::rules::tests::compile(rules);
+        b.tech
+            .options(&json!({"currentOptions":{"techLevel":10}}))
+            .unwrap();
+        if restricted {
+            for code in ["YATECH", "DISK", "MIND", "YAPSYT", "YURI"] {
+                b.tech.insert(code, &json!({"techLevel":11})).unwrap();
+            }
+        }
+        v["enemies"] = if active_column {
+            Value::Array((0..4).map(|i| json!({"id":format!("enemy{i}"),"type":"HTNK","category":"vehicle","owner":"red","x":19+i,"y":13,"health":100})).collect())
+        } else {
+            json!([])
+        };
+        with_book(&v, Policy::default(), b, |t| {
+            let mut m = Investment::default();
+            m.observe(t, &mut crate::combat::Activity::default());
+            let bids = procurement(t, &m, &Assessment::default());
+            let requests = bids.requests();
+            let asks = |code: &str| requests.iter().any(|(_, c)| c == code);
+            assert!(bids.keeps("LTNK") && bids.keeps("YTNK"));
+            assert_eq!(asks("LTNK"), restricted, "{requests:?}");
+            if restricted {
+                assert!(
+                    ["YAPSYT", "YURI", "MIND", "DISK", "YATECH"]
+                        .iter()
+                        .all(|c| !asks(c)),
+                    "{requests:?}"
+                );
+                assert!(asks(LINKS.refinery), "{requests:?}");
+            } else {
+                assert!(
+                    asks(if active_column { CONTROL } else { LINKS.lab }),
+                    "{requests:?}"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn technology_plans_distinguish_a_ban_from_an_empty_or_busy_menu() {
+    let mut v = view();
+    for (listed, banned, available) in [
+        (false, false, true),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let mut b = Book::default();
+        if banned {
+            b.tech.insert("U", &json!({"access":"banned"})).unwrap();
+        }
+        if listed {
+            v["actions"] = json!([{"id":"start","kind":"produce","category":"vehicle","type":"U"}]);
+        }
+        with_book(&v, Policy::default(), b, |t| {
+            assert_eq!(in_tree(t, "U"), available)
+        });
+    }
+}
+
+#[test]
+fn confirmed_flak_closes_heavy_air_bids_but_not_a_clear_flank() {
+    let rules = "[VehicleTypes]\n1=DISK\n2=ZEP\n[DISK]\nArmor=light\nStrength=600\nCost=1750\nBalloonHover=yes\nSpeed=15\n[ZEP]\nStrength=2000\nArmor=medium\nSpeed=5\nBalloonHover=yes\n[BuildingTypes]\n1=YAWEAP\n2=TESTAA\n3=ENEMY\n[YAWEAP]\nFactory=UnitType\n[ENEMY]\nConstructionYard=yes\n[TESTAA]\nStrength=300\nPrimary=HeavyGun\n[HeavyGun]\nDamage=1500\nRange=9\nROF=30\nProjectile=Shell\nWarhead=AP\n[Shell]\nAA=yes\nAG=no\n[AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%";
+    let mut v = view();
+    for code in [
+        "YAPOWR", "YAREFN", "YABRCK", "YAREFN", "YAWEAP", "NAPSIS", "YATECH",
+    ] {
+        base(&mut v, code);
+    }
+    v["actions"] = json!([
+        {"id":"fly","type":"DISK","category":"vehicle","kind":"produce"},
+        {"id":"lift","type":"ZEP","category":"vehicle","kind":"produce"},
+        {"id":"build","type":LINKS.tank,"category":"vehicle","kind":"produce"}
+    ]);
+    v["enemies"] = json!([
+        {"id":"flak","type":"TESTAA","owner":"foe","x":40,"y":8,"category":"building","health":100}
+    ]);
+    let verify = |t: &Turn, allow: bool| {
+        let a = Assessment::default();
+        let access = a.airspace(t);
+        assert_eq!(access.admits("DISK"), allow);
+        assert_eq!(access.admits("ZEP"), allow);
+        assert!(access.admits(LINKS.tank));
+        let jobs = procure(t);
+        assert_eq!(
+            jobs.iter().any(|(_, code)| code == "DISK"),
+            allow,
+            "{jobs:?}"
+        );
+        if !allow {
+            assert!(jobs.iter().any(|(_, c)| c == LINKS.tank), "{jobs:?}");
+        }
+    };
+    let check = |v: &Value, policy: Policy, allow: bool| {
+        with_book(v, policy, crate::rules::tests::compile(rules), |t| {
+            verify(t, allow)
+        })
+    };
+    check(&v, Policy::default(), true);
+    v["units"] =
+        json!([{"id":"one","type":"DISK","category":"vehicle","x":16,"y":15,"health":100}]);
+    check(&v, Policy::default(), false);
+    v["enemies"].as_array_mut().unwrap().push(
+        json!({"id":"yard2","type":"ENEMY","owner":"foe","x":64,"y":8,"category":"building"}),
+    );
+    check(&v, Policy::default(), false);
+    let off = Options::parse(["--ablate", "air-cover"].map(Into::into))
+        .unwrap()
+        .policy;
+    check(&v, off, true);
+    v["enemies"].as_array_mut().unwrap().push(
+        json!({"id":"yard3","type":"ENEMY","owner":"foe","x":16,"y":62,"category":"building"}),
+    );
+    check(&v, Policy::default(), true);
+
+    // Keep real contact history across the loss and reappearance of the
+    // side yard. Only a fresh sighting can reopen the blocked main front.
+    let mut memory = crate::memory::Memory::default();
+    for (tick, aircraft, visible, allow) in [
+        (1, "DISK", true, true),
+        (2, "DISK", false, false),
+        (3, "", false, true),
+        (4, "ZEP", false, false),
+        (5, "ZEP", true, true),
+    ] {
+        let mut step = v.clone();
+        step["tick"] = json!(tick);
+        step["frame"] = json!(16 * tick);
+        if !visible {
+            step["enemies"].as_array_mut().unwrap().pop();
+        }
+        if aircraft.is_empty() {
+            step["units"] = json!([]);
+        } else {
+            step["units"][0]["type"] = json!(aircraft);
+        }
+        let book = crate::rules::tests::compile(rules);
+        with_history(&step, Policy::default(), book, &mut memory, |t| {
+            if !visible {
+                assert!(
+                    t.intel.knowledge.contacts.iter().any(|c| {
+                        c.cell == Cell(16, 62) && c.fixed && c.seen == 16 && c.quality >= 50
+                    }),
+                    "tick={tick}"
+                );
+            }
+            verify(t, allow);
+        });
     }
 }
 
@@ -213,15 +385,45 @@ fn deployed_crews_are_not_missing_workers_during_a_hunt() {
                 let mut m = Investment::default();
                 m.observe(t, &mut crate::combat::Activity::default());
                 assert_eq!(m.active, 2);
-                assert_eq!(kennel::wanted(t), urgent.then_some("YTNK"), "x={x}");
-                assert_eq!(kennel::premature(t, m.active, "SMIN"), urgent, "x={x}");
-                let plan = procurement(t, &m);
+                let report = Assessment::default();
+                assert_eq!(report.escort(t).wanted(), urgent.then_some("YTNK"), "x={x}");
+                assert_eq!(
+                    report.escort(t).premature(t, m.active, "SMIN"),
+                    urgent,
+                    "x={x}"
+                );
+                let plan = procurement(t, &m, &report);
                 assert_eq!(plan.keeps("YTNK"), urgent, "x={x}");
                 if urgent {
                     assert!(!plan.keeps("SMIN"), "the hunter has first claim");
                 }
             },
         );
+    }
+}
+
+#[test]
+fn an_airlift_can_justify_a_car_even_when_no_tank_is_available() {
+    let mut v = view();
+    for code in ["YAWEAP", "YAREFN", "YAREFN"] {
+        base(&mut v, code);
+    }
+    v["actions"] = json!([{"id":"car","kind":"produce","category":"vehicle","type":"YTNK"}]);
+    for airlift in [false, true, false] {
+        v["enemies"] = if airlift {
+            json!([{"id":"transport","owner":"red","type":"SHAD","category":"aircraft","health":100,"x":42,"y":8}])
+        } else {
+            json!([])
+        };
+        let book = crate::rules::tests::compile(
+            "[AircraftTypes]\n1=SHAD\n[SHAD]\nStrength=175\nCost=1100\nPassengers=5\nArmor=light\nSpeed=12",
+        );
+        with_book(&v, Policy::default(), book, |t| {
+            let report = Assessment::default();
+            let plan = procurement(t, &Investment::default(), &report);
+            assert_eq!(report.air_threat(t), airlift);
+            assert_eq!(plan.keeps("YTNK"), airlift);
+        });
     }
 }
 
@@ -321,10 +523,11 @@ fn an_available_captured_gun_gets_the_same_reservation_on_both_steps() {
             crate::rules::tests::compile(rules),
             |t| {
                 let mut out = vec![];
-                armor::clear_belt(t, 0, &mut crate::combat::Activity::default(), &mut out);
+                let mut activity = crate::combat::Activity::default();
+                armor::clear_belt(t, 0, &mut activity, &mut out);
                 let released = crate::execute::resolve(t.w, out);
                 assert_eq!(
-                    armor::premature(t, "DISK"),
+                    armor::premature(t, &activity.assessment, "DISK"),
                     captured,
                     "start captured={captured} queued={queued}"
                 );
@@ -334,7 +537,9 @@ fn an_available_captured_gun_gets_the_same_reservation_on_both_steps() {
                     "continue captured={captured} queued={queued}: {released:?}"
                 );
                 if captured {
-                    assert!(procurement(t, &Investment::default()).keeps("GGI"));
+                    assert!(
+                        procurement(t, &Investment::default(), &activity.assessment).keeps("GGI")
+                    );
                 }
             },
         )
@@ -534,6 +739,31 @@ fn an_unguarded_ferry_can_be_readied_during_radar_construction() {
 }
 
 #[test]
+fn a_future_laboratory_cannot_defend_an_open_factory() {
+    let mut v = view();
+    for code in ["YAPOWR", "YABRCK", "YAREFN", "YAREFN", "YAWEAP", "NAPSIS"] {
+        base(&mut v, code);
+    }
+    let asks = |v: &Value, incoming: bool| {
+        with_turn(v, Policy::default(), |t| {
+            let mut m = Investment::default();
+            m.observe(t, &mut crate::combat::Activity::default());
+            m.imminent = incoming;
+            procurement(t, &m, &Assessment::default())
+                .requests()
+                .iter()
+                .any(|(p, c)| *p == 247 && c == LINKS.tank)
+        })
+    };
+    assert!(!asks(&v, true));
+    v["actions"] = json!([{"id":"train","kind":"produce","type":"LTNK","category":"vehicle"}]);
+    assert!(asks(&v, true));
+    assert!(!asks(&v, false));
+    v["units"] = json!([{"id":"own","type":"LTNK","category":"vehicle","health":100,"x":9,"y":8}]);
+    assert!(!asks(&v, true));
+}
+
+#[test]
 fn a_developed_factory_only_permits_the_current_crew_request() {
     let mut v = view();
     for code in [
@@ -546,7 +776,8 @@ fn a_developed_factory_only_permits_the_current_crew_request() {
         with_turn(&v, policy, |t| {
             let mut m = Investment::default();
             m.observe(t, &mut crate::combat::Activity::default());
-            let plan = |m: &Investment| procurement(t, m);
+            let report = Assessment::default();
+            let plan = |m: &Investment| procurement(t, m, &report);
             assert!(!plan(&m).keeps("SMIN"), "cash alone is not a request");
             m.request = Some((235, "SMIN"));
             assert_eq!(plan(&m).keeps("SMIN"), enabled);
@@ -648,4 +879,43 @@ fn a_paid_tower_leaves_the_building_lane_open_without_spending_its_power() {
     v["production"] = json!([]);
     v["economy"]["powerOutput"] = 100.into();
     assert_eq!(order(&v), ["lab"], "placed tower already draws power");
+}
+
+#[test]
+fn an_unclaimed_well_does_not_veto_an_offered_guard_against_a_landing() {
+    let mut v = view();
+    for code in ["YAPOWR", "YAREFN", "YABRCK", "YAYARD", "NAPSIS"] {
+        base(&mut v, code);
+    }
+    v["enemies"] = json!([{"id":"e","type":"TANY","owner":"foe","category":"infantry","x":16,"y":8,"health":100}]);
+    let status = |v: &Value| {
+        let book = crate::rules::tests::compile(
+            "[InfantryTypes]\n1=VIRUS\n2=TANY\n[VIRUS]\nStrength=125\nSpeed=4\nPrimary=Gun\n[TANY]\nStrength=125\nSpeed=5\nPrimary=Gun\n[Gun]\nDamage=100\nRange=6\nROF=60\n",
+        );
+        with_book(v, at_sea(), book, |t| {
+            let mut map = Geography::default();
+            map.update(t.w);
+            map.atlas.wells = vec![Cell(6, 4)];
+            let t = Turn { map: &map, ..*t };
+            let report = Assessment::default();
+            let m = Investment::default();
+            let jobs = report.requests(&t, &m);
+            let n = jobs.iter().filter(|(_, c)| c == "VIRUS").count();
+            (n, harbour::keeps(&t, &m, &report, "VIRUS"))
+        })
+    };
+    assert_eq!(status(&v), (0, false), "no current offer");
+    v["actions"] = json!([{"id":"train","kind":"produce","category":"infantry","type":"VIRUS"}]);
+    assert_eq!(status(&v), (1, true), "one home guard");
+    v["production"] =
+        json!([{"category":"infantry","state":"building","type":"VIRUS","progress":10}]);
+    assert_eq!(status(&v), (0, true), "the first guard is already paid for");
+    v["production"] = json!([]);
+    v["units"] = json!([{"id":"s","type":"VIRUS","category":"infantry","x":11,"y":8}]);
+    assert_eq!(status(&v), (0, false), "no speculative second guard");
+    v["units"] = json!([]);
+    v["enemies"][0]["x"] = json!(61);
+    assert_eq!(status(&v), (0, false), "remote infantry");
+    v["enemies"][0]["x"] = json!(16);
+    assert_eq!(status(&v), (1, true), "another landing");
 }

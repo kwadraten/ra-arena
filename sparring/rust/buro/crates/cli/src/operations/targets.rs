@@ -43,6 +43,48 @@ fn local_risk(foes: &[Sighting], p: Cell) -> i32 {
         .sum::<i32>()
         .min(300000)
 }
+/// Price a short mining interruption once, in the nearest working district.
+/// Income, unlike ore in the ground, depends on a live worker. A sighting
+/// heading out of the field can still guide reconnaissance, never this bid.
+fn disruption(t: &Turn, sites: &mut BTreeMap<Cell, Site>) {
+    if !t.policy.knobs.on("campaign-pressure") || t.intel.directive.local_pressure > 0 {
+        return;
+    }
+    for c in t
+        .intel
+        .knowledge
+        .contacts
+        .iter()
+        .filter(|c| {
+            c.seen == t.w.frame
+                && c.quality > 0
+                && c.health > 0
+                && !c.fixed
+                && t.book.has_role(&c.code, UnitRole::Miner)
+        })
+        .take(16)
+    {
+        let stats = t.book.get(&c.code, &c.category, 0, None);
+        let next = crate::memory::projected(c, t.w.frame, stats.speed).unwrap_or(c.cell);
+        let Some((_, site)) = sites
+            .iter_mut()
+            .filter(|(p, site)| {
+                site.stock > 0
+                    && p.d(t.w.home) > 16 * 16
+                    && p.d(c.cell) <= 9 * 9
+                    && p.d(next) <= 12 * 12
+            })
+            .min_by_key(|(p, _)| (p.d(c.cell), p.d(next), **p))
+        else {
+            continue;
+        };
+        // Two forecast intervals. Do not add an assumed kill, or multiply
+        // the same patrol's benefit by every truck queuing for this field.
+        let wage = crate::memory::mineral_yield(stats, c, t.book, t.map) * 192 / 900;
+        site.asset = site.asset.max(wage.clamp(0, i64::from(site.stock)) as i32);
+    }
+}
+
 fn zones(
     t: &Turn,
     m: &Investment,
@@ -113,6 +155,7 @@ fn zones(
             ));
         }
     }
+    disruption(t, &mut sites);
     sites
 }
 pub(super) struct Context<'a> {
@@ -291,6 +334,85 @@ pub(super) fn stage(
 mod tests {
     use super::*;
     use crate::{geography::Geography, rules::Book, strategic::Intel, tracking::Registry};
+
+    #[test]
+    fn only_the_live_workers_nearest_unclaimed_field_gets_one_income_bid() {
+        let v = json!({"tick":300,"frame":4800,"rally":[5,18],"units":[],"actions":[],"terrain":[],
+            "buildings":[{"id":"yard","type":"NACNST","category":"building","x":5,"y":18}],
+            "production":[],"enemies":[],"neutralBuildings":[]});
+        let w = World::read(&v).unwrap();
+        let map = Geography::default();
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n49=HARV\n[HARV]\nHarvester=yes\nStorage=20\nStrength=1000\nSpeed=4",
+        );
+        let ids = Registry::default().advance(&w, &book);
+        let mut intel = Intel::read(&w, &book, Default::default());
+        let mut worker = crate::memory::Contact::house("HARV", Cell(39, 18));
+        worker.fixed = false;
+        worker.category = "vehicle".into();
+        worker.seen = w.frame;
+        let field = Cell(40, 18);
+        let adjacent = Cell(44, 18);
+        for case in ["one", "two", "depleted", "old", "dead", "alarm", "home"] {
+            intel.knowledge.contacts = vec![worker.clone()];
+            intel.directive.local_pressure = i64::from(case == "alarm");
+            let contacts = &mut intel.knowledge.contacts;
+            match case {
+                "two" => contacts.push(worker.clone()),
+                "old" => contacts[0].seen -= 16,
+                "dead" => contacts[0].health = 0,
+                "home" => contacts[0].cell = w.home,
+                _ => {}
+            }
+            let t = Turn {
+                w: &w,
+                map: &map,
+                book: &book,
+                ids: &ids,
+                intel: &intel,
+                policy: Default::default(),
+            };
+            let mut sites = [field, adjacent, w.home]
+                .map(|p| {
+                    (
+                        p,
+                        Site {
+                            stock: 5000,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .into_iter()
+                .collect::<BTreeMap<_, _>>();
+            if case == "depleted" {
+                sites.get_mut(&field).unwrap().stock = 0;
+            }
+            disruption(&t, &mut sites);
+            let price = crate::memory::mineral_yield(
+                book.get("HARV", "vehicle", 0, None),
+                &worker,
+                &book,
+                &map,
+            ) * 192
+                / 900;
+            assert!(price > 0);
+            assert_eq!(
+                sites[&field].asset,
+                if matches!(case, "one" | "two") {
+                    price as i32
+                } else {
+                    0
+                },
+                "{case}"
+            );
+            assert_eq!(
+                sites[&adjacent].asset,
+                if case == "depleted" { price as i32 } else { 0 },
+                "{case}"
+            );
+            assert_eq!(sites[&w.home].asset, 0);
+        }
+    }
 
     #[test]
     fn failed_selector_cannot_fall_back_inside_the_yard_or_across_water() {

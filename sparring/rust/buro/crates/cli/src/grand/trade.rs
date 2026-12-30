@@ -30,6 +30,17 @@ impl Proposal {
     pub fn active(&self) -> bool {
         self.choice != Choice::Defend && self.goal.is_some()
     }
+    /// A race relies on eliminating the only remaining rival. Losing that
+    /// premise is different from a change in the estimated time advantage.
+    /// An empty search is not evidence that a particular house can survive.
+    fn finish_lost(&self, fresh: &Self) -> bool {
+        self.choice == Choice::Race
+            && fresh.trials > 0
+            && (fresh.balance.rivals != self.balance.rivals
+                || fresh.balance.short_game != self.balance.short_game
+                || fresh.owner == self.owner
+                    && (fresh.balance.rebuilding || fresh.balance.attack.clear.is_none()))
+    }
     pub fn diagnostic(&self) -> Value {
         let b = self.balance;
         let trial = |q: race::Estimate| {
@@ -106,7 +117,8 @@ impl Memory {
                     self.active = Some(p.clone());
                     return p;
                 }
-                if now.saturating_sub(self.since) < hold
+                if !prev.finish_lost(&raw)
+                    && now.saturating_sub(self.since) < hold
                     && Self::goal_alive(t, prev)
                     && let Some(p) = keep_held(self, prev)
                 {
@@ -134,7 +146,7 @@ impl Memory {
         let Some(prev) = previous.as_ref() else {
             return raw;
         };
-        if !Self::goal_alive(t, prev) {
+        if prev.finish_lost(&raw) || !Self::goal_alive(t, prev) {
             self.active = None;
             self.losing = None;
             self.flips = self.flips.saturating_add(1);
@@ -226,12 +238,7 @@ impl Piece<'_> {
         let mut arrive = travel / self.stats.speed.max(1);
         let slot = self.stats.selected(&o.stats)?;
         arrive += slot.flight(d.min(hit.range)).unwrap_or(0).clamp(0, 128);
-        let burst = i32::from(hit.burst.max(1));
-        Some(Salvo {
-            arrive: arrive.clamp(0, 60000) as u32,
-            damage: hit.damage.saturating_mul(burst).min(1_000_000) as u32,
-            reload: (hit.reload + 4 * (burst - 1)) as u32,
-        })
+        Some(crate::ballistics::sustained(hit, arrive))
     }
     fn threatens(self, other: Piece) -> u32 {
         let h = self.stats.hit(&other.stats);

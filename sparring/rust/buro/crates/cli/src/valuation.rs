@@ -1,7 +1,7 @@
 //! Capability-derived unit valuation shared by planners.
 //! Values come from weapon profiles and durability when the rule entry is
 //! complete; cost is only a fallback for rule-less/special entries.
-use crate::rules::{Effect, Stats};
+use crate::rules::Stats;
 use crate::strategic::price;
 use buro_search::SCALE;
 
@@ -22,16 +22,9 @@ pub fn air_dps(s: Stats) -> i32 {
     dense(s, true)
 }
 
-pub fn range(s: Stats, air: bool) -> i32 {
-    [s.primary, s.secondary]
-        .into_iter()
-        .filter(|w| {
-            w.effect == Effect::Damage
-                && w.base > 0
-                && w.reload > 0
-                && w.range > 0
-                && if air { w.air } else { w.ground }
-        })
+/// Maximum weapon reach rounded to whole map cells.
+pub fn range_cells(s: Stats, air: bool) -> i32 {
+    s.guns(air)
         .map(|w| (w.range + SCALE / 2) / SCALE)
         .max()
         .unwrap_or(0)
@@ -101,7 +94,7 @@ pub fn output(s: Stats, target: &Stats) -> i64 {
 }
 
 pub fn anti_air(s: Stats) -> (i32, i32) {
-    (air_dps(s), range(s, true))
+    (air_dps(s), range_cells(s, true))
 }
 
 #[cfg(test)]

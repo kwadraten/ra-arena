@@ -165,7 +165,7 @@ fn support<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
                 in_range,
                 drone,
                 e.stats.engineer || e.stats.spy,
-                eruption::erupts(&e.stats),
+                e.stats.deploys_radiation(),
                 Reverse(d),
                 e.priority(),
                 Reverse(p),

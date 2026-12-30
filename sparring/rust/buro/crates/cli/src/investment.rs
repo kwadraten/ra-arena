@@ -398,6 +398,9 @@ impl Investment {
             }
         }
         if turn.map.atlas.fields.is_empty() || turn.book.ore <= 0 {
+            // Chart retains unseen deposits. A published empty chart, however,
+            // cannot leave last turn's candidates in the economic planner.
+            self.reserve.live.clear();
             return;
         }
         let mines = w
@@ -1149,6 +1152,14 @@ impl Investment {
             j.mobile = true;
             j.actor = Some(actor);
             tasks.occupied.insert(actor);
+            if j.coast
+                && !j.returning
+                && !first
+                && crate::campaign::guard::stop_march(turn, u, j.goal)
+            {
+                j.goal = u.pos;
+                tasks.events.push("camp_contact");
+            }
             if !j.returning && w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0 {
                 self.destination = Some(j.goal);
             }
@@ -1205,7 +1216,11 @@ impl Investment {
                     && (!first || self.race.matches_yard(turn, *b))
             });
             if first {
-                self.race.finish(w.frame, arrived);
+                if arrived && self.race.depleted(turn) {
+                    self.race.cancel();
+                } else {
+                    self.race.finish(w.frame, arrived);
+                }
                 self.destination = None;
             }
             if arrived {
@@ -1251,10 +1266,19 @@ impl Investment {
                             <= weapon.range + e.stats.speed * (turn.book.builds + 48)
                     })
             }) {
+                tasks.deploying.claim_fold(b.pos);
                 tasks.events.push("mcv_wait_parasite");
                 return;
             }
-            out.push((251, Intent::Offered(a)));
+            if !tasks.deploying.request_transfer(b.pos) {
+                return;
+            }
+            let priority = if tasks.deploying.urgent(b.pos) {
+                255
+            } else {
+                251
+            };
+            out.push((priority, Intent::Offered(a)));
             if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) <= 1 {
                 self.destination = Some(j.goal);
             }
@@ -1427,9 +1451,18 @@ impl Investment {
                 }
                 if a["kind"] == "undeploy"
                     && let Some(j) = &mut self.transfer
+                    && !j.mobile
                     && j.yard == b.pos
                 {
-                    j.issued = Some(w.frame);
+                    if tasks.deploying.departing(b.pos) {
+                        j.issued = Some(w.frame);
+                    } else if tasks.deploying.fold_reserved(b.pos) {
+                        // A local retry won the budget while an older trip
+                        // was waiting for confirmation. It owns the new car.
+                        self.release_pack(w.frame);
+                        self.convoy.reset();
+                        self.reserve.planned = None;
+                    }
                 }
             }
         }

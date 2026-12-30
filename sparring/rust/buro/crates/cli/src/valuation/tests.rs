@@ -48,7 +48,7 @@ fn anti_air_is_profiled_separately_from_ground_fire() {
     assert!(ground_dps(apoc) > 0 && air_dps(apoc) > 0);
     assert_eq!(ground_dps(aa), 0);
     assert!(air_dps(aa) > 0);
-    assert!(range(aa, true) >= 7);
+    assert!(range_cells(aa, true) >= 7);
     assert_eq!(air_dps(gun), 0);
     assert!(anti_air(aa).0 > 0);
 }

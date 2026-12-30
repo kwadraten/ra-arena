@@ -174,8 +174,8 @@ impl Intel<'_> {
                         knowledge::tech_premium(TechPremium::ExtraPad)
                     });
                 }
-                if own.air > 0 && enemy.blockers > 0 && (aa(s) || target.outage) {
-                    gain = gain.max(if target.outage {
+                if own.air > 0 && enemy.blockers > 0 && (aa(s) || target.would_cut_power) {
+                    gain = gain.max(if target.would_cut_power {
                         knowledge::tech_premium(TechPremium::AirBlockerOutage)
                     } else {
                         knowledge::tech_premium(TechPremium::AirBlocker)

@@ -97,6 +97,21 @@ fn tech_capture_is_not_a_terminal_gate_but_mobile_base_is() {
 }
 
 fn memory_step(v: &Value, reg: &mut Registry, mem: &mut Memory, active_raw: bool) -> Proposal {
+    memory_with(v, reg, mem, |t| {
+        if active_raw {
+            search(t)
+        } else {
+            Proposal::default()
+        }
+    })
+}
+
+fn memory_with(
+    v: &Value,
+    reg: &mut Registry,
+    mem: &mut Memory,
+    latest: impl FnOnce(&Turn) -> Proposal,
+) -> Proposal {
     let w = World::read(v).unwrap();
     let b = book();
     let ids = reg.advance(&w, &b);
@@ -118,12 +133,112 @@ fn memory_step(v: &Value, reg: &mut Registry, mem: &mut Memory, active_raw: bool
         ids: &ids,
         policy,
     };
-    let raw = if active_raw {
-        search(&t)
-    } else {
-        Proposal::default()
-    };
-    mem.update(&t, raw)
+    mem.update(&t, latest(&t))
+}
+
+#[test]
+fn a_visible_escaping_mcv_revokes_a_held_finish_until_the_field_is_clear() {
+    let mut v = scene();
+    let mut reg = Registry::default();
+    let mut mem = Memory::default();
+    let start = memory_step(&v, &mut reg, &mut mem, true);
+    assert_eq!(start.choice, Choice::Race);
+    v["frame"] = json!(1616);
+    v["tick"] = json!(101);
+    v["enemies"].as_array_mut().unwrap().push(json!({
+        "id":"remote","x":94,"y":40,"health":100,
+        "category":"vehicle","owner":"red","type":"SMCV"
+    }));
+    let cancelled = memory_with(&v, &mut reg, &mut mem, |t| {
+        let raw = search(t);
+        assert!(Memory::goal_alive(t, &start));
+        assert_eq!(raw.owner, start.owner);
+        assert_eq!(raw.balance.attack.clear, None);
+        assert_eq!(raw.choice, Choice::Defend);
+        raw
+    });
+    assert!(!cancelled.active(), "{cancelled:?}");
+    assert_eq!((mem.exits, mem.held), (1, 0));
+
+    v["frame"] = json!(1632);
+    v["tick"] = json!(102);
+    v["enemies"].as_array_mut().unwrap().pop();
+    let resumed = memory_step(&v, &mut reg, &mut mem, true);
+    assert_eq!(resumed.choice, Choice::Race);
+    assert_eq!(resumed.since, 1632);
+    assert_eq!((mem.flips, mem.entries, mem.exits), (3, 2, 1));
+}
+
+#[test]
+fn a_narrower_timing_margin_alone_still_gets_the_hold() {
+    let mut v = scene();
+    let mut reg = Registry::default();
+    let mut mem = Memory::default();
+    assert_eq!(
+        memory_step(&v, &mut reg, &mut mem, true).choice,
+        Choice::Race
+    );
+    v["frame"] = json!(1616);
+    v["tick"] = json!(101);
+    let held = memory_with(&v, &mut reg, &mut mem, |t| {
+        let mut raw = search(t);
+        assert!(raw.balance.attack.clear.is_some());
+        raw.balance.uncertainty = race::HORIZON;
+        raw.choice = raw.balance.choice();
+        assert_eq!(raw.choice, Choice::Defend);
+        raw
+    });
+    assert!(held.held && held.active(), "{held:?}");
+    assert_eq!((held.since, mem.exits, mem.held), (1600, 0, 1));
+}
+
+#[test]
+fn fresh_survivor_evidence_is_scoped_to_the_current_race() {
+    let start = proposal(&scene(), Some(true), 1, false);
+    assert_eq!(start.choice, Choice::Race);
+    assert!(!start.finish_lost(&Proposal::default()));
+    let mut fresh = start.clone();
+    fresh.balance.rebuilding = true;
+    assert!(start.finish_lost(&fresh));
+    fresh.owner = "green".into();
+    assert!(!start.finish_lost(&fresh), "another house's factory");
+    fresh.balance.rivals = 2;
+    assert!(start.finish_lost(&fresh));
+    fresh.balance.rivals = 1;
+    fresh.balance.short_game = Some(false);
+    assert!(start.finish_lost(&fresh));
+    fresh.choice = Choice::Exchange;
+    assert!(!fresh.finish_lost(&start), "ordinary exchange");
+}
+
+#[test]
+fn losing_the_finish_can_leave_a_viable_production_exchange() {
+    let mut v = scene();
+    let mut reg = Registry::default();
+    let mut mem = Memory::default();
+    assert_eq!(
+        memory_step(&v, &mut reg, &mut mem, true).choice,
+        Choice::Race
+    );
+    v["frame"] = json!(1616);
+    v["tick"] = json!(101);
+    let exchange = memory_with(&v, &mut reg, &mut mem, |t| {
+        let mut raw = search(t);
+        let b = &mut raw.balance;
+        b.attack.clear = None;
+        b.fallback = true;
+        b.relief = None;
+        b.attack.value = 5000;
+        b.threat.value = 1500;
+        b.attack.first_at = Some(128);
+        b.threat.first_at = Some(240);
+        raw.choice = b.choice();
+        assert_eq!(raw.choice, Choice::Exchange, "{raw:?}");
+        raw
+    });
+    assert_eq!(exchange.choice, Choice::Exchange);
+    assert!(!exchange.held);
+    assert_eq!((exchange.since, mem.flips), (1616, 2));
 }
 
 #[test]

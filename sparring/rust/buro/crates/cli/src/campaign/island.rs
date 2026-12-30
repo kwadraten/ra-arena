@@ -8,12 +8,79 @@ use crate::{
     world::Cell,
 };
 
-/// Whether the seats are parted by water and the chain is the plan.
+/// A heading belongs to one unambiguous, current sighting. Ship aliases
+/// and positions projected through fog do not establish a course.
+pub(crate) fn ferry_course(t: &Turn, e: &crate::strategic::Target) -> Option<Cell> {
+    if !crate::knowledge::TRANSPORT_CODES.contains(&e.object.code)
+        || !t.policy.knobs.on("beach-watch")
+    {
+        return None;
+    }
+    let track = t.intel.knowledge.current_track(*e, t.w.frame)?;
+    crate::memory::projected(track, t.w.frame, e.stats.speed)
+}
+
+/// Within 30 degrees of direct approach. A crossing or a turn away cannot
+/// qualify on distance alone.
+pub(crate) fn closing_on(p: Cell, next: Cell, at: Cell) -> bool {
+    let (range, step, future) = (
+        i64::from(p.d(at)),
+        i64::from(p.d(next)),
+        i64::from(next.d(at)),
+    );
+    let dot2 = range + step - future;
+    future < range && dot2 * dot2 >= 3 * range * step
+}
+
+/// Where a currently visible ferry is closing on our shore. A hypothesis
+/// in the fog may warrant another look but cannot call defenders. No enemy
+/// manifest is available, so this only extends the local warning window.
+pub(crate) fn approach(t: &Turn, e: &crate::strategic::Target) -> Option<Cell> {
+    use crate::rules::Kind;
+    let next = ferry_course(t, e)?;
+    let p = e.center();
+    t.w.bases
+        .iter()
+        .filter(|b| {
+            p.d(b.pos) <= 22 * 22
+                && next.d(b.pos) <= 17 * 17
+                && closing_on(p, next, b.pos)
+                && b.hp != Some(0)
+                && t.map.land_reachable(b.pos)
+                && matches!(
+                    t.book.kind(b.code),
+                    Kind::ConYard
+                        | Kind::Factory
+                        | Kind::Refinery
+                        | Kind::Power
+                        | Kind::Barracks
+                        | Kind::Lab
+                        | Kind::Oil
+                )
+        })
+        .map(|b| b.pos)
+        .min_by_key(|at| (next.d(*at), *at))
+}
+
+/// Separate the need to cross water from the choice of shipyard planner.
+/// An offshore-only opening needs the same protection while the ground
+/// survey is incomplete. It grants no transport, purchase or capture rights.
+pub(crate) fn crossing(t: &Turn) -> bool {
+    t.policy.maritime()
+        && (t.policy.sealed
+            || t.intel.directive.opening == Opening::Island
+            || t.intel.directive.operation.cut_off()
+            || t.policy.megawealth()
+                && !t.map.atlas.islets.is_empty()
+                && t.map.atlas.wells.is_empty()
+                && t.w
+                    .count_codes(t.book.codes_of_kind(crate::rules::Kind::Oil))
+                    == 0)
+}
+
+/// The oil economy keeps its own buyer even when separated by water.
 pub(crate) fn active(t: &Turn) -> bool {
-    t.policy.knobs.on("sea-chain")
-        && t.policy.maritime()
-        && !t.policy.megawealth()
-        && (t.intel.directive.opening == Opening::Island || t.intel.directive.operation.cut_off())
+    t.policy.knobs.on("sea-chain") && !t.policy.megawealth() && crossing(t)
 }
 
 /// Only one buyer is allowed to plan the main fleet. Outside this chain

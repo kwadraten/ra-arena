@@ -1,8 +1,9 @@
 //! Submarines hold the water. A missile ship is valuable precisely because
 //! it can reach past a shore battery without entering that battery's range.
 use super::{
-    bombard::{attack, battery_memory, chart, in_range, known, position, shell, stand, strike},
-    busy, pack, survey, water,
+    available,
+    bombard::{battery_memory, chart, in_range, known, position, shell, stand, strike},
+    pack, survey, water,
 };
 use crate::{
     combat::{Activity, Turn},
@@ -91,7 +92,9 @@ pub(super) fn plan<'a>(
         .ids
         .units
         .iter()
-        .filter(|(id, u)| matches!(u.code, "SUB" | "DRED" | "HYD") && !busy(**id, **u, tasks, out))
+        .filter(|(id, u)| {
+            matches!(u.code, "SUB" | "DRED" | "HYD") && available(**id, **u, tasks, out)
+        })
         .map(|(&id, &u)| (id, u))
         .collect::<Vec<_>>();
     if ships.is_empty() {
@@ -197,18 +200,12 @@ pub(super) fn plan<'a>(
             tasks.occupied.insert(id);
             let convoy = lead.filter(|_| Some(id) != sentry);
             let cover = convoy.unwrap_or(dock);
-            if let Some(e) = t
-                .intel
-                .targets
-                .iter()
-                .filter(|e| {
-                    e.enemy
-                        && super::landing::COMMANDOS.contains(&e.object.code)
-                        && (e.center().d(cover) < 19 * 19 || e.center().d(u.pos) <= 10 * 10)
-                })
-                .min_by_key(|e| (e.center().d(u.pos), e.center()))
-                && attack(t, u, e, out)
-            {
+            if super::beach::intercept(t, u, out, |e| {
+                let d = u.pos.d(e.center());
+                (super::landing::COMMANDOS.contains(&e.object.code)
+                    && (e.center().d(cover) < 19 * 19 || d <= 10 * 10))
+                    .then_some(d)
+            }) {
                 tasks.events.push("coast_intercept");
                 continue;
             }

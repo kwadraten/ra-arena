@@ -1506,3 +1506,75 @@ fn a_reloading_leader_can_wait_only_until_its_next_shot_is_ready() {
         assert_eq!(wait.is_some(), waiting, "ready {ready}");
     }
 }
+
+#[test]
+fn a_static_siege_keeps_the_same_plan_and_accounting_as_four_full_rollouts() {
+    let (mut b, mut c) = crowded(13, 2, 0);
+    let n = b.actors.len();
+    for j in b.friendly..n {
+        b.actors[j].mobile = false;
+        b.actors[j].speed = 0;
+        b.hits[j * n..(j + 1) * n].fill(Hit::default());
+        c.flight.push((0, j, 14));
+    }
+    c.weights = [1, 7, 5, 2];
+    c.turning.push(1);
+    c.drives.push(Drive {
+        actor: 1,
+        rot: 4,
+        latest: 16,
+        ..Drive::default()
+    });
+    c.cadence.push(Cadence::Ordered {
+        actor: 0,
+        ready: 96,
+    });
+    for (nodes, multi) in [(1, true), (28, false), (42, true)] {
+        c.multistep = multi;
+        let cfg = Budget {
+            nodes,
+            ..Budget::default()
+        };
+        let mut e = Evidence::new(&b, &c).unwrap();
+        assert!(e.fixed_pairs);
+        let paired = engine::run(&e, cfg).unwrap();
+        e.fixed_pairs = false;
+        let full = engine::run(&e, cfg).unwrap();
+        assert_eq!(paired, full, "nodes={nodes}, multi={multi}");
+        assert_eq!(paired.stats.branches, paired.decision.nodes * 4);
+    }
+}
+
+#[test]
+fn a_mobile_or_armed_contact_or_a_control_link_restores_independent_replies() {
+    let mut b = battle(2, 1);
+    let mut c = Context {
+        flight: vec![(0, 2, 4)],
+        ..Context::default()
+    };
+    weapon(&mut b, 0, 2, 10);
+    let paired = |b: &Battle, c: &Context| Evidence::new(b, c).unwrap().fixed_pairs;
+    assert!(paired(&b, &c));
+    b.actors[2].speed = 12;
+    b.actors[2].mobile = true;
+    assert!(!paired(&b, &c));
+    b.actors[2].mobile = false;
+    b.actors[2].speed = 0;
+    weapon(&mut b, 2, 0, 10).no_auto = true;
+    assert!(!paired(&b, &c));
+    b.hits[6] = Hit::default();
+    c.links.push(Link {
+        controller: 0,
+        subject: 1,
+        limit: 0,
+    });
+    assert!(!paired(&b, &c));
+    c.links.clear();
+    c.controls.push(cc(0, 2));
+    assert!(!paired(&b, &c));
+    c.controls.clear();
+    c.weights[1] = 0;
+    assert!(!paired(&b, &c));
+    c.weights[1] = 4;
+    assert!(paired(&b, &c));
+}

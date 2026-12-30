@@ -1,6 +1,9 @@
 //! Shared structure geometry and shot-timing primitives.
 //! Values are planning estimates only, never command permissions.
-use crate::world::Cell;
+use crate::{
+    rules::Stats,
+    world::{Cell, Object},
+};
 use buro_search::SCALE;
 
 /// Cell containing the center of the foundation. Range tests keep the
@@ -46,8 +49,52 @@ pub fn approach_delay(gap: i32, speed: i32) -> i32 {
     (gap + speed.max(1) - 1) / speed.max(1)
 }
 
+/// Lower bound to enter a weapon's firing band in open terrain. A stationary
+/// unit outside the band cannot make the shot by waiting.
+pub(crate) fn closing(distance: i32, min: i32, range: i32, speed: i32) -> Option<i32> {
+    let gap = (distance - range).max(min - distance).max(0);
+    (gap == 0 || speed > 0).then(|| approach_delay(gap, speed))
+}
+
+/// A negative readiness bit has no timer. Use half a reload as the estimate.
+/// Unknown readiness stays optimistic, while an observed empty magazine
+/// cannot promise any shot. Movement and reloading run concurrently.
+pub(crate) fn opening(u: Object, s: &Stats, travel: i32, reload: i32) -> Option<i32> {
+    if s.ammo > 0 && u.raw["ammo"].as_i64() == Some(0) {
+        return None;
+    }
+    let remaining = if u.raw["weaponReady"] == false {
+        reload.max(0) / 2
+    } else {
+        0
+    };
+    Some(travel.max(remaining))
+}
+
+/// First possible direct ground shot. A specific visible defender can
+/// restrict this bound further via Stats::hit.
+pub(crate) fn ground_opening(u: Object, s: &Stats, distance: i32) -> Option<i32> {
+    s.guns(false)
+        .filter_map(|w| {
+            let travel = closing(distance, w.min, w.range, s.speed)?;
+            opening(u, s, travel, s.reload(w))
+        })
+        .min()
+}
+
 pub fn aim_delay(inviso: bool) -> i32 {
     if inviso { 16 } else { 32 }
+}
+
+/// The two strategic siege estimates use the same volley size and cycle.
+/// Callers own movement and aim, expressed relative to this observation.
+pub(crate) fn sustained(hit: buro_search::Hit, arrive: i32) -> buro_strategy::race::Salvo {
+    let burst = i32::from(hit.burst.max(1));
+    buro_strategy::race::Salvo {
+        arrive: arrive.clamp(0, 60_000) as u32,
+        damage: hit.damage.saturating_mul(burst).clamp(0, 1_000_000) as u32,
+        reload: hit.reload.saturating_add(4 * (burst - 1)).max(0) as u32,
+    }
 }
 
 #[cfg(test)]

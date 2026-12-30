@@ -185,7 +185,7 @@ fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
     })
 }
 
-// 地图只提供侦察目的地。招聘还需要本步可见的中立油井和陆路入口。
+// 陆路招聘还需要本步可见的中立油井和已勘明的入口。
 fn hire_site(
     w: &crate::world::World,
     book: &crate::rules::Book,
@@ -267,6 +267,9 @@ impl Claims {
         }
         let local = home_oil_opening(t);
         let wealth = t.policy.megawealth();
+        // Only a pilot actually waiting at the pier can fund one survey.
+        // The page gives a destination, never an owner or a capture order.
+        let survey = lift.filter(|site| wealth && t.map.atlas.islets.contains(site));
         let mut sites: Vec<Cell> = t
             .map
             .atlas
@@ -299,6 +302,7 @@ impl Claims {
                 }
             }
         } else if t.policy.maritime() {
+            sites.extend(survey);
             if wealth || t.map.has_observed_terrain(w.home) {
                 for e in w.targets.values() {
                     if !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil {
@@ -349,6 +353,7 @@ impl Claims {
             return captured;
         };
         let mut hireable = BTreeSet::new();
+        let mut passage = false;
         let mut lots = Vec::new();
         for site in sites.into_iter().take(32) {
             if w.bases
@@ -367,14 +372,20 @@ impl Claims {
                 continue;
             }
             if let Some(lot) = prospect(t, site, stats, !self.spent.contains(&site)) {
+                let path = t.map.has_terrain() || t.map.has_observed_terrain(w.home);
                 let live = wealth
                     && !self.confirmed.contains_key(&site)
                     && hire_site(
                         w,
                         t.book,
                         site,
-                        t.map.has_terrain() && t.map.land_reachable(lot.door),
+                        path && t.map.walk(lot.door) && t.map.land_reachable(lot.door),
                     );
+                if survey == Some(site) && !self.confirmed.contains_key(&site) && !live {
+                    passage = true;
+                    // Only the pilot can move the hired rider to this island.
+                    continue;
+                }
                 if live {
                     hireable.insert(site);
                 }
@@ -390,7 +401,7 @@ impl Claims {
         }
         self.running
             .retain(|_, j| lots.iter().any(|l| l.site == j.site));
-        if lots.is_empty() {
+        if lots.is_empty() && !passage {
             self.escort = Default::default();
             return captured;
         }
@@ -399,7 +410,7 @@ impl Claims {
         // Count the jobs a new hire could actually reach. A pilot can ask
         // for one more man for the current trip, even without a working port.
         let jobs = if wealth {
-            hireable.len()
+            hireable.len().max(usize::from(passage))
         } else if island {
             lots.iter()
                 .filter(|l| l.on_home(t) || Some(l.site) == lift)

@@ -4,7 +4,7 @@
 use super::*;
 
 /// Leptons per frame from which on a walker is a dog. Riflemen make ten.
-const DOG: i32 = 15;
+pub(super) const DOG: i32 = 15;
 /// Dogs that may be lost on the way. The rival's own dogs guard his yard.
 const TRIES: usize = 2;
 /// Later the usual scouts have had their turn.
@@ -71,7 +71,7 @@ impl Glance {
     }
 }
 
-fn goal(t: &Turn) -> Option<Cell> {
+pub(super) fn goal(t: &Turn) -> Option<Cell> {
     if !t.policy.knobs.on("first-look")
         || t.policy.maritime()
         || t.w.multiple_rivals()

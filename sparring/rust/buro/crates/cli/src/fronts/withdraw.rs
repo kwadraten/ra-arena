@@ -26,10 +26,13 @@ struct Flight {
     active: u32,
     until: u32,
     refuge: Option<Cell>,
-    independent: bool,
+    source: Source,
 }
-fn valuation_fire(s: Stats) -> bool {
-    (s.primary.ground && s.primary.base > 0) || (s.secondary.ground && s.secondary.base > 0)
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Column,
+    Isolated,
+    Post,
 }
 fn shield(t: &Turn, p: Cell) -> i32 {
     t.w.bases
@@ -38,7 +41,7 @@ fn shield(t: &Turn, p: Cell) -> i32 {
         .take(24)
         .map(|&o| {
             let s = t.book.profile(o);
-            if valuation_fire(s) && (!s.powered || t.w.surplus.is_some_and(|z| z >= 0)) {
+            if s.armed_on_ground() && (!s.powered || t.w.surplus.is_some_and(|z| z >= 0)) {
                 crate::valuation::strength(s, o.hp.unwrap_or(100)).min(2500)
             } else {
                 0
@@ -61,10 +64,59 @@ pub(super) fn exposed(t: &Turn, p: Cell, subject: Stats) -> i32 {
         })
         .sum()
 }
-fn protect(t: &Turn, m: &Member) -> Option<(Cell, Cell)> {
-    site_response(t, m.u, m.s)
-}
 pub(crate) fn site_response(t: &Turn, u: Object, s: Stats) -> Option<(Cell, Cell)> {
+    fallback_response(t, u, s, None)
+}
+
+fn threatened(b: Object, facility: Stats, e: &Target) -> bool {
+    let p = e.center();
+    let h = e.stats.hit(&facility);
+    h.damage > 0
+        && point(b.pos).distance(point(p)) <= h.range + 2 * SCALE + e.stats.speed.clamp(0, 32) * 32
+        || (e.stats.engineer || e.stats.demolition) && b.pos.d(p) <= 36
+}
+
+/// Giving ground under superior fire is conditional on a real, safer
+/// duplicate. Losing the backup revokes permission even while regrouping.
+pub(crate) fn may_yield(t: &Turn, post: Object, threat: &Target, goal: Option<Cell>) -> bool {
+    let Some(rear) = goal else {
+        return false;
+    };
+    if !t.policy.knobs.on("post-fallback")
+        || !matches!(t.book.kind(post.code), Kind::Refinery | Kind::Factory)
+        || threat.stats.engineer
+        || threat.stats.demolition
+        || rear.d(threat.center()) <= post.pos.d(threat.center())
+    {
+        return false;
+    }
+    t.w.bases
+        .iter()
+        .copied()
+        .filter(|b| {
+            b.code == post.code
+                && b.pos.d(post.pos) > 100
+                && b.pos.d(rear) < b.pos.d(post.pos)
+                && b.hp.is_some_and(|hp| hp >= 60)
+                && b.raw["online"] == true
+                && b.raw["underConstruction"] == false
+        })
+        .take(8)
+        .any(|b| {
+            let facility = t.book.profile(b);
+            !t.intel
+                .targets
+                .iter()
+                .any(|e| e.enemy && e.center().d(b.pos) <= 576 && threatened(b, facility, e))
+        })
+}
+
+pub(crate) fn fallback_response(
+    t: &Turn,
+    u: Object,
+    s: Stats,
+    goal: Option<Cell>,
+) -> Option<(Cell, Cell)> {
     // A local fallback can expose the very asset the group exists to
     // support. Recheck live shots independently of an old role or alias.
     let mut best = None;
@@ -89,15 +141,11 @@ pub(crate) fn site_response(t: &Turn, u: Object, s: Stats) -> Option<(Cell, Cell
             .take(48)
         {
             let p = e.center();
-            let h = e.stats.hit(&facility);
-            let threat = h.damage > 0
-                && point(b.pos).distance(point(p))
-                    <= h.range + 2 * SCALE + e.stats.speed.clamp(0, 32) * 32
-                || (e.stats.engineer || e.stats.demolition) && b.pos.d(p) <= 36;
             let answer = s.hit(&e.stats);
-            if !threat
+            if !threatened(b, facility, e)
                 || answer.damage <= 0
                 || point(u.pos).distance(point(p)) > answer.range + 8 * SCALE
+                || may_yield(t, b, e, goal)
             {
                 continue;
             }
@@ -160,7 +208,7 @@ impl Retreat {
         id: u32,
         goal: Cell,
         members: impl IntoIterator<Item = Actor>,
-        independent: bool,
+        source: Source,
     ) {
         if !t.map.atlas.inside(goal) {
             return;
@@ -201,7 +249,7 @@ impl Retreat {
             .filter(|u| u.pos.d(center) <= 144 && crate::operations::is_ours(t, **u))
             .filter_map(|&u| {
                 let s = t.book.profile(u);
-                (valuation_fire(s) && !s.air && !s.aircraft && !s.naval)
+                (s.armed_on_ground() && !s.air && !s.aircraft && !s.naval)
                     .then(|| crate::valuation::strength(s, u.hp.unwrap_or(100)).min(10000))
             })
             .sum::<i32>();
@@ -217,27 +265,41 @@ impl Retreat {
             active: t.w.frame,
             until: t.w.frame.saturating_add(MAX_REST),
             refuge: None,
-            independent,
+            source,
         });
     }
+    #[cfg(test)]
     pub fn observe(&mut self, t: &Turn, a: &Activity) {
+        self.collect(t, a, &Default::default());
+    }
+    fn collect(&mut self, t: &Turn, a: &Activity, orders: &crate::execute::Dispatch) {
         if !t.policy.knobs.on("disengage") {
             return;
         }
         // A strike group may be formed from several front groups. Its
         // explicit participants remain authoritative when local planning
         // has reassigned or already put a member on Withdraw.
-        let mut directed = BTreeMap::<Cell, (u32, Vec<Actor>)>::new();
+        let mut directed = BTreeMap::<(Cell, Source), (u32, Vec<Actor>)>::new();
         for (&actor, &goal) in &a.breaking_goals {
+            use crate::execute::Issued;
+            let source = match (a.guard_steps.get(&actor), orders.get(&actor)) {
+                (None, _) => Source::Column,
+                (Some(Some(step)), Some(Issued::March(p, false) | Issued::Move(p)))
+                    if p == step =>
+                {
+                    Source::Post
+                }
+                _ => continue,
+            };
             let id = a.assignments.get(&actor).and_then(|o| o.group).unwrap_or(0);
             directed
-                .entry(goal)
+                .entry((goal, source))
                 .or_insert_with(|| (id, Vec::new()))
                 .1
                 .push(actor);
         }
-        for (goal, (id, members)) in directed.into_iter().take(MAX_GROUPS) {
-            self.begin(t, id, goal, members, false);
+        for ((goal, source), (id, members)) in directed.into_iter().take(MAX_GROUPS) {
+            self.begin(t, id, goal, members, source);
         }
         for (&id, &goal) in a.breaks.iter().take(MAX_GROUPS) {
             let members = a
@@ -252,11 +314,11 @@ impl Retreat {
                                 && !a.occupied.contains(k))
                 })
                 .map(|(&k, _)| k);
-            self.begin(t, id, goal, members, false);
+            self.begin(t, id, goal, members, Source::Column);
         }
     }
     pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &crate::execute::Dispatch) {
-        self.observe(t, a);
+        self.collect(t, a, orders);
         if !t.policy.knobs.on("disengage") {
             return;
         }
@@ -343,7 +405,17 @@ impl Retreat {
             }
         }
         for (group, _, goal, seats) in groups.into_iter().take(MAX_GROUPS) {
-            self.begin(t, group, goal, seats, isolated);
+            self.begin(
+                t,
+                group,
+                goal,
+                seats,
+                if isolated {
+                    Source::Isolated
+                } else {
+                    Source::Column
+                },
+            );
         }
     }
 
@@ -418,7 +490,9 @@ impl Retreat {
             });
             for m in members.iter().filter(|m| active.contains(&m.id)) {
                 let o = a.assignments.get(&m.id);
-                if let Some((post, target)) = protect(t, m) {
+                let goal = (f.source == Source::Post && now.saturating_sub(f.since) < MIN_REST)
+                    .then_some(f.goal);
+                if let Some((post, target)) = fallback_response(t, m.u, m.s, goal) {
                     if o.is_none_or(|job| job.role != Role::Intercept) {
                         let mut job = Assignment::new(
                             Role::Intercept,
@@ -524,7 +598,7 @@ impl Retreat {
                 .iter()
                 .filter(|m| {
                     m.u.pos.d(at) <= 64
-                        && valuation_fire(m.s)
+                        && m.s.armed_on_ground()
                         && (!returning.contains(&m.id) || f.roster.contains_key(&m.id))
                         && crate::operations::is_ours(t, m.u)
                 })
@@ -555,7 +629,7 @@ impl Retreat {
                 a.assignments.insert(m.id, order);
             }
             a.events.push("column_breakoff_held");
-            if f.independent {
+            if f.source == Source::Isolated {
                 a.events.push("column_campaign_return");
             }
             true

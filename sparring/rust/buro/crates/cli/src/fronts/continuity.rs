@@ -3,9 +3,75 @@
 use super::*;
 use crate::{
     execute::{Dispatch, Issued, ledger::Verdict, paths::Sent},
-    navigation::Navigation,
+    navigation::{Navigation, RouteKind, RouteStatus},
 };
 use std::collections::BTreeSet;
+
+impl Route {
+    /// Retry only an accepted, unchanged order. A delivered first bend
+    /// takes the normal actor channel and cannot change the assignment.
+    pub(super) fn resume(
+        &self,
+        t: &Turn,
+        a: &Activity,
+        nav: &mut Navigation,
+        u: Object,
+        job: Assignment,
+        at: Cell,
+    ) -> Option<Cell> {
+        if !t.policy.knobs.on("maintain-move")
+            || self.next != Some(at)
+            || self.mission.role != job.role
+            || self.mission.group != job.group
+            || self.mission.lane != job.lane
+            || self.mission.goal != job.goal
+            || self.mission.station != job.station
+            || !matches!(
+                job.role,
+                Role::Rally | Role::Cover | Role::Patrol | Role::Blockade | Role::Advance
+            )
+            || job.escort()
+            || job.hard_trade
+            || job.bypass
+            || u.category != "vehicle"
+            || !text(u.raw, "target").is_empty()
+            || t.ids.elapsed != 16
+        {
+            return Some(at);
+        }
+        let id = t.ids.id(u);
+        let Some(&(from, _, _)) = t.ids.previous.get(&id) else {
+            return Some(at);
+        };
+        let since = t.w.frame.saturating_sub(self.sent.max(self.progress));
+        // The engine can be taking a valid detour off our straight line.
+        // The public destination alone does not prove motion.
+        if job.role != Role::Advance && u.moving_to(at) && from != u.pos {
+            return None;
+        }
+        if since < 96 || from != u.pos {
+            return Some(at);
+        }
+        // Retry once more after three decisions if a narrow crossing
+        // clears. The normal 192-frame deadline still releases the route.
+        if since % 48 >= 16 {
+            return None;
+        }
+        let next = nav.route(t, u, at, RouteKind::Recovery);
+        match (next, nav.last) {
+            (None, RouteStatus::Blocked | RouteStatus::Arrived) => None,
+            (Some(p), _) if p != at => (t.map.in_playfield(p)
+                && !t.map.wall(p)
+                && !t.map.obstruction(p)
+                && !t.w.units.iter().any(|v| v.pos == p)
+                && nav.clear_leg(t, u, u.pos, p)
+                && !a.paths.iter().any(|v| v.crossing(u.pos, p).is_some()))
+            .then_some(p),
+            // Unknown ground or a spent budget cannot prove a blockage.
+            _ => Some(at),
+        }
+    }
+}
 
 struct Journey {
     mission: Assignment,

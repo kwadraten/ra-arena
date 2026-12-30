@@ -1,7 +1,12 @@
 use super::*;
+#[cfg(test)]
+mod availability;
+mod recruit;
+mod watch;
 
 /// Scouts from this score on are twice as fast as riflemen.
 const QUICK: i32 = 600;
+const REVISIT: u32 = 1_101;
 
 pub(super) fn score(t: &Turn, code: &str, category: &str) -> Option<i32> {
     let s = t.book.get(code, category, 0, None);
@@ -17,7 +22,7 @@ pub(super) fn score(t: &Turn, code: &str, category: &str) -> Option<i32> {
         || t.book.has_role(code, UnitRole::Miner)
         || s.building
         || s.armor >= 5
-        || s.air && s.seats > 0
+        || !Member::scout_role(code, s)
     {
         return None;
     }
@@ -70,7 +75,7 @@ fn demand(t: &Turn) -> usize {
         .atlas
         .fields
         .iter()
-        .filter(|f| f.pos.d(t.w.home) > 256 && g.unscouted(f.pos, t.w.frame, 1101));
+        .filter(|f| f.pos.d(t.w.home) > 256 && g.unscouted(f.pos, t.w.frame, REVISIT));
     let unvisited = candidates.by_ref().take(4).count();
     if rushing(t) && (n || t.intel.directive.scout.is_some() || unvisited > 0) {
         return t
@@ -96,19 +101,48 @@ fn demand(t: &Turn) -> usize {
     }
 }
 
-pub(crate) fn request(t: &Turn) -> Option<(u8, String)> {
+fn rank(t: &Turn, u: Object) -> Option<i32> {
+    if u.hp.is_some_and(|hp| hp <= 30) {
+        return None;
+    }
+    score(t, u.code, u.category)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScoutBid {
+    Ordinary,
+    Vacancy,
+    Advance,
+}
+
+pub(crate) struct Recruitment {
+    pub bid: (u8, String),
+    pub kind: ScoutBid,
+}
+
+pub(crate) fn request(
+    t: &Turn,
+    a: &Activity,
+    production: &crate::production::Production,
+    danger: bool,
+) -> Option<Recruitment> {
     let w = t.w;
     let required = demand(t);
     let rush = rushing(t);
     let hunt = hunting(t);
-    if required == 0
-        || w.cash.unwrap_or(0) < 600
+    if w.cash.unwrap_or(0) < 600
         || (!rush
             && !hunt
             && w.frame > 2400
             && (t.intel.directive.local_pressure > 900 || w.cash.unwrap_or(0) < 1600))
     {
         return None;
+    }
+    if required == 0 {
+        return recruit::spare(t, a, production, danger, true).map(|bid| Recruitment {
+            bid,
+            kind: ScoutBid::Vacancy,
+        });
     }
     // Riflemen could scout as well, but they need twice the time.
     let slow = |s: i32| hunt && s < QUICK;
@@ -122,10 +156,18 @@ pub(crate) fn request(t: &Turn) -> Option<(u8, String)> {
             && t.policy.knobs.on("security")
             && w.frame > 1400,
     );
-    if current >= required + spares
-        || list(w.view, "production")
-            .iter()
-            .any(|q| score(t, text(q, "type"), text(q, "category")).is_some_and(|s| !slow(s)))
+    // The nominal count already includes any retained sentries. If the
+    // opening quota is filled, check for one actual departure, without
+    // subtracting the insurance post again or pooling its owner twice.
+    if current >= required + spares {
+        return recruit::spare(t, a, production, danger, false).map(|bid| Recruitment {
+            bid,
+            kind: ScoutBid::Vacancy,
+        });
+    }
+    if list(w.view, "production")
+        .iter()
+        .any(|q| score(t, text(q, "type"), text(q, "category")).is_some_and(|s| !slow(s)))
     {
         return None;
     }
@@ -144,6 +186,7 @@ pub(crate) fn request(t: &Turn) -> Option<(u8, String)> {
             Some((rank, code))
         })
         .max_by_key(|(rank, code)| (*rank, std::cmp::Reverse(*code)))
+        .filter(|(_, code)| !production.requested(code))
         .map(|(_, code)| {
             (
                 // Above the soldiers of the opening, which share the queue.
@@ -156,6 +199,19 @@ pub(crate) fn request(t: &Turn) -> Option<(u8, String)> {
                 },
                 code.to_owned(),
             )
+        })
+        .map(|bid| {
+            if !danger && recruit::leads(t, a, production, &bid.1) {
+                Recruitment {
+                    bid: (249, bid.1),
+                    kind: ScoutBid::Advance,
+                }
+            } else {
+                Recruitment {
+                    bid,
+                    kind: ScoutBid::Ordinary,
+                }
+            }
         })
 }
 impl Commander {
@@ -180,6 +236,18 @@ impl Commander {
             let spare = members.iter().filter(|m| m.core()).count() / 6;
             n = n.max(entries.len().min(1 + spare));
         }
+        // A second question can employ a spare observer but cannot claim
+        // a defender or enlarge the heavy column.
+        let current = n;
+        let probes = &t.intel.knowledge.probes;
+        if !probes.is_empty()
+            && !hunting(t)
+            && t.policy.knobs.on("scouting")
+            && t.policy.knobs.on("pickets")
+            && t.intel.directive.local_pressure == 0
+        {
+            n = n.max(probes.len().min(2));
+        }
         if n == 0 {
             return;
         }
@@ -187,10 +255,10 @@ impl Commander {
             .iter()
             .filter_map(|m| {
                 let u = m.u;
-                if a.assignments.contains_key(&m.id) || u.hp.is_some_and(|hp| hp <= 30) {
+                if a.assignments.contains_key(&m.id) {
                     return None;
                 }
-                let score = score(t, u.code, u.category)?;
+                let score = rank(t, u)?;
                 let already = self
                     .routes
                     .get(&m.id)
@@ -200,6 +268,8 @@ impl Commander {
                     m.id,
                     u.pos,
                     m.s.sight,
+                    m.s.air || m.s.aircraft,
+                    m.core(),
                 ))
             })
             .collect::<Vec<_>>();
@@ -218,7 +288,11 @@ impl Commander {
         }
         let mut selected: Vec<Cell> = Vec::new();
         let g = t.map;
-        for (_, id, from, sight) in options {
+        for (_, id, from, sight, air, core) in options {
+            let extra = selected.len() >= current;
+            if extra && (core || !quick(id)) {
+                continue;
+            }
             let mut goals = self.surveys.clone();
             goals.extend(t.intel.directive.scout);
             goals.extend(a.outlook.frontier);
@@ -317,14 +391,29 @@ impl Commander {
                     && !t.intel.knowledge.avoid(from, p)
             })
             .or(best.filter(|p| seats.contains(p)));
+            let look = if direct.is_none() && !hunt && !probes.is_empty() && !core {
+                let observer = watch::Observer {
+                    from,
+                    sight,
+                    air,
+                    old,
+                };
+                observer.choose(t, &selected, |at| self.retry.contains_key(&at))
+            } else {
+                None
+            };
+            if extra && look.is_none() {
+                continue;
+            }
             let lane_waypoint = lane_waypoint.filter(|_| direct.is_none());
             let entrance = entrance.filter(|_| direct.is_none());
             if let Some(p) = direct
+                .or(look)
                 .or(lane_waypoint)
                 .or_else(|| entrance.map(|e| e.2))
                 .or(best)
             {
-                let lane = if lane_waypoint.is_some() {
+                let lane = if look.is_some() || lane_waypoint.is_some() {
                     preferred
                 } else {
                     entrance.map_or_else(|| selected.len() % lanes, |e| e.1)

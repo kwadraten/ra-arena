@@ -168,6 +168,33 @@ impl Fragments {
         paths.iter().any(|p| !p.is_empty()).then_some(Self(paths))
     }
 }
+
+/// First tick in each stage during continuous tracking from cold. The
+/// old charge is tested before each increase, with at most one promotion
+/// per visit. The last threshold caps charging, not another weapon pair.
+pub(super) fn stage_times(s: &Section, slots: usize) -> [Vec<u32>; 2] {
+    let read = |prefix: &str| -> Option<Vec<u32>> {
+        let n = field(s, "WeaponStages").parse::<usize>().ok()?;
+        let rate = field(s, "RateUp").parse::<u32>().ok()?;
+        if !(2..=32).contains(&n) || slots != 2 * n || !(1..=i32::MAX as u32).contains(&rate) {
+            return None;
+        }
+        let mut times = Vec::with_capacity(n);
+        let (mut threshold, mut start) = (0u32, 0u32);
+        for i in 1..=n {
+            let level = field(s, &format!("{prefix}{i}")).parse::<u32>().ok()?;
+            if level <= threshold || level > i32::MAX as u32 - (rate - 1) {
+                return None;
+            }
+            times.push(start);
+            start = (start + 1).max(level.div_ceil(rate));
+            threshold = level;
+        }
+        Some(times)
+    };
+    ["Stage", "EliteStage"].map(|prefix| read(prefix).unwrap_or_default())
+}
+
 impl Book {
     /// First two generations only. Each requires an actual eligible nearby
     /// secondary victim. Do not add these to the parent target's damage.
@@ -176,6 +203,12 @@ impl Book {
             .get(usize::from(depth.checked_sub(1)?))
             .copied()
     }
+    /// An incomplete clock at one rank cannot borrow the other rank's timing.
+    pub(crate) fn stage_times(&self, code: &str, s: &Stats) -> Option<&[u32]> {
+        let times = &self.entries.get(code)?.stage_times[usize::from(s.veteran == 3)];
+        (!times.is_empty()).then_some(times.as_slice())
+    }
+
     /// Stage is zero based. Missing/invalid stages cannot grant hot barrels.
     pub fn stage(&self, code: &str, mut stats: Stats, stage: u8) -> Stats {
         if stats.mode.gattling {

@@ -97,6 +97,11 @@ impl Slot {
 }
 
 impl Stats {
+    /// Requires a working deploy weapon with a positive field radius.
+    pub fn deploys_radiation(&self) -> bool {
+        self.deployer && self.deploy_fire && self.deployed.radiates() && self.deployed.radius > 0
+    }
+
     pub fn rad_immune(&self) -> bool {
         self.immune & RAD != 0
     }

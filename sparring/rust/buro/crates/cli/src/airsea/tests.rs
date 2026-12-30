@@ -8,6 +8,13 @@ use crate::{
 };
 use serde_json::json;
 
+mod field;
+mod shore;
+
+fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
+    super::needs(t, &Airspace::assess(t))
+}
+
 fn book() -> Book {
     compile(
         r#"
@@ -101,6 +108,7 @@ Cost=1750
 BalloonHover=yes
 [ZEP]
 Primary=B
+Armor=light
 Speed=5
 Strength=2000
 Cost=2000
@@ -143,6 +151,38 @@ Cost=1000
 Power=-25
 [FV]
 Cost=600
+[InfantryTypes]
+7=DESO
+8=JUMPJET
+[DESO]
+Strength=150
+Armor=plate
+Primary=Beam
+Secondary=Field
+Deployer=yes
+DeployFire=yes
+[Beam]
+Damage=125
+Range=6
+ROF=50
+[Field]
+Damage=1
+RadLevel=500
+Warhead=Zone
+Range=4
+ROF=60
+[Zone]
+CellSpread=10
+Radiation=yes
+[JUMPJET]
+Primary=Rifle
+BalloonHover=yes
+Speed=9
+Strength=125
+[Rifle]
+Damage=25
+Range=5
+ROF=30
 "#,
     )
 }
@@ -195,6 +235,8 @@ struct Scene {
     map: Geography,
     no_cover: bool,
     no_shift: bool,
+    no_intercept: bool,
+    trophy: bool,
 }
 impl Default for Scene {
     fn default() -> Self {
@@ -203,6 +245,8 @@ impl Default for Scene {
             book: book(),
             no_cover: false,
             no_shift: false,
+            no_intercept: false,
+            trophy: false,
             reg: Default::default(),
             map: Default::default(),
         }
@@ -222,17 +266,24 @@ impl Scene {
         if island {
             intel.directive.opening = Opening::Island;
         }
+        if self.trophy {
+            intel
+                .knowledge
+                .contacts
+                .push(crate::memory::Contact::house("GAWEAP", Cell(55, 7)));
+        }
         let t = Turn {
             w: &w,
             ids: &ids,
             intel: &intel,
             map: &self.map,
             book: &self.book,
-            policy: if self.no_cover || self.no_shift {
+            policy: if self.no_cover || self.no_shift || self.no_intercept {
                 let mut args = vec![];
                 for flag in [
                     self.no_cover.then_some("air-cover"),
                     self.no_shift.then_some("siege-shift"),
+                    self.no_intercept.then_some("field-intercept"),
                 ]
                 .into_iter()
                 .flatten()
@@ -1185,6 +1236,60 @@ Strength=300
 }
 
 #[test]
+fn an_operable_survey_boat_prevents_a_second_empty_lift_before_cash_flow() {
+    let mut v = base(128, 0);
+    v["buildings"] = json!([
+        {"id":"cy","x":4,"y":4,"category":"building","type":"GACNST"},
+        {"id":"port","x":6,"y":7,"category":"building","type":"GAYARD"},
+    ]);
+    v["enemies"] = json!([]);
+    v["units"] = json!([{"id":"scow","x":6,"y":6,"type":"LCRF","category":"naval",
+                         "health":100,"occupants":0,"capabilities":["march"]}]);
+    v["neutralBuildings"] =
+        json!([{"id":"oil1","x":40,"y":40,"category":"building","type":"CAOILD","health":100}]);
+    for code in ["LCRF", "SHAD", "ENGINEER"] {
+        offer(&mut v, code);
+    }
+    let b = island_book();
+    let bids = |view: &Value, page: bool| {
+        let w = World::read(view).unwrap();
+        let mut map = Geography::default();
+        map.update(&w);
+        if page {
+            map.atlas.islets.push(Cell(40, 40));
+        }
+        let ids = Registry::default().advance(&w, &b);
+        let policy = crate::options::Policy {
+            mode: crate::options::MatchMode::Megawealth,
+            ..Default::default()
+        };
+        let mut intel = Intel::read(&w, &b, policy);
+        intel.directive.opening = Opening::Island;
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &b,
+            ids: &ids,
+            intel: &intel,
+            policy,
+        };
+        let offers = needs(&t);
+        ["LCRF", "SHAD", "ENGINEER"].map(|code| offers.iter().any(|&(_, c)| c == code))
+    };
+    assert_eq!(bids(&v, true), [false, false, true]);
+    assert_eq!(bids(&v, false), [true, true, true]);
+    v["units"][0]["health"] = 35.into();
+    assert_eq!(bids(&v, true), [true, true, true]);
+    v["units"][0]["health"] = 100.into();
+    add(
+        &mut v,
+        "buildings",
+        json!({"id":"ours","x":8,"y":25,"type":"CAOILD","category":"building","health":100}),
+    );
+    assert_eq!(bids(&v, true), [true, true, true]);
+}
+
+#[test]
 fn megawealth_unlocks_airsea_and_air_transport_without_refinery() {
     let mut v = base(0, 0);
     v["buildings"] = json!([
@@ -1520,3 +1625,158 @@ fn air_transport_shad_boards_engineer_for_cross_water_oil() {
         "expected SHAD to board ENGINEER via brd1: {orders2:?}"
     );
 }
+
+#[test]
+fn lost_flak_contacts_are_vetoes_only_while_their_routes_are_unverified() {
+    let b = book();
+    for (name, stationary, age, crossing, risk) in [
+        ("tower", true, 319, true, true),
+        ("expired", true, 320, true, false),
+        ("moving", false, 63, true, true),
+        ("stale", false, 64, true, false),
+        ("detour", true, 20, false, false),
+    ] {
+        let mut v = base(40, 0);
+        v["enemies"] = json!([]);
+        let w = World::read(&v).unwrap();
+        let ids = Registry::default().advance(&w, &b);
+        let map = Geography::default();
+        let mut intel = Intel::read(&w, &b, Default::default());
+        let mut seen =
+            crate::memory::Contact::house(if stationary { "NASAM" } else { "ROVER" }, Cell(27, 7));
+        seen.fixed = stationary;
+        if !stationary {
+            seen.category = "vehicle".to_owned();
+        }
+        seen.seen = w.frame - age;
+        intel.knowledge.contacts.push(seen);
+        let t = Turn {
+            w: &w,
+            book: &b,
+            ids: &ids,
+            map: &map,
+            intel: &intel,
+            policy: Default::default(),
+        };
+        let y = if crossing { 7 } else { 27 };
+        let s = b.get("DISK", "vehicle", 0, None);
+        assert_eq!(
+            hazardous_air_route(&t, Cell(6, y), Cell(54, y), &s, 600),
+            risk,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_bomber_without_a_ground_commitment_can_take_an_open_flank() {
+    let mut v = zep_view(1, "workshop", 48, false);
+    // Several targets on the original bearing must not exhaust the
+    // route budget before we consider the unguarded second factory.
+    for i in 0..5 {
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":format!("workshop{i}"),"x":49+i,"y":7,
+            "type":"GAWEAP","category":"building","owner":"foe","health":100}),
+        );
+    }
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":"other","x":6,"y":65,
+        "type":"GAWEAP","category":"building","owner":"foe","health":100}),
+    );
+    for i in 0..3 {
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":format!("flak{i}"),"x":31,"y":7+i,
+            "type":"ROVER","category":"vehicle","owner":"foe","health":100}),
+        );
+    }
+    let r = Scene::default().advance(v);
+    assert!(
+        r.tasks.events.contains(&"air_raid_divert"),
+        "{:?}",
+        r.tasks.events
+    );
+    assert_eq!(r.orders, ["r:1:attack_march:z:6:64"]);
+}
+
+#[test]
+fn a_slow_bomber_inside_a_new_screen_can_leave_but_never_cross_another() {
+    for (case, blocked, moving) in [
+        ("open", false, false),
+        ("blocked", true, false),
+        ("returning", false, true),
+    ] {
+        let mut v = zep_view(1, "workshop", 64, false);
+        v["units"][0]["x"] = json!(26);
+        v["units"][0]["health"] = json!(30);
+        v["units"][0]["moving"] = json!(true);
+        v["units"][0]["mission"] = json!("Move");
+        v["units"][0]["destinationX"] = json!(if moving { 5 } else { 60 });
+        v["units"][0]["destinationY"] = json!(7);
+        v["units"][0]["capabilities"] = json!(["march", "stop"]);
+        for i in 0..3 {
+            add(
+                &mut v,
+                "enemies",
+                json!({"id":format!("gun{i}"),"type":"ROVER","x":31+i,"y":7,
+                "category":"vehicle","owner":"foe","health":100}),
+            );
+        }
+        if blocked {
+            add(
+                &mut v,
+                "enemies",
+                json!({"id":"rear","type":"ROVER","x":12,"y":7,
+                "category":"vehicle","owner":"foe","health":100}),
+            );
+        }
+        let result = Scene::default().advance(v);
+        assert!(
+            result.tasks.events.contains(&"air_raid_blocked"),
+            "{case} {:?}",
+            result.tasks.events
+        );
+        match case {
+            "open" => assert_eq!(result.orders, ["r:1:march:z:5:7"]),
+            "blocked" => assert_eq!(result.orders, ["r:1:stop:z"]),
+            _ => assert!(result.orders.is_empty(), "{:?}", result.orders),
+        }
+    }
+}
+
+#[test]
+fn heavy_strikes_and_fallback_marches_respect_the_same_screen() {
+    let observed = |tick, action, guns| {
+        let mut v = zep_view(tick, "workshop", 48, action);
+        for i in 0..guns {
+            add(
+                &mut v,
+                "enemies",
+                json!({"id":format!("aa{i}"),"x":31,"y":7+i,"type":"ROVER","category":"vehicle","owner":"foe","health":100}),
+            );
+        }
+        v
+    };
+    for action in [true, false] {
+        // The slow airframe crosses each 18-cell zone in 384 frames.
+        // Two batteries cost 1960 hp out and back, three cost 2940.
+        let blocked = Scene::default().advance(observed(1, action, 3));
+        assert!(blocked.orders.is_empty() && !blocked.tasks.occupied.is_empty());
+        let clear = Scene::default().advance(observed(1, action, 2));
+        assert_eq!(clear.orders.len(), 1, "{action}");
+        assert_eq!(clear.orders[0] == "hit", action);
+    }
+    let mut s = Scene::default();
+    assert_eq!(s.advance(observed(1, true, 0)).orders, ["hit"]);
+    let mut surprise = observed(2, true, 3);
+    surprise["units"][0]["moving"] = true.into();
+    surprise["units"][0]["capabilities"] = json!(["march", "stop"]);
+    assert_eq!(s.advance(surprise).orders, ["r:2:stop:z"]);
+}
+
+mod torpedo;

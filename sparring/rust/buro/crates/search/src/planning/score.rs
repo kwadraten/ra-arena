@@ -10,25 +10,32 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct Cache {
-    rows: Vec<Option<Box<Line>>>,
+    rows: Vec<Row>,
+}
+#[derive(Default)]
+struct Row {
+    // Early pruning can visit one reply but skip its equivalent partner.
+    // Each counts its own prefix hits. Only distinct rollouts store states.
+    prefix: Option<(Codes, Codes)>,
+    line: Option<Box<Line>>,
 }
 struct Line {
-    root: Codes,
     after_one: Sim,
-    next: Codes,
     after_two: Sim,
 }
 impl Cache {
     /// The first modeled reply supplies a directed continuation. It has no
     /// privileged weight at scoring time.
     pub fn state(&self, p: Path, tick: usize) -> Option<&Sim> {
-        let s = self.rows.first()?.as_ref()?;
-        if s.root != p.root {
+        let row = self.rows.first()?;
+        let (root, next) = row.prefix?;
+        let s = row.line.as_ref()?;
+        if root != p.root {
             return None;
         }
         match tick {
             1 => Some(&s.after_one),
-            2 if s.next == p.next => Some(&s.after_two),
+            2 if next == p.next => Some(&s.after_two),
             _ => None,
         }
     }
@@ -39,18 +46,13 @@ impl Cache {
         r: usize,
         m: Reply,
         p: Path,
-        stats: &mut Stats,
+        hits: usize,
     ) -> (i64, Events, Exchange) {
         let mut state;
         if e.c.multistep {
-            self.rows.resize_with(e.replies.len(), || None);
-            let slot = &mut self.rows[r];
-            let line = if let Some(line) = slot.as_mut().filter(|line| line.root == p.root) {
-                stats.cache_hits += 1;
-                if line.next == p.next {
-                    stats.cache_hits += 1;
-                } else {
-                    line.next = p.next;
+            let slot = &mut self.rows[r].line;
+            let line = if let Some(line) = slot.as_mut().filter(|_| hits > 0) {
+                if hits == 1 {
                     line.after_two.clone_from(&line.after_one);
                     line.after_two.orders(e, &p.next, Some(&p.root));
                     line.after_two.step(e, m, 1);
@@ -64,9 +66,7 @@ impl Cache {
                 two.orders(e, &p.next, Some(&p.root));
                 two.step(e, m, 1);
                 let fresh = Line {
-                    root: p.root,
                     after_one: one,
-                    next: p.next,
                     after_two: two,
                 };
                 if let Some(prev) = slot {
@@ -118,9 +118,32 @@ impl Cache {
                 worst
             }
         };
+        if e.c.multistep {
+            self.rows.resize_with(e.replies.len(), Row::default);
+        }
+        let mut first = [(0, Events::default()); 2];
         for (r, &(m, weight)) in e.replies.iter().enumerate() {
-            let (value, events, exchange) = self.rollout(e, r, m, p, stats);
-            s.exchange[r] = exchange;
+            let mut hits = 0;
+            if e.c.multistep
+                && let Some((root, next)) = self.rows[r].prefix.replace((p.root, p.next))
+                && root == p.root
+            {
+                hits = 1 + usize::from(next == p.next);
+                stats.cache_hits += hits;
+            }
+            // Keep the mixture, pruning and branch budget in their original
+            // order. Hold repeats Nearest, Kite repeats Focus for this path.
+            let (value, events) = if e.fixed_pairs && r >= 2 {
+                s.exchange[r] = s.exchange[r - 2];
+                first[r - 2]
+            } else {
+                let (value, events, exchange) = self.rollout(e, r, m, p, hits);
+                s.exchange[r] = exchange;
+                if e.fixed_pairs {
+                    first[r] = (value, events);
+                }
+                (value, events)
+            };
             debug_assert!(value <= e.upper);
             stats.branches += 1;
             s.worst = s.worst.min(value);
@@ -184,4 +207,40 @@ impl Events {
         s.reliefs = self.reliefs;
         s.retreats = self.retreats;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_partial_cut_tracks_each_logical_prefix_but_saves_only_two_simulations() {
+    use super::{
+        Cadence, Context,
+        tests::{battle, weapon},
+    };
+    let mut b = battle(1, 1);
+    weapon(&mut b, 0, 1, 100).no_auto = true;
+    let c = Context {
+        cadence: vec![Cadence::Ordered {
+            actor: 0,
+            ready: 128,
+        }],
+        ..Context::default()
+    };
+    let e = Evidence::new(&b, &c).unwrap();
+    let mut cache = Cache::default();
+    let mut stats = Stats::default();
+    let attack = Path::constant([0; crate::MAX_FRIENDS]);
+    let mut guard = attack.root;
+    guard[0] = 1;
+    let first = cache.score(&e, attack, &mut stats, None).unwrap();
+    assert!(first.worst < first.mean);
+    assert_eq!(cache.rows.iter().filter(|r| r.line.is_some()).count(), 2);
+    assert!(
+        cache
+            .score(&e, Path::constant(guard), &mut stats, Some(i64::MAX))
+            .is_none()
+    );
+    let again = cache.score(&e, attack, &mut stats, None).unwrap();
+    assert_eq!(first.value, again.value);
+    // Only Nearest saw Guard, the other three still have both attack steps.
+    assert_eq!((stats.branches, stats.cache_hits), (9, 6));
 }

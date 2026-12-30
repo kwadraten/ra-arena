@@ -14,11 +14,13 @@ mod association;
 mod behavior;
 mod deployment;
 mod doubt;
+mod forecast;
 mod tempo;
 use association::Trail;
 pub use behavior::Behavior;
 pub use doubt::Doubt;
 pub(crate) use doubt::tank;
+pub(crate) use forecast::{Probe, Question, project as projected_after, straight as projected};
 const LIMIT: usize = 512;
 
 #[derive(Clone, Debug)]
@@ -131,6 +133,7 @@ pub struct Estimate {
     pub invested_tech: i64,
     pub observed_labs: usize,
     pub lab_eta: Option<u32>,
+    pub(crate) labs_disabled: bool,
     pub capital: Option<Cell>,
     pub belief: buro_strategy::belief::BeliefSummary,
     /// Play style posterior, present under the `style-belief` module.
@@ -183,6 +186,10 @@ impl Estimate {
 }
 #[derive(Default)]
 pub struct Knowledge {
+    /// Short-lived questions for observers. These never enter target memory.
+    pub(crate) probes: Vec<Probe>,
+    /// Earliest completion in a stock one-yard opening, not a contact.
+    pub(crate) siege_eta: Option<u32>,
     pub links: crate::psychic::Links,
     pub provenance: crate::provenance::Report,
     pub linked: usize,
@@ -237,6 +244,14 @@ impl Hazard {
     }
 }
 impl Knowledge {
+    /// A remembered field carrier can deter an excursion, but it cannot
+    /// establish a present danger at the door of a particular barracks.
+    pub(crate) fn remembers_radiation_infantry(&self, book: &Book) -> bool {
+        self.contacts.iter().any(|c| {
+            c.category == "infantry" && book.get(&c.code, "infantry", 0, None).deploys_radiation()
+        })
+    }
+
     /// The one live rival confirmed both in memory and on the public roster.
     pub(crate) fn rival(&self, w: &World) -> Option<(&str, &Estimate)> {
         let mut enemies = self.enemies.iter();
@@ -244,10 +259,14 @@ impl Knowledge {
         (enemies.next().is_none() && sole_rival(list(w.view, "players"), name))
             .then_some((name, estimate))
     }
-    pub fn primary(&self) -> Option<&Estimate> {
+    pub(crate) fn primary_entry(&self) -> Option<(&str, &Estimate)> {
         self.enemies
-            .values()
-            .max_by_key(|x| x.pressure + x.field + x.assets / 5)
+            .iter()
+            .max_by_key(|(_, x)| x.pressure + x.field + x.assets / 5)
+            .map(|(owner, estimate)| (owner.as_str(), estimate))
+    }
+    pub fn primary(&self) -> Option<&Estimate> {
+        self.primary_entry().map(|(_, estimate)| estimate)
     }
     pub fn avoid(&self, a: Cell, b: Cell) -> bool {
         self.hazards.iter().any(|h| h.blocks(a, b))
@@ -255,28 +274,58 @@ impl Knowledge {
     pub fn tech_threat(&self, owner: &str, now: u32, horizon: u32, belief_bps: u32) -> bool {
         self.enemies.get(owner).is_some_and(|e| {
             e.observed_labs > 0
-                || e.belief.inferred_tech_bps >= belief_bps
-                || e.lab_eta
-                    .is_some_and(|eta| eta <= now.saturating_add(horizon))
+                || !e.labs_disabled
+                    && (e.belief.inferred_tech_bps >= belief_bps
+                        || e.lab_eta
+                            .is_some_and(|eta| eta <= now.saturating_add(horizon)))
         })
     }
 
-    fn predict_tech(&mut self, frame: u32, book: &Book) {
-        let lab = book.codes_of_kind(Kind::Lab).iter().find_map(|code| {
-            let s = book.get(code, "building", 0, None);
-            (s.cost_known && s.price > 0 && book.kind(code) == Kind::Lab).then_some(s)
-        });
-        let factory = book.codes_of_kind(Kind::Factory).iter().find_map(|code| {
-            let s = book.get(code, "building", 0, None);
-            (s.cost_known && s.price > 0 && book.kind(code) == Kind::Factory)
-                .then_some((s, code.clone()))
-        });
-        for p in self.enemies.values_mut() {
+    fn predict_tech(&mut self, frame: u32, book: &Book, roster: &[serde_json::Value]) {
+        use crate::knowledge::{Country, yard_links_for};
+        let labs = book.codes_of_kind(Kind::Lab);
+        let disabled = !labs.is_empty()
+            && labs
+                .iter()
+                .all(|code| book.level_access(code) == Some(false));
+        for (owner, p) in &mut self.enemies {
+            p.labs_disabled = disabled;
             if p.observed_labs > 0 {
                 p.lab_eta = Some(frame);
                 continue;
             }
-            let Some(lab) = lab else {
+            let yard = roster
+                .iter()
+                .find(|v| text(v, "name") == owner)
+                .and_then(Country::rival)
+                .and_then(Country::faction)
+                .map(yard_links_for);
+            // Prefer a quoted building from the owner's tree. Without a
+            // match use the earliest legal public alternative. An existing
+            // captured factory still supplies capacity to this estimate.
+            let quote = |kind: Kind, preferred: Option<&str>| {
+                book.codes_of_kind(kind)
+                    .iter()
+                    .filter_map(|code| {
+                        if book.level_access(code) == Some(false) {
+                            return None;
+                        }
+                        let s = book.get(code, "building", 0, None);
+                        (s.cost_known && s.price > 0).then(|| {
+                            (
+                                (
+                                    Some(code.as_str()) != preferred,
+                                    book.duration(s, 1).unwrap_or(900),
+                                    s.price,
+                                ),
+                                s,
+                            )
+                        })
+                    })
+                    .min_by_key(|x| x.0)
+                    .map(|x| x.1)
+            };
+            let Some(lab) = quote(Kind::Lab, yard.map(|y| y.lab)) else {
                 p.lab_eta = None;
                 continue;
             };
@@ -284,13 +333,10 @@ impl Knowledge {
             let mut frames =
                 i64::from(book.duration(lab, 1).unwrap_or(900)) + i64::from(book.builds);
             if p.factories == 0
-                && let Some((stats, code)) = &factory
+                && let Some(stats) = quote(Kind::Factory, yard.map(|y| y.factory))
             {
                 cost += i64::from(stats.price);
-                frames += i64::from(book.duration(*stats, 1).unwrap_or(900));
-                if book.kind(code) == Kind::Lab {
-                    continue;
-                }
+                frames += i64::from(book.duration(stats, 1).unwrap_or(900));
             }
             let cash = p.cash_estimate();
             let income = p.income900_estimate().max(300);
@@ -306,7 +352,7 @@ impl Knowledge {
             "hidden":e.hidden,"workers":e.workers,"factories":e.factories,"income900":e.income900,
             "capacity900":e.production900,"unseenReserve":e.plausible_reserve,"local":e.pressure,"tech":e.invested_tech,
             "behavior":e.sight.diagnostic(e.behavior),
-            "labEta":e.lab_eta,"recruits1024":e.recruits,"groundGuns":e.ground_guns,
+            "labEta":e.lab_eta,"labsDisabled":e.labs_disabled,"recruits1024":e.recruits,"groundGuns":e.ground_guns,
             "air":e.air,"armor":e.grounds,"foot":e.foot,"crowd":e.crowd,
             "beliefTier":format!("{:?}",e.belief.dominant_tier),
             "beliefFunding":format!("{:?}",e.belief.dominant_funding),
@@ -318,6 +364,8 @@ impl Knowledge {
             "beliefEntropy":e.belief.entropy_bps
         })).collect::<Vec<_>>();
         serde_json::json!({"owners":owners,"contacts":self.contacts.len(),"conversions":self.converted,"retired":self.verified_empty,
+          "siegeEta":self.siege_eta,
+          "probes":self.probes.iter().map(|p|(p.at.0,p.at.1,p.question.name(),p.priority)).collect::<Vec<_>>(),
           "linked":self.linked,"ambiguous":self.ambiguous,"reacquired":self.regained,"treeChanges":self.suspicious.len(),
           "ambush":self.hazards.iter().map(|h|(h.center.0,h.center.1,h.reach,h.age,h.visible)).collect::<Vec<_>>()})
     }
@@ -351,7 +399,7 @@ fn lifetime(c: &Contact, s: Stats) -> u32 {
         480
     }
 }
-fn mineral_yield(s: Stats, c: &Contact, b: &Book, g: &Geography) -> i64 {
+pub(crate) fn mineral_yield(s: Stats, c: &Contact, b: &Book, g: &Geography) -> i64 {
     let size = s.storage.clamp(1, 100);
     let travel = g
         .atlas
@@ -365,6 +413,14 @@ fn mineral_yield(s: Stats, c: &Contact, b: &Book, g: &Geography) -> i64 {
     i64::from(size) * i64::from(b.ore) * 900 / i64::from(time.max(1))
 }
 
+/// The public roster identifies allies through their units. Older inputs
+/// may instead give the names directly.
+fn ally_owners(view: &serde_json::Value) -> impl Iterator<Item = &str> {
+    list(view, "allies")
+        .iter()
+        .filter_map(|a| a.as_str().or_else(|| a["owner"].as_str()))
+}
+
 impl Memory {
     pub fn observe(&mut self, w: &World, g: &Geography, b: &Book, i: &mut Intel, policy: Policy) {
         let mut k = Knowledge::default();
@@ -376,12 +432,20 @@ impl Memory {
             self.tempos.clear();
             self.watches.clear();
         }
-        let defeated = list(w.view, "players")
+        let remember = policy.knobs.on("memory") && policy.knobs.on("crowd-memory");
+        if !remember {
+            self.crowds.clear();
+        }
+        let players = list(w.view, "players");
+        let inactive = players
             .iter()
-            .filter(|p| p["defeated"] == true)
+            .filter(|p| p["defeated"] == true || p["own"] == true)
             .map(|p| text(p, "name"))
+            .chain(ally_owners(w.view))
+            .filter(|name| !name.is_empty())
             .collect::<BTreeSet<_>>();
-        for name in &defeated {
+        for name in &inactive {
+            self.crowds.remove(*name);
             self.filters.remove(*name);
             self.styles.remove(*name);
             self.tempos.remove(*name);
@@ -396,13 +460,17 @@ impl Memory {
             k.converted = deployment::reconcile(&self.last, &k.contacts, &mut used, now, b, policy);
         }
         let shown = k.contacts.len();
+        let complete = w.hostile.len() < 128;
+        // A gap or a saturated view can hide a live unit even in the
+        // interior of the previous field of view.
+        let continuous = complete && (1..=16).contains(&now.saturating_sub(self.last_frame));
         let mut destroyed_by_owner: BTreeMap<String, i64> = BTreeMap::new();
         let mut fallen: BTreeMap<String, usize> = BTreeMap::new();
         let mut wrecks: BTreeMap<String, usize> = BTreeMap::new();
         let mut downed: BTreeMap<String, usize> = BTreeMap::new();
         let mut sunk: BTreeMap<String, usize> = BTreeMap::new();
         for (j, p) in self.last.iter().enumerate() {
-            if used.contains(&j) || defeated.contains(p.owner.as_str()) || k.contacts.len() == LIMIT
+            if used.contains(&j) || inactive.contains(p.owner.as_str()) || k.contacts.len() == LIMIT
             {
                 continue;
             }
@@ -417,9 +485,7 @@ impl Memory {
             if p.fixed
                 && (w.bases.iter().any(|o| o.pos == p.cell)
                     || w.targets.values().any(|o| o.pos == p.cell && building(*o))
-                    || g.visible(p.cell)
-                        && w.hostile.len() < 128
-                        && w.samples().any(|(at, _)| at == p.cell))
+                    || g.visible(p.cell) && complete && w.samples().any(|(at, _)| at == p.cell))
             {
                 k.verified_empty += 1;
                 *destroyed_by_owner.entry(p.owner.clone()).or_default() +=
@@ -440,12 +506,12 @@ impl Memory {
                     .all(|(x, y)| g.visible(Cell(p.cell.0 + x, p.cell.1 + y)));
                 // The contact stays in memory for a while, but it dies once.
                 let audit = policy.knobs.on("loss-audit");
-                let watched = !audit || died(p.seen, self.last_frame, inside);
+                let watched = !audit || continuous && died(p.seen, self.last_frame, inside);
                 if watched {
                     *destroyed_by_owner.entry(p.owner.clone()).or_default() +=
                         i64::from(p.value.max(0)) * i64::from(p.health.clamp(0, 100)) / 100;
                 }
-                if p.category == "infantry" && inside && watched {
+                if p.category == "infantry" && !stats.air && inside && watched {
                     *fallen.entry(p.owner.clone()).or_default() += 1;
                 }
                 if inside && watched && tank(p, b) {
@@ -496,24 +562,29 @@ impl Memory {
             .filter(|c| c.fixed && c.quality < 100 && c.quality >= 30)
             .max_by_key(|c| c.value * c.quality)
             .map(|c| c.cell);
+        if policy.maritime() && policy.knobs.on("sea-roof") {
+            k.siege_eta = forecast::naval_deadline(w, b);
+        }
         if policy.knobs.on("opponent") {
             k.infer(w, g, b, policy.knobs.on("camera-plane"));
             self.tempos.retain(|name, _| k.enemies.contains_key(name));
             self.watches.retain(|name, _| k.enemies.contains_key(name));
             for (owner, est) in &mut k.enemies {
-                est.crowd = if policy.knobs.on("crowd-memory") {
+                est.crowd = if remember && !owner.is_empty() && !inactive.contains(owner.as_str()) {
                     let gone = fallen.get(owner).copied().unwrap_or(0);
                     let count = self.crowds.entry(owner.clone()).or_default();
-                    count.update(now, est.foot, gone)
+                    // Only live infantry can set a floor. The asset ledger
+                    // still contains contacts lost on this very step.
+                    count.update(now, est.crowd, gone)
                 } else {
                     est.foot
                 };
                 if policy.knobs.on("adaptive-opponent") {
-                    if !owner.is_empty() && !defeated.contains(owner.as_str()) {
+                    if !owner.is_empty() && !inactive.contains(owner.as_str()) {
                         est.behavior = self.watches.entry(owner.clone()).or_default().sample(
                             now,
                             &mut est.sight,
-                            w.hostile.len() < 128,
+                            complete,
                         );
                     }
                     let watched = est.capital.filter(|_| est.yard_seen && est.production_seen);
@@ -527,7 +598,34 @@ impl Memory {
             if policy.knobs.on("bayesian-intel") {
                 self.update_beliefs(w, g, &mut k, &destroyed_by_owner, b, policy);
             }
-            k.predict_tech(now, b);
+            k.predict_tech(now, b, players);
+            if policy.knobs.on("defogger") && policy.knobs.on("memory") {
+                k.probes = forecast::questions(&k, w, g, b, policy);
+            }
+            // Individual tracks expire long before a formation fades. Give
+            // a known, living rival its count only, after all contact-based
+            // predictions. Never synthesize a site or a new sighting.
+            self.crowds.retain(|owner, count| {
+                if k.enemies.contains_key(owner) {
+                    return true;
+                }
+                let crowd = count.update(now, 0, 0);
+                if crowd == 0
+                    || !players
+                        .iter()
+                        .any(|p| p["own"] == false && text(p, "name") == owner)
+                {
+                    return false;
+                }
+                k.enemies.insert(
+                    owner.clone(),
+                    Estimate {
+                        crowd,
+                        ..Default::default()
+                    },
+                );
+                true
+            });
             if policy.knobs.on("armor-prior") {
                 let config = doubt::config(&policy.knobs);
                 let losses = doubt::Losses {
@@ -782,6 +880,7 @@ impl Knowledge {
                     p.grounds += 1;
                 } else if c.category == "infantry" {
                     p.foot += 1;
+                    p.crowd += usize::from(live);
                 }
             }
         }
@@ -991,6 +1090,7 @@ mod tests {
 #[cfg(test)]
 mod tech_timing_tests {
     use super::*;
+    use serde_json::{Value, json};
 
     #[test]
     fn tech_threat_combines_eta_horizon_and_belief_probability() {
@@ -1008,6 +1108,48 @@ mod tech_timing_tests {
         k.enemies.get_mut("red").unwrap().belief.inferred_tech_bps = 7_000;
         assert!(k.tech_threat("red", 4_800, 5_400, 6_500));
         assert!(!k.tech_threat("other", 4_800, 5_400, 6_500));
+    }
+
+    #[test]
+    fn a_room_limit_retires_inferred_labs_but_own_purchase_rights_do_not() {
+        let mut b = crate::rules::tests::compile(
+            "[General]\nPrerequisiteTech=GATECH,NATECH\n[BuildingTypes]\n42=GATECH\n43=NATECH\n[GATECH]\nCost=500\nTechLevel=8\n[NATECH]\nCost=4500\nTechLevel=8",
+        );
+        let roster = serde_json::json!([{"name":"red","country":"Russians","own":false},{"name":"blue","country":"British","own":false}]);
+        let mut k = Knowledge::default();
+        for name in ["red", "blue"] {
+            let mut e = Estimate {
+                factories: 1,
+                ..Default::default()
+            };
+            e.belief.inferred_tech_bps = 9900;
+            k.enemies.insert(name.into(), e);
+        }
+        let players = roster.as_array().unwrap();
+        b.tech
+            .insert("NATECH", &serde_json::json!({"access":"banned"}))
+            .unwrap();
+        k.predict_tech(3000, &b, players);
+        assert!(!b.permitted("NATECH"));
+        assert!(k.enemies["red"].lab_eta.unwrap() > k.enemies["blue"].lab_eta.unwrap());
+        assert!(k.tech_threat("red", 3000, 0, 8000));
+        for code in ["GATECH", "NATECH"] {
+            b.tech
+                .insert(code, &serde_json::json!({"techLevel":11}))
+                .unwrap();
+        }
+        k.predict_tech(3016, &b, players);
+        assert!(k.enemies.values().all(|e| e.lab_eta.is_none()));
+        assert!(!k.tech_threat("red", 3016, 2000, 8000));
+        k.enemies.get_mut("red").unwrap().observed_labs = 1;
+        k.predict_tech(3032, &b, players);
+        assert!(k.tech_threat("red", 3032, 0, 8000));
+        assert!(!k.tech_threat("blue", 3032, 0, 8000));
+        b.tech
+            .options(&serde_json::json!({"currentOptions":{"techLevel":11}}))
+            .unwrap();
+        k.predict_tech(3048, &b, players);
+        assert!(k.tech_threat("blue", 3048, 0, 8000));
     }
 
     #[test]
@@ -1049,7 +1191,7 @@ mod tech_timing_tests {
                 ..Default::default()
             },
         );
-        k.predict_tech(4_800, &book);
+        k.predict_tech(4_800, &book, &[]);
         let slow = k.enemies["slow"].lab_eta.unwrap();
         let fast = k.enemies["fast"].lab_eta.unwrap();
         assert!(fast < slow, "fast={fast} slow={slow}");
@@ -1095,26 +1237,130 @@ mod tech_timing_tests {
         assert_eq!(posterior.forecast_hidden(), 2_200 + 100);
     }
 
-    /// Lets the memory watch `foot` soldiers far from home for a while.
-    fn verdict(foot: usize, options: &[&str]) -> Strategy {
+    fn soldiers(frame: u32, foot: usize) -> Value {
+        let enemies = (0..foot)
+            .map(|i| {
+                json!({"id":format!("e{i}"),"type":"E2","category":"infantry",
+                "x":100 + i % 8,"y":100 + i / 8,"owner":"foe","health":100})
+            })
+            .collect::<Vec<_>>();
+        json!({"tick":frame / 16,"frame":frame,"rally":[10,10],"units":[],
+            "buildings":[{"id":"y","type":"NACNST","category":"building","x":5,"y":5,"health":100}],
+            "enemies":enemies,"neutralBuildings":[],"actions":[],"production":[],"terrain":[],
+            "exploredTerrain":[],"maxOrdersPerStep":64,
+            "economy":{"credits":5000,"powerOutput":100,"powerDrain":20}})
+    }
+
+    fn observer(policy: Policy) -> impl FnMut(&Value) -> Knowledge {
         let b = crate::rules::tests::compile(
             "[BuildingTypes]\n1=NACNST\n[NACNST]\nConstructionYard=yes\nCost=3000\nStrength=1000\n[InfantryTypes]\n1=E2\n[E2]\nCost=100\nStrength=125\nSpeed=4\nPrimary=Gun\n[Gun]\nDamage=15\nROF=25\nRange=4\nWarhead=SA\n[SA]\nVerses=100%,80%,80%,50%,25%,25%,75%,50%,25%,100%,100%",
         );
+        let mut memory = Memory::default();
+        let mut g = Geography::default();
+        move |v| {
+            let w = World::read(v).unwrap();
+            g.update(&w);
+            let mut i = Intel::read(&w, &b, policy);
+            memory.observe(&w, &g, &b, &mut i, policy);
+            i.knowledge
+        }
+    }
+
+    fn patrol(frame: u32, foot: usize) -> Value {
+        let mut v = soldiers(frame, foot);
+        v["players"] = json!([{"name":"foe","own":false,"defeated":false,"country":"French"}]);
+        v
+    }
+
+    #[test]
+    fn fading_infantry_need_neither_a_building_nor_a_target_alias() {
+        let mut see = observer(Policy::default());
+        assert_eq!(see(&patrol(16, 20)).enemies["foe"].crowd, 20);
+        let lost = see(&patrol(496, 0));
+        assert!(lost.contacts.is_empty());
+        let e = &lost.enemies["foe"];
+        assert_eq!(e.crowd, 18, "20 soldiers after 480 of the 6000 fade frames");
+        assert_eq!(lost.doubts["foe"].crowd, 18);
+        assert_eq!((e.foot, e.field, e.assets, e.pressure), (0, 0, 0, 0));
+        assert_eq!((e.capital, e.recruits, lost.stale_goal), (None, None, None));
+        assert_eq!(see(&patrol(512, 4)).enemies["foe"].crowd, 18, "no addition");
+        assert_eq!(see(&patrol(528, 21)).enemies["foe"].crowd, 21);
+        let faded = see(&patrol(6528, 0));
+        assert!(!faded.enemies.contains_key("foe"));
+        assert_eq!(faded.doubts["foe"].crowd, 0);
+
+        let off = crate::options::Options::parse(["--ablate", "crowd-memory"].map(Into::into))
+            .unwrap()
+            .policy;
+        let mut see = observer(off);
+        see(&patrol(16, 20));
+        assert!(!see(&patrol(496, 0)).enemies.contains_key("foe"));
+    }
+
+    #[test]
+    fn a_watched_loss_is_not_undone_by_the_previous_asset_ledger() {
+        for (frame, rows, others, expected) in [
+            (32, 5, 0, 0),
+            (32, 4, 0, 3),
+            (176, 5, 0, 3),
+            (32, 5, 128, 3),
+        ] {
+            let mut see = observer(Policy::default());
+            see(&patrol(16, 3));
+            let mut v = patrol(frame, 0);
+            if others > 0 {
+                v["enemies"] = soldiers(frame, others)["enemies"].take();
+                for obj in v["enemies"].as_array_mut().unwrap() {
+                    obj["owner"] = json!("another");
+                }
+            }
+            v["exploredTerrain"] = json!(
+                (98..98 + rows)
+                    .map(|y| json!({"x":98,"y":y,"cells":"ggggggg"}))
+                    .collect::<Vec<_>>()
+            );
+            let k = see(&v);
+            let e = &k.enemies["foe"];
+            assert_eq!(e.foot, 3, "the short-lived ledger is unchanged");
+            assert_eq!(
+                e.crowd, expected,
+                "frame={frame} rows={rows} others={others}"
+            );
+            assert_eq!(see(&patrol(frame + 16, 0)).doubts["foe"].crowd, expected);
+        }
+    }
+
+    #[test]
+    fn leaving_the_rival_roster_releases_the_count_and_contacts() {
+        for reason in ["own", "defeated", "ally", "ally-unit"] {
+            let mut see = observer(Policy::default());
+            see(&patrol(16, 20));
+            let mut v = patrol(32, 0);
+            match reason {
+                "ally" => v["allies"] = json!(["foe"]),
+                "ally-unit" => v["allies"] = json!([{"owner":"foe","id":"l1"}]),
+                _ => v["players"][0][reason] = json!(true),
+            }
+            let k = see(&v);
+            assert!(
+                k.contacts.is_empty() && k.enemies.is_empty() && k.doubts.is_empty(),
+                "{reason}"
+            );
+            let back = see(&patrol(48, 0));
+            assert!(back.enemies.is_empty(), "{reason}");
+            assert_eq!(back.doubts["foe"].crowd, 0, "{reason}");
+        }
+    }
+
+    /// Lets the memory watch `foot` soldiers far from home for a while.
+    fn verdict(foot: usize, options: &[&str]) -> Strategy {
         let policy = crate::options::Options::parse(options.iter().map(Into::into))
             .unwrap()
             .policy;
-        let mut memory = Memory::default();
-        let g = Geography::default();
+        let mut see = observer(policy);
         let mut last = Strategy::Unknown;
         for frame in (2560..4400).step_by(64) {
-            let enemies = (0..foot)
-                .map(|i| serde_json::json!({"id":format!("e{i}"),"type":"E2","category":"infantry","x":100 + i % 8,"y":100 + i / 8,"owner":"foe","health":100}))
-                .collect::<Vec<_>>();
-            let v = serde_json::json!({"tick":frame / 16,"frame":frame,"rally":[10,10],"units":[],"buildings":[{"id":"y","type":"NACNST","category":"building","x":5,"y":5,"health":100}],"enemies":enemies,"neutralBuildings":[],"actions":[],"production":[],"terrain":[],"exploredTerrain":[],"maxOrdersPerStep":64,"economy":{"credits":5000,"powerOutput":100,"powerDrain":20}});
-            let w = World::read(&v).unwrap();
-            let mut i = Intel::read(&w, &b, policy);
-            memory.observe(&w, &g, &b, &mut i, policy);
-            last = i.knowledge.enemies["foe"].strategy;
+            last = see(&soldiers(frame, foot)).enemies["foe"].strategy;
         }
         last
     }

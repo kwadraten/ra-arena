@@ -42,14 +42,14 @@ impl Island<'_> {
         let book = crate::rules::tests::compile(
             "[General]\nPrerequisiteTech=GATECH\n\
              [BuildingTypes]\n1=GACNST\n2=GAPOWR\n3=GAPILE\n4=GAREFN\n5=CAOILD\n6=GAWEAP\n\
-             7=GAAIRC\n8=AMRADR\n9=GAROBO\n10=GAYARD\n11=GATECH\n[InfantryTypes]\n1=GHOST\n[VehicleTypes]\n1=ROBO\n2=HTNK\n[HTNK]\nCost=900\nStrength=400\nArmor=heavy\nSpeed=5\nPrimary=Gun\n[Gun]\nRange=6\nROF=60\nDamage=90\nWarhead=AP\n[AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
+             7=GAAIRC\n8=AMRADR\n9=GAROBO\n10=GAYARD\n11=GATECH\n[InfantryTypes]\n1=GHOST\n2=GGI\n[VehicleTypes]\n1=ROBO\n2=HTNK\n[HTNK]\nCost=900\nStrength=400\nArmor=heavy\nSpeed=5\nPrimary=Gun\n[Gun]\nRange=6\nROF=60\nDamage=90\nWarhead=AP\n[AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
              [GATECH]\nStrength=500\nCost=2000\nPower=-100\n\
              [GAYARD]\nStrength=1000\nNaval=yes\nFactory=UnitType\nCost=1000\n\
              [GACNST]\nConstructionYard=yes\nFactory=BuildingType\n[GAPOWR]\nPower=200\n\
              [GAPILE]\nFactory=InfantryType\n[GAREFN]\nRefinery=yes\nDockUnload=yes\nNumberOfDocks=1\n\
              [CAOILD]\nCapturable=yes\nProduceCashAmount=20\n[GAWEAP]\nFactory=UnitType\nPower=-25\n\
-             [GAAIRC]\nRadar=yes\nPower=-50\n[AMRADR]\nRadar=yes\nPower=-50\n[GAROBO]\nPower=-100\n\
-             [GHOST]\nCost=1000\n[ROBO]\nCost=600\n",
+             [GAAIRC]\nRadar=yes\nPower=-50\n[AMRADR]\nRadar=yes\nPower=-50\n[GAROBO]\nPower=-100\nCost=600\n\
+             [GGI]\nCost=400\nStrength=100\nSpeed=4\n[GHOST]\nCost=1000\n[ROBO]\nCost=600\n",
         );
         let houses: Vec<_> = self
             .homes
@@ -240,6 +240,87 @@ fn a_spare_control_centre_must_fit_the_grid_and_stay_orderable_during_a_sweep() 
                 assert_eq!(weight(t, &m, &report, CONTROL), Some(9), "budget {id}");
             }
         });
+    }
+}
+
+#[test]
+fn a_sweeping_force_protects_its_link_only_while_it_can_order_and_land() {
+    let mut homes = READY.homes.to_vec();
+    homes.extend(["GAWEAP", "GAAIRC", CONTROL]);
+    for (case, finale, off, offer, landing, protect) in [
+        ("quiet", None, &[][..], Some(CONTROL), false, false),
+        ("sweep", Some(14_000), &[], Some(CONTROL), false, true),
+        (
+            "locked",
+            Some(14_000),
+            &["sea-landing"],
+            Some(CONTROL),
+            false,
+            false,
+        ),
+        ("withdrawn", Some(14_000), &[], None, false, false),
+        ("sell only", Some(14_000), &[], Some(CONTROL), false, false),
+        ("home first", Some(14_000), &[], Some(CONTROL), true, false),
+        ("resumed", Some(14_000), &[], Some(CONTROL), false, true),
+    ] {
+        Island {
+            homes: &homes,
+            frame: 14_400,
+            robots: 8,
+            surplus: 100,
+            credits: 1_200,
+            ablate: off,
+            finale,
+            offer,
+            raiders: usize::from(landing),
+            ..READY
+        }
+        .arranged(
+            |v| {
+                if case == "sell only" {
+                    v["actions"][0]["kind"] = json!("sell");
+                }
+                if landing {
+                    v["enemies"][0]["x"] = json!(8);
+                    v["enemies"][0]["y"] = json!(5);
+                    v["actions"].as_array_mut().unwrap().push(
+                        json!({"id":"defend","type":HUNTER,"kind":"produce","category":"infantry"}),
+                    );
+                }
+            },
+            |t| {
+                let step = Activity::default();
+                let report = &step.assessment;
+                let m = Investment::default();
+                let needs = report.requests(t, &m);
+                assert_eq!(report.shore(t).overrun, landing, "{case} coast");
+                assert_eq!(
+                    needs.iter().any(|(_, c)| c == HUNTER),
+                    landing,
+                    "{case} guards {needs:?}"
+                );
+                assert_eq!(report.fleet(t).spare, protect, "{case} protection");
+                assert_eq!(
+                    needs.iter().any(|(_, c)| c == CONTROL),
+                    protect,
+                    "{case} requests {needs:?}"
+                );
+                let production = crate::production::Production::default();
+                let mut bids = needs
+                    .into_iter()
+                    .map(Request::from_pair)
+                    .collect::<Vec<_>>();
+                let mut out = vec![];
+                schedule::Offers::read(t.w, EconomyPolicy::read(&t.policy.knobs), &production)
+                    .suggest(t, &m, &step, &Default::default(), &mut bids, &mut out);
+                let selected = |code: &str| {
+                    out.iter()
+                        .any(|(_, q)| matches!(q, Offered(v) if v["type"] == code))
+                };
+                assert_eq!(selected(CONTROL), protect, "{case} schedule");
+                assert_eq!(selected(HUNTER), landing, "{case} landing defence");
+            },
+        );
     }
 }
 
@@ -442,7 +523,11 @@ fn a_land_reservation_cannot_freeze_the_island_tech_chain() {
             ..READY
         }
         .inspect(|t| {
-            assert_eq!(armor::premature(t, "GATECH"), hold, "{case}");
+            assert_eq!(
+                armor::premature(t, &Assessment::default(), "GATECH"),
+                hold,
+                "{case}"
+            );
         });
     }
 }

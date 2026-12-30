@@ -35,6 +35,9 @@ const SPARE: i32 = 800;
 /// tank of an endless line came first, and it stood paused for 6,000 frames.
 const DOCK: i32 = 12;
 
+/// Protect a time-critical first counter alongside the other urgent units.
+const URGENT: i32 = 8;
+
 /// Frames of work on a hundred credits of any item.
 const PACE: i32 = 63;
 
@@ -112,14 +115,14 @@ pub(super) fn weight(
     let (hot, calm) = match t.book.kind(code) {
         Kind::Power if t.w.surplus.is_some_and(|v| v < 0) => (9, 9),
         Kind::Refinery if count_kind(t.w, t.book, Kind::Refinery) == 0 => (9, 9),
-        _ if crate::raiders::urgent(t, code) || crate::swarm::urgent(t, code) => (8, 8),
-        _ if insurance::urgent(t, code) => (8, 8),
-        _ if armor::urgent(t, code) => (8, 8),
+        _ if crate::raiders::urgent(t, code) || crate::swarm::urgent(t, code) => (URGENT, URGENT),
+        _ if insurance::urgent(t, code) => (URGENT, URGENT),
+        _ if armor::urgent(t, report, code) => (URGENT, URGENT),
         _ if flak::urgent(t, code) => (10, 10),
         // The men die at the door until he is dead.
-        _ if kennel::wanted(t) == Some(code) => (10, 10),
+        _ if report.escort(t).wanted() == Some(code) => (10, 10),
         _ if m.landing_gun() == Some(code) => (9, 9),
-        _ if armor::pending(t, code) => (5, 5),
+        _ if armor::pending(t, report, code) => (5, 5),
         Kind::Refinery
             if !t.map.atlas.oil_only
                 && match count_kind(t.w, t.book, Kind::Refinery) {
@@ -140,7 +143,7 @@ pub(super) fn weight(
         _ if t.book.has_role(code, Role::Miner) && m.active == 0 => (9, 9),
         _ if t.book.has_role(code, Role::Miner) => (1, 4),
         _ if specialist::is_choice(t, code) => (6, 2),
-        _ if crate::outpost::fortify::rampart(t, m, code) => (8, 8),
+        _ if crate::outpost::fortify::rampart(t, m, code) => (URGENT, URGENT),
         _ if crate::airsea::urgent(t, code) => (3, 7),
         _ if category == "vehicle" && s.primary.base > 0 => (3, 3),
         _ if category == "infantry" => (2, 1),
@@ -171,6 +174,7 @@ pub(super) fn plan<'a>(
     p: &Production,
     a: &mut Activity,
     out: &mut Plan<'a>,
+    screen: Option<&str>,
 ) -> Option<Vec<&'a str>> {
     if !t.policy.knobs.on("queue-focus") || m.recovering().is_some() || m.selling {
         return None;
@@ -197,20 +201,53 @@ pub(super) fn plan<'a>(
                     },
                     nearly: done >= NEARLY && t.policy.knobs.on("queue-finish"),
                 };
-                (category, line)
+                (category, code, line)
             })
         })
         .collect::<Vec<_>>();
-    let income = |frames: u32| p.forecast(t, frames).income;
+    let income = |frames: u32| p.receipt_estimate(frames);
     let flow = Flow(&income);
-    let runs = choose(
-        &open.iter().map(|x| x.1).collect::<Vec<_>>(),
-        cash,
-        t.policy.knobs.on("queue-margin"),
-        t.policy.knobs.on("cash-flow").then_some(&flow),
-    );
+    let allocate = |lines: &[Line]| {
+        choose(
+            lines,
+            cash,
+            t.policy.knobs.on("queue-margin"),
+            t.policy.knobs.on("cash-flow").then_some(&flow),
+        )
+    };
+    let mut lines = open.iter().map(|x| x.2).collect::<Vec<_>>();
+    let mut runs = allocate(&lines);
+    // Retain the first counter only at the expense of ordinary growth.
+    // Keep every funded safety queue and require a legal hold on the loser.
+    if let Some(code) = screen
+        && let Some(i) = open.iter().position(|&(cat, c, _)| cat == "vehicle" && c == code)
+        && !runs[i]
+        && lines[i].weight < URGENT
+        && !out.iter().any(|(_, order)| {
+            matches!(order, Offered(q) if q["kind"] == "cancel" && q["category"] == "vehicle")
+        })
+        && counter::keep_building(t, m, p, code, cash)
+    {
+        lines[i].weight = URGENT;
+        let preferred = allocate(&lines);
+        let can_yield = |(cat, item, line): (&str, &str, Line)| {
+            cat == "building"
+                && !line.nearly
+                && (line.weight < URGENT || line.weight == DOCK)
+                && matches!(t.book.kind(item), Kind::Refinery | Kind::Radar)
+                && !a.colony.wants(item)
+                && t.w.offers.iter().any(|q| {
+                    q["kind"] == "hold" && q["category"] == cat && q["type"] == item
+                })
+        };
+        if preferred[i] && open.iter().enumerate().all(|(j, &slot)| {
+            !runs[j] || preferred[j] || can_yield(slot)
+        }) {
+            runs = preferred;
+        }
+    }
     let mut free = Vec::new();
-    for ((category, _), run) in open.into_iter().zip(runs) {
+    for ((category, _, _), run) in open.into_iter().zip(runs) {
         let gun = m.landing_gun().is_some_and(|c| line_has(t, category, c));
         if run && spends(purse, cash, gun) {
             free.push(category);

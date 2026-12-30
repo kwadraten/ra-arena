@@ -1,5 +1,5 @@
 //! Estimate the marginal loss of production choices. Only current offers
-//! authorize commands. A public prerequisite mask describes our seat only.
+//! authorize commands. A recipe forecasts what a given house can unlock.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 pub(super) struct Change {
     level: Option<i32>,
     banned: bool,
+    unknown: bool,
     needs: Option<Vec<String>>,
     lanes: Option<Vec<String>>,
     limit: Option<i32>,
@@ -19,6 +20,17 @@ pub(crate) struct PublicTech {
     rows: BTreeMap<String, Change>,
 }
 pub(super) type Modes = BTreeMap<String, BTreeMap<String, Change>>;
+
+/// Resolve the same room revision for marginal gains and losses. Factories,
+/// counts and the ability to supply each prerequisite belong to the caller.
+pub(super) struct Recipe<'a> {
+    pub(super) entry: &'a Entry,
+    pub(super) needs: &'a [String],
+    pub(super) lane: &'static str,
+    pub(super) lanes: Option<&'a [String]>,
+    pub(super) limit: i32,
+    pub(super) unknown: bool,
+}
 
 fn terms(row: &Value, key: &str) -> io::Result<Option<Vec<String>>> {
     if row[key].is_null() {
@@ -90,6 +102,7 @@ impl PublicTech {
             Change {
                 level: integer("techLevel")?,
                 banned,
+                unknown: row["access"] == "unknown",
                 needs: terms(row, "prerequisites")?,
                 lanes: terms(row, "factories")?,
                 limit: integer("buildLimit")?,
@@ -155,15 +168,29 @@ impl Book {
     }
 
     pub fn permitted(&self, product: &str) -> bool {
-        let live = self.tech.rows.get(product);
-        if live.is_some_and(|r| r.banned) {
-            return false;
+        self.technology_access(product) == Some(true)
+    }
+
+    /// A missing recipe cannot establish a ban. Planning can leave the
+    /// question open. Forecasting new unlocks still needs positive evidence.
+    pub(crate) fn technology_access(&self, product: &str) -> Option<bool> {
+        if self.tech.rows.get(product).is_some_and(|r| r.banned) {
+            return Some(false);
         }
-        let level = live
+        self.level_access(product)
+    }
+
+    /// The global technology cap and effective product level apply to
+    /// forecasts for every seat. A level check alone cannot grant access.
+    pub(crate) fn level_access(&self, product: &str) -> Option<bool> {
+        let level = self
+            .tech
+            .rows
+            .get(product)
             .and_then(|r| r.level)
             .or_else(|| self.modes.get(&self.tech.mode)?.get(product)?.level)
             .or_else(|| self.entries.get(product).map(|e| e.access.level));
-        level.is_some_and(|l| (0..=self.tech.cap.unwrap_or(10)).contains(&l))
+        level.map(|l| (0..=self.tech.cap.unwrap_or(10)).contains(&l))
     }
 
     pub(super) fn requirements<'a>(&'a self, k: &str, e: &'a Entry) -> &'a [String] {
@@ -173,6 +200,86 @@ impl Book {
             .and_then(|p| p.needs.as_deref())
             .or_else(|| self.modes.get(&self.tech.mode)?.get(k)?.needs.as_deref())
             .unwrap_or(&e.required)
+    }
+
+    pub(super) fn recipe(&self, k: &str, country: &str, superweapons: bool) -> Option<Recipe<'_>> {
+        let entry = self.entries.get(k)?;
+        if !self.permitted(k)
+            || !entry.access.allows(country)
+            || !superweapons && crate::strategic::SUPER.contains(&k)
+        {
+            return None;
+        }
+        let lane = match self.registered.get(k).copied()? {
+            "BuildingTypes" => "building",
+            "InfantryTypes" => "infantry",
+            "AircraftTypes" => "aircraft",
+            "VehicleTypes" if entry.levels[0].naval => "naval",
+            "VehicleTypes" => "vehicle",
+            _ => return None,
+        };
+        let public = self.tech.rows.get(k);
+        Some(Recipe {
+            entry,
+            needs: self.requirements(k, entry),
+            lane,
+            lanes: public.and_then(|r| r.lanes.as_deref()),
+            limit: public.and_then(|p| p.limit).unwrap_or(entry.access.limit),
+            unknown: public.is_some_and(|p| p.unknown),
+        })
+    }
+
+    /// Time for a single construction yard to supply an unopposed opening,
+    /// then for one factory to finish its first product. The short provider
+    /// list is in dependency order, beginning with the existing yard.
+    /// Resolve each prerequisite once across the whole branch. No income,
+    /// movement or placement delay is assumed. A missing rule is not a bid.
+    pub(crate) fn opening_time(
+        &self,
+        country: &str,
+        providers: &[&str],
+        product: &str,
+    ) -> Option<u32> {
+        if !(2..=16).contains(&providers.len()) || self.kind(providers[0]) != Kind::ConYard {
+            return None;
+        }
+        let end = self.recipe(product, country, false)?;
+        let mut frames = 0u32;
+        let mut selected = 0u32;
+        for i in (1..=providers.len()).rev() {
+            let code = if i == providers.len() {
+                product
+            } else if selected & (1 << i) != 0 {
+                providers[i]
+            } else {
+                continue;
+            };
+            let row = self.recipe(code, country, false)?;
+            if row.unknown || row.limit <= 0 || i < providers.len() && row.lane != "building" {
+                return None;
+            }
+            let stats = row.entry.levels[0];
+            frames = frames.checked_add(self.duration(stats, 1)? as u32)?;
+            for term in row.needs {
+                let at = providers[..i].iter().position(|p| {
+                    self.groups.meets(term, p)
+                        && (*p == providers[0]
+                            || self.permitted(p)
+                                && self
+                                    .entries
+                                    .get(*p)
+                                    .is_some_and(|e| e.access.allows(country)))
+                })?;
+                selected |= 1 << at;
+            }
+        }
+        // A ship, for example, cannot be trained without a dock even if
+        // the public prerequisite list only specified its technology.
+        providers
+            .iter()
+            .enumerate()
+            .any(|(i, p)| (i == 0 || selected & (1 << i) != 0) && self.supplies(&end, p))
+            .then_some(frames)
     }
 
     // Reverse every currently satisfiable recipe once per owner. A missing
@@ -209,29 +316,15 @@ impl Book {
         let mut available = BTreeMap::new();
         for code in &self.products {
             let k = code.as_str();
-            let entry = &self.entries[k];
-            let access = &entry.access;
-            if !self.permitted(k)
-                || !access.allows(country)
-                || !superweapons && crate::strategic::SUPER.contains(&k)
-            {
+            let Some(r) = self.recipe(k, country, superweapons) else {
                 continue;
-            }
-            let public = self.tech.rows.get(k);
-            let limit = public.and_then(|p| p.limit).unwrap_or(access.limit);
-            if limit > 0 && site.count(k) >= limit as usize {
-                continue;
-            }
-            let lane = match self.registered[k] {
-                "BuildingTypes" => "building",
-                "InfantryTypes" => "infantry",
-                "AircraftTypes" => "aircraft",
-                "VehicleTypes" if entry.levels[0].naval => "naval",
-                "VehicleTypes" => "vehicle",
-                _ => continue,
             };
+            if r.limit > 0 && site.count(k) >= r.limit as usize {
+                continue;
+            }
+            let lane = r.lane;
             let mut unique = BTreeSet::new();
-            if let Some(rows) = public.and_then(|r| r.lanes.as_ref()) {
+            if let Some(rows) = r.lanes {
                 let mut active = rows.iter().filter_map(|l| providers.get(l.as_str()));
                 let Some(first) = active.next() else { continue };
                 if active.next().is_none()
@@ -249,7 +342,7 @@ impl Book {
             }
             let mut missing = Vec::new();
             let mut gates = BTreeSet::new();
-            for term in self.requirements(k, entry) {
+            for term in r.needs {
                 match providers.get(term.as_str()) {
                     None => missing.push(term.as_str()),
                     Some(Some(p)) => {
@@ -259,7 +352,9 @@ impl Book {
                 }
             }
             // Override bypasses the prerequisites, never the production lane.
-            let mut overrides = access
+            let mut overrides = r
+                .entry
+                .access
                 .alternatives
                 .iter()
                 .filter_map(|p| providers.get(p.as_str()));
@@ -358,6 +453,35 @@ mod tests {
     use crate::rules::tests::compile;
     use serde_json::json;
     const DATA: &str = "[BuildingTypes]\n1=F\n2=A\n3=B\n[VehicleTypes]\n1=U\n[F]\nFactory=UnitType\n[A]\nCost=500\n[B]\nCost=500\n[U]\nPrerequisite=F,A\nPrerequisiteOverride=B\nRequiredHouses=French\nBuildLimit=1\nTechLevel=6\nCost=500";
+
+    #[test]
+    fn only_reachable_providers_count_once_and_the_factory_must_match() {
+        let mut b = compile(
+            "[General]\nPrerequisiteTech=L\nPrerequisitePower=P\n[BuildingTypes]\n10=Y\n11=P\n12=D\n13=L\n14=R\n[VehicleTypes]\n15=BOAT\n[Y]\nConstructionYard=yes\nTechLevel=-1\nFactory=BuildingType\n[P]\nCost=800\nPrerequisite=Y\n[D]\nCost=1000\nFactory=UnitType\nNaval=yes\nPrerequisite=POWER,Y\n[L]\nCost=2000\nPrerequisite=P,D,Y\n[R]\nTechLevel=11\n[BOAT]\nCost=1800\nTechLevel=6\nNaval=yes\nRequiredHouses=French\nPrerequisite=D,TECH",
+        );
+        let chain = ["Y", "P", "R", "D", "L"];
+        let time = |c| b.duration(b.get(c, "", 0, None), 1).unwrap() as u32;
+        let base = time("P") + time("D") + time("BOAT");
+        assert_eq!(
+            b.opening_time("French", &chain, "BOAT"),
+            Some(base + time("L"))
+        );
+        assert_eq!(b.opening_time("British", &chain, "BOAT"), None);
+        assert_eq!(b.opening_time("French", &["Y", "D", "L"], "BOAT"), None);
+        b.tech.insert("L", &json!({"techLevel":11})).unwrap();
+        assert_eq!(b.opening_time("French", &chain, "BOAT"), None);
+        b.tech
+            .insert("BOAT", &json!({"prerequisites":["D"]}))
+            .unwrap();
+        assert_eq!(b.opening_time("French", &chain, "BOAT"), Some(base));
+        b.tech
+            .insert(
+                "BOAT",
+                &json!({"prerequisites":["D"],"factories":["vehicle"]}),
+            )
+            .unwrap();
+        assert_eq!(b.opening_time("French", &chain, "BOAT"), None);
+    }
 
     fn lost(book: &Book, buildings: &[&str], seat: &str) -> Vec<String> {
         let mut stock = Industry::default();

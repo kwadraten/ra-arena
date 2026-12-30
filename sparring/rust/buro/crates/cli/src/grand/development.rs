@@ -9,8 +9,8 @@ use crate::{
     macro_budget::Outlook,
     memory::Strategy,
     production::Production,
-    rules::Kind,
-    strategic::{point, threat},
+    rules::{Kind, Unlocks},
+    strategic::threat,
     world::*,
 };
 use buro_strategy::outlook::{self, Goal, Input, PERIOD, Plan, Project};
@@ -253,31 +253,24 @@ fn match_confidence(t: &Turn, code: &str) -> i32 {
         .unwrap_or(0)
 }
 
-fn preview(t: &Turn, root: &str, mut q: Project, need: bool) -> Option<Project> {
-    let seat = list(t.w.view, "players")
-        .iter()
-        .find(|v| v["own"] == true)
-        .map_or("", |v| text(v, "country"));
-    let mut owned =
-        t.w.bases
-            .iter()
-            .chain(t.w.units.iter().filter(|u| {
-                u.code == crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).worker
-            }))
-            .map(|u| u.code)
-            .collect::<Vec<_>>();
-    owned.sort_unstable();
-    owned.dedup();
-    let potential = |current: &[&str], addon: &str| {
+fn preview(
+    t: &Turn,
+    p: &Production,
+    tech: &Unlocks,
+    root: &str,
+    mut q: Project,
+    need: bool,
+) -> Option<Project> {
+    let potential = |completed: &[&str]| {
         knowledge::code_set(CodeSet::Counters)
             .iter()
-            .filter(|k| t.book.opens(k, addon, current, seat))
+            .filter(|k| !p.requested(k) && !tech.queued(k) && tech.opens(k, completed))
             .map(|k| match_confidence(t, k))
             .max()
             .unwrap_or(0)
     };
     let base = if need { 250 } else { 105 };
-    let direct = potential(&owned, root);
+    let direct = potential(&[root]);
     if direct > 0 {
         q.counter = base * direct / 100;
         return Some(q);
@@ -287,14 +280,10 @@ fn preview(t: &Turn, root: &str, mut q: Project, need: bool) -> Option<Project> 
     }
     // A radar can be an intermediate condition for the laboratory.
     // Price both structures and their time and power; issue only the radar.
-    let next = t
-        .book
+    t.book
         .codes_of_kind(Kind::Lab)
         .iter()
-        .filter(|lab| t.book.opens(lab, root, &owned, seat))
-        .collect::<Vec<_>>();
-    owned.push(root);
-    next.into_iter()
+        .filter(|lab| !p.requested(lab) && !tech.queued(lab) && tech.opens(lab, &[root]))
         .filter_map(|lab| {
             let spec = t.book.get(lab, "building", 0, None);
             let power = t.book.get(root, "building", 0, None).power + spec.power;
@@ -304,7 +293,7 @@ fn preview(t: &Turn, root: &str, mut q: Project, need: bool) -> Option<Project> 
             {
                 return None;
             }
-            let confidence = potential(&owned, lab);
+            let confidence = potential(&[root, lab]);
             if confidence == 0 {
                 return None;
             }
@@ -450,12 +439,19 @@ impl Projects {
             } else {
                 &[]
             };
+            if choices.is_empty() {
+                return x;
+            }
+            let tech = t.book.unlocks(t.w, t.policy.superweapons);
             for &code in choices {
+                if p.requested(code) || tech.queued(code) {
+                    continue;
+                }
                 let Some(mut q) = quote(t, p, code, "building") else {
                     continue;
                 };
                 if t.policy.knobs.on("tech-path") {
-                    if let Some(project) = preview(t, code, q, need) {
+                    if let Some(project) = preview(t, p, &tech, code, q, need) {
                         x.items[2] = Some(project);
                         x.codes[2] = Some(code);
                         break;
@@ -467,7 +463,12 @@ impl Projects {
                 let unlocked = knowledge::code_set(CodeSet::Unlocks)
                     .iter()
                     .copied()
-                    .filter(|k| t.book.requires(k, code))
+                    .filter(|k| {
+                        t.book.requires(k, code)
+                            && !p.requested(k)
+                            && !tech.queued(k)
+                            && tech.opens(k, &[code])
+                    })
                     .any(|k| {
                         let s = t.book.get(k, "", 0, None);
                         s.cost_known
@@ -634,14 +635,19 @@ impl Planner {
                 .map(|u| p.d(u.pos).isqrt())
                 .min()
                 .unwrap_or(999);
-        if self.focus.is_none_or(|q| q.d(p) > 64) || distance + 3 <= self.distance || distance <= 10
+        // This sample closes the previous maneuver and opens the next one.
+        // Time spent securing a post must not exhaust a new assault on its
+        // first step. Continuous pressure keeps the same progress baseline.
+        if !matches!(self.active, Some(Goal::Attack | Goal::Contain))
+            || self.focus.is_none_or(|q| q.d(p) > 64)
+            || distance + 3 <= self.distance
+            || distance <= 10
         {
             self.progress = now;
             self.distance = distance;
             self.focus = Some(p);
         }
         now.saturating_sub(self.progress) >= 960
-            && matches!(self.active, Some(Goal::Attack | Goal::Contain))
     }
 
     pub fn choose(
@@ -693,6 +699,7 @@ impl Planner {
         if d.trade.active() {
             // Pause strategic development without discarding its goal,
             // allocation or reaction state; resume when the trade ends.
+            self.focus = None;
             return feedback;
         }
         let mut projects = Projects::from(t, market, b, production, operation);
@@ -739,11 +746,8 @@ impl Planner {
             .sum::<i64>()
             .saturating_sub(i64::from(a.enemy_field))
             / 5);
-        let fronts = operation
-            .sector
-            .or(b.frontier)
-            .or(b.blockade)
-            .or(market.next_field);
+        let fronts = operation.sector.or(b.proposed_post(market.next_field));
+        let (contact, post) = operation.arrivals(t, goal, fronts);
         let mut visible = false;
         if let Some(pos) = goal {
             for e in t
@@ -765,23 +769,10 @@ impl Planner {
                 }
             }
             a.enemy_guard = a.enemy_guard.min(100000);
-            let mut times = w
-                .units
-                .iter()
-                .filter(|o| crate::valuation::line(t.book.profile(**o), o.category))
-                .map(|&o| {
-                    let s = t.book.profile(o);
-                    (point(o.pos).distance(point(pos)) - s.primary.range).max(0) / s.speed.max(1)
-                })
-                .collect::<Vec<_>>();
-            times.sort_unstable();
-            a.travel = times
-                .get(times.len() / 2)
-                .copied()
-                .unwrap_or(1600)
-                .min(3600);
+            a.travel = contact.unwrap_or(1600).min(3600);
             a.relief = (a.enemy_capacity * a.travel.min(PERIOD) / PERIOD).min(100000);
             a.can_attack = operation.attack_feasible()
+                && contact.is_some()
                 && !d.phase.holding()
                 && visible
                 && a.target_value > 0
@@ -791,16 +782,7 @@ impl Planner {
         }
         let reference = if b.unit_price > 0 { b.unit_price } else { 900 };
         a.escort = cap(i64::from(reference.clamp(200, 2500)) * operation.committed.min(24) as i64);
-        a.control_travel = fronts.and_then(|q| {
-            w.units
-                .iter()
-                .filter(|u| crate::valuation::line(t.book.profile(**u), u.category))
-                .map(|&u| {
-                    let speed = t.book.profile(u).speed.max(1);
-                    point(u.pos).distance(point(q)) / speed
-                })
-                .min()
-        });
+        a.control_travel = post.map(|f| f.min(3600));
         a.contest = fronts.map_or(0, |q| {
             let supply = t.map.atlas.bales(q).map_or(2200, |(ore, gems)| {
                 cap(i64::from(ore) * i64::from(t.book.ore)
@@ -829,6 +811,7 @@ impl Planner {
         }
         a.can_contain = !d.phase.holding()
             && !operation.halted()
+            && a.control_travel.is_some()
             && a.contest > 0
             && d.core >= 3
             && flags.on("fronts")
@@ -848,7 +831,10 @@ impl Planner {
         } else {
             40
         };
-        let stalled = self.stalled(t, goal);
+        let stalled = self.stalled(
+            t,
+            goal.filter(|_| !operation.halted() && !d.phase.holding()),
+        );
         let trigger = self.changes.observe(t, operation, &a, stalled, losing);
         a.stalled =
             stalled || budget.stalled > 0 || losing || trigger == EventTrigger::MajorBattleLoss;

@@ -65,6 +65,8 @@ struct Boat {
     boarding: Option<Boarding>,
     home_shore: Cell,
     target_beach: Cell,
+    /// Frame when the last destination was visible.
+    charted: u32,
     since: u32,
     last_order: Option<u32>,
     unload_sent: Option<u32>,
@@ -116,7 +118,7 @@ pub(super) fn ready<'a>(
 ) -> Option<Object<'a>> {
     let u = t.ids.get(id)?;
     (t.ids.previous.get(&id).is_some_and(|(p, ..)| *p == u.pos)
-        && !super::busy(id, u, tasks, out)
+        && super::available(id, u, tasks, out)
         && u.can("march")
         && u.raw["moving"] != true
         && u.hp.is_none_or(|hp| hp > 35)
@@ -358,13 +360,23 @@ impl Ferry {
         })
     }
 
-    fn observe(&mut self, t: &Turn, tasks: &mut Activity, out: &Plan) {
+    fn observe(
+        &mut self,
+        t: &Turn,
+        tasks: &mut Activity,
+        out: &Plan,
+        screen: &super::beach::Screen,
+    ) {
         let now = t.w.frame;
         self.cool
             .retain(|id, until| now < *until && t.ids.get(*id).is_some());
         let cool = &mut self.cool;
         self.boats.retain(|&id, boat| {
-            let Some(u) = t.ids.get(id).filter(|&u| !super::busy(id, u, tasks, out)) else {
+            let Some(u) = t
+                .ids
+                .get(id)
+                .filter(|&u| super::available(id, u, tasks, out))
+            else {
                 tasks.interrupted += 1;
                 return false;
             };
@@ -372,7 +384,14 @@ impl Ferry {
             if let Some(b) = &mut boat.boarding {
                 if let Some(ro) = t.ids.get(b.rider) {
                     b.last_pos = ro.pos;
-                    if now.saturating_sub(b.started) >= if t.policy.maritime() { 384 } else { 256 }
+                    if !screen.passenger(b.rider, ro, tasks, out) {
+                        // It is still visible and another job took it. Only
+                        // failure to board should put a rider on the blacklist.
+                        boat.boarding = None;
+                        tasks.interrupted += 1;
+                        tasks.events.push("ferry_rider_released");
+                    } else if now.saturating_sub(b.started)
+                        >= if t.policy.maritime() { 384 } else { 256 }
                     {
                         boat.failed_riders.insert(b.rider);
                         boat.boarding = None;
@@ -380,7 +399,20 @@ impl Ferry {
                         tasks.events.push("ferry_board_timeout");
                     }
                 } else if b.sent.is_some_and(|f| now.saturating_sub(f) <= 224)
-                    && (has_unload || b.last_pos.d(u.pos) <= 49)
+                    && match u.occupants() {
+                        _ if !t.policy.maritime() || is_air_transport(u, t.book.profile(u)) => {
+                            has_unload || b.last_pos.d(u.pos) <= 49
+                        }
+                        Some(n) => {
+                            n as usize == boat.passengers.len() + 1
+                                && t.ids.previous.contains_key(&id)
+                                && b.last_pos.d(u.pos) <= 49
+                        }
+                        None => {
+                            u.raw["occupants"].is_null()
+                                && (has_unload || b.last_pos.d(u.pos) <= 49)
+                        }
+                    }
                 {
                     boat.passengers.push(b.code.clone());
                     boat.used_size += b.size.max(1);
@@ -392,7 +424,9 @@ impl Ferry {
                     tasks.interrupted += 1;
                 }
             }
-            if boat.phase == Phase::Unloading
+            // A cancelled crossing still belongs to its pilot until the
+            // manifest confirms the unload. Losing a menu is not a receipt.
+            if (boat.phase == Phase::Unloading || u.occupants() == Some(0))
                 && boat.unload_sent.is_some_and(|f| {
                     let elapsed = now.saturating_sub(f);
                     if is_air_transport(u, t.book.profile(u)) {
@@ -447,19 +481,19 @@ impl Ferry {
         t: &Turn<'_, 'a>,
         tasks: &mut Activity,
         out: &mut Plan<'a>,
-        island: bool,
-        cut_off: bool,
+        crossing: bool,
         visited: &BTreeSet<(i32, i32)>,
+        screen: &super::beach::Screen,
     ) {
         if !t.policy.knobs.on("amphibious") {
             self.boats.clear();
             self.cool.clear();
             return;
         }
-        self.observe(t, tasks, out);
+        self.observe(t, tasks, out, screen);
         let mw = t.policy.megawealth();
         let oil_goal = find_oil_target(t, t.w.home);
-        let active_need = island || cut_off || oil_goal.is_some() || mw;
+        let active_need = crossing || oil_goal.is_some() || mw;
         if !active_need && self.boats.values().all(|b| b.passengers.is_empty()) {
             self.boats.clear();
             return;
@@ -477,7 +511,7 @@ impl Ferry {
             for (&id, &u) in &t.ids.units {
                 if self.boats.contains_key(&id)
                     || self.cool.contains_key(&id)
-                    || super::busy(id, u, tasks, out)
+                    || !super::available(id, u, tasks, out)
                     || u.hp.is_some_and(|hp| hp <= 35)
                 {
                     continue;
@@ -487,6 +521,27 @@ impl Ferry {
                     continue;
                 }
                 let air = is_air_transport(u, s);
+                let sea = t.policy.maritime() && !air;
+                let destination = if air {
+                    oil_goal
+                        .and_then(|g| find_drop_near(t, g))
+                        .or_else(|| find_target_beach(t, u.pos))
+                        .or(oil_goal)
+                } else {
+                    oil_goal
+                        .and_then(|g| find_beach_near(t, g, u.pos))
+                        .or_else(|| find_target_beach(t, u.pos))
+                };
+                // A maritime convoy cannot launch for its own rendezvous.
+                // Do not take a crew (or somebody else's loaded ferry) for
+                // that placeholder, or scan for an unused berth every turn.
+                if sea
+                    && (destination.is_none()
+                        || w.loaded(u)
+                        || u.occupants().is_some() && !empty(t, u))
+                {
+                    continue;
+                }
                 let Some(home_shore) = (if air {
                     Some(w.home)
                 } else {
@@ -494,18 +549,10 @@ impl Ferry {
                 }) else {
                     continue;
                 };
-                let target_beach = if air {
-                    oil_goal
-                        .and_then(|g| find_drop_near(t, g))
-                        .or_else(|| find_target_beach(t, u.pos))
-                        .or(oil_goal)
-                        .unwrap_or(home_shore)
-                } else {
-                    oil_goal
-                        .and_then(|g| find_beach_near(t, g, u.pos))
-                        .or_else(|| find_target_beach(t, u.pos))
-                        .unwrap_or(home_shore)
-                };
+                let target_beach = destination.unwrap_or(home_shore);
+                if sea && target_beach == home_shore {
+                    continue;
+                }
                 self.boats.insert(
                     id,
                     Boat {
@@ -515,6 +562,7 @@ impl Ferry {
                         boarding: None,
                         home_shore,
                         target_beach,
+                        charted: now,
                         since: now,
                         last_order: None,
                         unload_sent: None,
@@ -548,7 +596,6 @@ impl Ferry {
             };
             let s = t.book.profile(u);
             let air = is_air_transport(u, s);
-            tasks.occupied.insert(id);
             let Some(boat) = self.boats.get_mut(&id) else {
                 continue;
             };
@@ -580,13 +627,51 @@ impl Ferry {
                 })
             };
             let is_recon_only = air && real_dest.is_none();
+            let sea = t.policy.maritime() && !air;
+            let staging = matches!(
+                boat.phase,
+                Phase::Staging | Phase::Boarding | Phase::WaitingConvoy
+            );
+            let real_dest = real_dest.filter(|p| !sea || *p != boat.home_shore);
+            if sea
+                && staging
+                && !has_eng
+                && !boat
+                    .boarding
+                    .as_ref()
+                    .is_some_and(|b| t.book.has_role(&b.code, crate::rules::Role::Engineer))
+                && (real_dest.is_none() || boat.unload_sent.is_some())
+            {
+                // Do not repeat Enter into fog. Allow a sent rider to
+                // arrive, or the usual owner/timeout checks to release him.
+                if boat.boarding.as_ref().is_some_and(|b| b.sent.is_none()) {
+                    boat.boarding = None;
+                }
+                // One move interval tolerates a brief loss of sight.
+                if now.saturating_sub(boat.charted) >= 64 && boat.boarding.is_none() {
+                    if boat.passengers.is_empty() {
+                        self.boats.remove(&id);
+                        continue;
+                    }
+                    if boat.at_home(u, false)
+                        && t.ids.previous.contains_key(&id)
+                        && t.map.land_reachable(u.pos)
+                        && u.occupants() == Some(boat.passengers.len() as i32)
+                        && boat.unload_sent.is_none_or(|f| now.saturating_sub(f) >= 32)
+                        && let Some(a) = w.actions(u).find(|a| a["kind"] == "unload")
+                    {
+                        out.push((240, Intent::Offered(a)));
+                    }
+                }
+                tasks.occupied.insert(id);
+                continue;
+            }
+            tasks.occupied.insert(id);
             if let Some(beach) = real_dest
-                && (matches!(
-                    boat.phase,
-                    Phase::Staging | Phase::Boarding | Phase::WaitingConvoy
-                ) || (t.policy.maritime() && boat.phase == Phase::Crossing))
+                && (staging || t.policy.maritime() && boat.phase == Phase::Crossing)
             {
                 boat.target_beach = beach;
+                boat.charted = now;
             }
             match boat.phase {
                 Phase::Staging => {
@@ -623,8 +708,8 @@ impl Ferry {
                                 .filter_map(|(&rid, &rider)| {
                                     if rid == id
                                         || claimed_riders.contains(&rid)
-                                        || tasks.occupied.contains(&rid)
-                                        || tasks.riders.contains_key(&rid)
+                                        || screen.cover.holds(rid)
+                                        || !screen.passenger(rid, rider, tasks, out)
                                         || boat.failed_riders.contains(&rid)
                                         || (!for_oil
                                             && t.book

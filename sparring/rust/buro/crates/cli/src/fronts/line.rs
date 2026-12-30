@@ -191,9 +191,13 @@ pub(super) fn assign(
                     o.escort()
                         || o.lane == expedition::CONTROL
                         || matches!(o.role, Role::Withdraw | Role::Scout | Role::Raid)
-                        || o.role == Role::Intercept
-                            && o.focus
-                                .is_some_and(|p| p.d(enemy) > 144 && p.d(m.u.pos) < 100)
+                        // A responder can join the line at its own incident.
+                        // Only the dispatcher may release an assigned group
+                        // to a different contact, including during the march.
+                        || o.role == Role::Intercept && o.focus.is_some_and(|p| {
+                            p.d(enemy) > BATTLE * BATTLE
+                                && (o.group.is_some() || p.d(m.u.pos) < 100)
+                        })
                 })
         };
         let candidates = members.iter().filter(eligible).copied().collect::<Vec<_>>();

@@ -71,10 +71,7 @@ fn select(
     market.desired = 5;
     let mut requests = offers
         .iter()
-        .map(|&(priority, code)| Request {
-            priority,
-            code: code.to_owned(),
-        })
+        .map(|&(priority, code)| Request::from_pair((priority, code)))
         .collect::<Vec<_>>();
     let mut out = vec![];
     let x = Offers::read(t.w, EconomyPolicy::read(&t.policy.knobs), p).suggest(
@@ -93,6 +90,80 @@ fn select(
         })
         .collect();
     (x, types)
+}
+
+#[test]
+fn only_the_verified_field_vacancy_can_bid_against_the_factory_reserve() {
+    let book = crate::rules::tests::compile(
+        "[InfantryTypes]\n3=DOG\n[DOG]\nCost=200\nSpeed=8\nSight=9\nDetectDisguise=yes\n[BuildingTypes]\n5=NAWEAP\n6=NAHAND\n[NAWEAP]\nFactory=UnitType\n[NAHAND]\nFactory=InfantryType\n",
+    );
+    let policy = Policy {
+        short_game: Some(true),
+        ..Policy::default()
+    };
+    let mut g = Geography::default();
+    g.atlas.opposite = Some(Cell(74, 30));
+    for (name, cash, held, alarm, expected) in [
+        ("vacant", 2600, true, false, true),
+        ("treasury", 1599, true, false, false),
+        ("available", 2600, false, false, false),
+        ("rear alarm", 2600, true, true, false),
+        ("released", 2600, true, false, true),
+    ] {
+        let (_, mut v) = input(cash);
+        v["players"] =
+            json!([{"own":true,"country":"Russians"},{"own":false,"human":true,"country":"Arabs"}]);
+        v["frame"] = json!(9600);
+        v["tick"] = json!(600);
+        v["exploredTerrain"] = json!([]);
+        v["units"] = json!([
+            {"id":"post","type":"DOG","category":"infantry","health":100,"x":14,"y":22,"capabilities":["march"]},
+            {"id":"wounded","type":"DOG","category":"infantry","health":25,"x":17,"y":22,"capabilities":["march"]}
+        ]);
+        v["actions"] = json!([{"id":"dog","kind":"produce","category":"infantry","type":"DOG"}]);
+        let w = World::read(&v).unwrap();
+        let ids = Registry::default().advance(&w, &book);
+        let mut intel = Intel::read(&w, &book, policy);
+        intel.directive.country = crate::campaign::Country::Russia;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            map: &g,
+            book: &book,
+            intel: &intel,
+            policy,
+        };
+        let p = Production::default();
+        let m = Investment::default();
+        let mut a = Activity::default();
+        if held {
+            a.occupied.insert(t.ids.id(w.units[0]));
+        }
+        if alarm {
+            a.rear_alarm = Some(w.home);
+        }
+        let mut requests = vec![Request::from_pair((239, "DOG"))];
+        assert!(frugal::column(&t), "{name}");
+        assert!(frugal::defers(&t, &m, &requests[0]), "{name}");
+        requests.extend(Request::scout(&t, &a, &p, false));
+        assert_eq!(requests.len(), 1 + usize::from(expected), "{name}");
+        let mut out = vec![];
+        Offers::read(&w, EconomyPolicy::read(&policy.knobs), &p).suggest(
+            &t,
+            &m,
+            &a,
+            &crate::relay::Requests::default(),
+            &mut requests,
+            &mut out,
+        );
+        assert_eq!(out.len(), usize::from(expected), "{name}");
+        if expected {
+            assert!(
+                matches!(out[0],(217, Offered(o)) if o["id"] == "dog"),
+                "{name}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -149,10 +220,7 @@ fn tactical_shortage_can_draw_on_expansion_savings_but_not_on_future_cash() {
                     &turn,
                     &m,
                     &Activity::default(),
-                    &Request {
-                        priority,
-                        code: code.to_owned(),
-                    },
+                    &Request::from_pair((priority, code)),
                     lane,
                 )
                 .unwrap()
@@ -247,15 +315,17 @@ fn wealth_orders(t: &Turn, p: &Production, jobs: usize, danger: bool) -> Vec<Str
     let mut requests =
         t.w.offers
             .iter()
-            .map(|a| Request {
-                priority: match text(a, "id") {
-                    "ore" => 252,
-                    "tank" => 235,
-                    "hire" => 231,
-                    _ if danger => 248,
-                    _ => 200,
-                },
-                code: text(a, "type").to_owned(),
+            .map(|a| {
+                Request::from_pair((
+                    match text(a, "id") {
+                        "ore" => 252,
+                        "tank" => 235,
+                        "hire" => 231,
+                        _ if danger => 248,
+                        _ => 200,
+                    },
+                    text(a, "type"),
+                ))
             })
             .collect::<Vec<_>>();
     let mut out = vec![];
@@ -276,6 +346,187 @@ fn wealth_orders(t: &Turn, p: &Production, jobs: usize, danger: bool) -> Vec<Str
             text(q, "type").to_owned()
         })
         .collect()
+}
+
+#[test]
+fn only_a_usable_first_oil_crossing_can_postpone_the_factory_or_hold_a_wage() {
+    let mut b = crate::rules::tests::compile(
+        "[BuildingTypes]\n1=YACNST\n2=YABRCK\n3=YAWEAP\n4=YAYARD\n5=NAPSIS\n\
+        [NAPSIS]\nRadar=yes\nCost=1000\nPower=-50\nStrength=1000\n\
+        [InfantryTypes]\n1=YENGINEER\n2=INIT\n[VehicleTypes]\n1=YHVR\n\
+        [YACNST]\nConstructionYard=yes\nFactory=BuildingType\nStrength=1000\n\
+        [YABRCK]\nFactory=InfantryType\nStrength=500\n\
+        [YAWEAP]\nFactory=UnitType\nCost=2000\nStrength=500\n\
+        [YAYARD]\nFactory=UnitType\nNaval=yes\nCost=1000\nStrength=800\n\
+        [YENGINEER]\nStrength=75\nCost=500\nSpeed=4\nEngineer=yes\n\
+        [INIT]\nStrength=75\nCost=100\nSpeed=4\n\
+        [YHVR]\nStrength=300\nCost=900\nSpeed=7\nPassengers=12\nNaval=yes\nSpeedType=Hover\nMovementZone=AmphibiousDestroyer\n",
+    );
+    b.build_speed = 700;
+    b.multi = 800;
+    let (_, mut v) = input(8900);
+    v["units"] = json!([]);
+    v["buildings"] = json!([
+        {"id":"home","type":"YACNST","category":"building","x":5,"y":5,"health":100},
+        {"id":"camp","type":"YABRCK","category":"building","x":8,"y":6,"health":100}
+    ]);
+    v["rally"] = json!([5, 5]);
+    v["exploredTerrain"] = json!(
+        (0..12)
+            .map(|y| json!({"x":0,"y":y,"cells":"0000000000002220000000"}))
+            .collect::<Vec<_>>()
+    );
+    v["actions"] = json!([
+        {"id":"hire","kind":"produce","category":"infantry","type":"YENGINEER"},
+        {"id":"f","kind":"produce","category":"building","type":"YAWEAP"}
+    ]);
+    let orders = |v: &Value, case: &str, bids: &[(u8, &str)]| {
+        let w = World::read(v).unwrap();
+        let mut g = Geography::default();
+        g.update(&w);
+        g.atlas.islets.push(Cell(16, 5));
+        if case == "barred" {
+            g.atlas.barred.push(Cell(16, 5));
+        }
+        let ids = Registry::default().advance(&w, &b);
+        let policy = Policy {
+            mode: crate::options::MatchMode::Megawealth,
+            ..Policy::default()
+        };
+        let mut intel = Intel::read(&w, &b, policy);
+        intel.directive.local_pressure = i64::from(case == "alarm");
+        let t = Turn {
+            w: &w,
+            map: &g,
+            ids: &ids,
+            book: &b,
+            intel: &intel,
+            policy,
+        };
+        let mut p = Production::default();
+        p.observe(&t);
+        select(&t, &p, 0, bids).1
+    };
+    let works = [(240, "YAWEAP"), (225, "YAYARD")];
+    // A listed but locked dock (e.g. pending a prerequisite) cannot stall its unlock.
+    assert_eq!(orders(&v, "locked", &works), ["YAWEAP"]);
+    v["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"port","kind":"produce","category":"building","type":"YAYARD"}));
+    assert_eq!(orders(&v, "not nominated", &works[..1]), ["YAWEAP"]);
+    assert_eq!(orders(&v, "open", &works), ["YAYARD"]);
+    assert_eq!(orders(&v, "barred", &works), ["YAWEAP"]);
+    // The first mobile sighting may reveal a broad coast only after the
+    // factory is available. Keep that line free briefly, but never buy an
+    // unapproved port, fund a stalled survey, or ignore a home alarm.
+    let mut scouting = v.clone();
+    scouting["exploredTerrain"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(8);
+    scouting["frame"] = json!(720);
+    scouting["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"search","kind":"produce","category":"infantry","type":"INIT"}));
+    let scouting_bids = [(240, "YAWEAP"), (221, "INIT")];
+    assert_eq!(orders(&scouting, "looking", &scouting_bids), ["INIT"]);
+    assert_eq!(orders(&scouting, "no scout", &works[..1]), ["YAWEAP"]);
+    assert!(orders(&scouting, "alarm", &scouting_bids).contains(&"YAWEAP".to_string()));
+    assert!(orders(&scouting, "barred", &scouting_bids).contains(&"YAWEAP".to_string()));
+    scouting["frame"] = json!(2880);
+    assert!(orders(&scouting, "stalled", &scouting_bids).contains(&"YAWEAP".to_string()));
+    let mut industrial = v.clone();
+    industrial["buildings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"works","type":"YAWEAP","category":"building","x":3,"y":7,"health":100}));
+    industrial["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"radar","kind":"produce","category":"building","type":"NAPSIS"}));
+    assert_eq!(
+        orders(
+            &industrial,
+            "dock before radar",
+            &[(234, "NAPSIS"), (225, "YAYARD")]
+        ),
+        ["YAYARD"]
+    );
+    v["buildings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"dock","type":"YAYARD","category":"building","x":12,"y":7,"health":100}));
+    v["actions"].as_array_mut().unwrap().pop();
+    v["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"ship","kind":"produce","category":"naval","type":"YHVR"}));
+    v["economy"]["credits"] = json!(3400);
+    let bids = [(240, "YAWEAP"), (233, "YHVR")];
+    let mut simultaneous = orders(&v, "both lanes", &bids);
+    simultaneous.sort();
+    assert_eq!(simultaneous, ["YAWEAP", "YHVR"]);
+    v["economy"]["credits"] = json!(3399);
+    assert_eq!(orders(&v, "first boat", &bids), ["YHVR"]);
+    v["economy"]["credits"] = json!(900);
+    assert_eq!(orders(&v, "last boat", &[(233, "YHVR")]), ["YHVR"]);
+    v["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"guard","kind":"produce","category":"infantry","type":"INIT"}));
+    let crew = [(238, "YENGINEER"), (200, "INIT")];
+    v["economy"]["credits"] = json!(1400);
+    let simultaneous = [(233, "YHVR"), (200, "INIT")];
+    assert_eq!(orders(&v, "crew wage", &simultaneous), ["YHVR"]);
+    v["frame"] = json!(3616);
+    assert_eq!(orders(&v, "late launch", &simultaneous), ["YHVR"]);
+    v["frame"] = json!(270);
+    v["economy"]["credits"] = json!(700);
+    v["production"] = json!([{"category":"naval","type":"YHVR","state":"building","progress":79}]);
+    assert!(orders(&v, "building", &crew).is_empty());
+    v["production"][0]["state"] = json!("paused");
+    assert_eq!(orders(&v, "paused", &crew), ["INIT"]);
+    v["production"] = json!([]);
+    v["economy"]["credits"] = json!(500);
+    v["units"] = json!([{"id":"ferry","type":"YHVR","category":"naval","x":11,"y":5,"health":100,"capabilities":["march"],"occupants":0}]);
+    assert!(orders(&v, "arrived", &crew).is_empty());
+    assert_eq!(orders(&v, "alarm", &crew), ["INIT"]);
+    v["units"][0]["occupants"] = json!(1);
+    assert_eq!(orders(&v, "occupied", &crew), ["INIT"]);
+    v["units"][0]["occupants"] = json!(0);
+    assert!(orders(&v, "clear", &crew).is_empty());
+    v["frame"] = json!(3000);
+    assert_eq!(orders(&v, "expired", &crew), ["INIT"]);
+}
+
+#[test]
+fn filtering_the_last_offer_preserves_rejections_and_allows_recovery() {
+    let (book, v) = wealth_input("SENGINEER", "E2", "HTNK", "NAHAND");
+    at(&book, &v, false, |t| {
+        let p = Production::default();
+        for record_economy in [false, true] {
+            let turn = Turn {
+                policy: Policy {
+                    mode: crate::options::MatchMode::Megawealth,
+                    record_economy,
+                    ..t.policy
+                },
+                ..*t
+            };
+            let (report, orders) = select(&turn, &p, 2, &[(252, "GAOREP")]);
+            assert!(orders.is_empty());
+            assert_eq!(
+                report,
+                record_economy
+                    .then(|| json!({"rejected":[["GAOREP","wealth"]],"offers":[],"picks":[]})),
+                "record_economy={record_economy}"
+            );
+            let (_, orders) = select(&turn, &p, 2, &[(252, "GAOREP"), (200, "E2")]);
+            assert_eq!(orders, ["E2"], "record_economy={record_economy}");
+        }
+    });
 }
 
 #[test]

@@ -388,18 +388,18 @@ impl Sim {
     /// The initial choice is binding. Later orders are considered only if
     /// this unit and its intended target still have compatible ownership.
     fn crush_contact(&self, e: &Evidence, i: usize) -> Option<usize> {
-        if e.b.crush.is_empty() || e.b.actors[i].speed <= 0 {
+        if e.crush[i] == 0 || e.b.actors[i].speed <= 0 {
             return None;
         }
         let reach = e.b.actors[i].speed * STEP + SCALE / 2;
         let from = self.pieces[i].at;
-        let mut candidates = self.alive & !self.hidden & !(self.warped | self.aloft);
+        let mut candidates = e.crush[i] & self.alive & !(self.hidden | self.warped | self.aloft);
         let mut best = None;
         let mut distance = i32::MAX;
         while candidates != 0 {
             let j = candidates.trailing_zeros() as usize;
             candidates &= candidates - 1;
-            if self.same(i, j) || !e.b.can_crush(i, j) || self.pieces[j].hp <= 0 {
+            if self.same(i, j) || self.pieces[j].hp <= 0 {
                 continue;
             }
             let d = from.distance(self.pieces[j].at);
@@ -478,7 +478,7 @@ impl Sim {
                 p.order
             };
             if let Act::Cross(j, end) = order {
-                if e.b.can_crush(i, j) {
+                if e.crush[i] & bit(j) != 0 {
                     crossings[i] = Some((j, end));
                 } else {
                     order = Act::Guard;
@@ -661,12 +661,11 @@ impl Sim {
             if from == to {
                 continue;
             }
-            for k in 0..e.n {
-                if self.side(k) == side
-                    || self.alive & bit(k) == 0
-                    || untouchable & bit(k) != 0
-                    || !e.b.can_crush(i, k)
-                {
+            let mut candidates = e.crush[i] & self.alive & !untouchable;
+            while candidates != 0 {
+                let k = candidates.trailing_zeros() as usize;
+                candidates &= candidates - 1;
+                if self.side(k) == side {
                     continue;
                 }
                 if contact(from, to, self.pieces[k].at, next[k]) {

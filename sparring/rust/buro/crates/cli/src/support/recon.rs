@@ -132,6 +132,11 @@ fn choose(t: &Turn, r: i32, gap: Option<Cell>) -> Option<Cell> {
     for (p, (weight, home_well)) in landmarks(t, naval) {
         offer(p, weight, home_well);
     }
+    // A camera can settle questions across water or behind hostile guns.
+    // It spends the same coverage and retry budget as mapped landmarks.
+    for probe in &k.probes {
+        offer(probe.at, probe.priority, probe.urgent());
+    }
     if best.is_none()
         && t.w.home != t.w.rally
         && let Some(p) = t.map.frontier(t.w.home, t.w.rally)

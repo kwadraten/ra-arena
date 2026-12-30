@@ -20,12 +20,13 @@ mod continuity;
 mod custody;
 pub(crate) mod eruption;
 mod expedition;
+pub(crate) use expedition::ARRIVAL_WINDOW;
 mod firing;
 mod flank;
 mod formation;
 pub(crate) use formation::firing_line;
 mod glance;
-pub(crate) mod hounds;
+mod hounds;
 mod line;
 mod mass;
 mod massing;
@@ -46,12 +47,13 @@ mod tests;
 pub(crate) mod trample;
 mod trench;
 mod wave;
+pub(crate) use wave::probe_repulsed;
 mod wings;
 mod withdraw;
 use buro_search::SCALE;
 use buro_strategy::deployment;
 use std::{cmp::Reverse, collections::BTreeMap};
-pub(crate) use withdraw::site_response;
+pub(crate) use withdraw::{fallback_response, may_yield, site_response};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Role {
@@ -80,7 +82,7 @@ impl Activity {
 
 /// Independent advances use the same movement controller, but are not
 /// evidence that the main army is engaging its objective.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Detachment {
     Wave,
     Flank,
@@ -112,6 +114,8 @@ pub struct Assignment {
     detachment: Option<Detachment>,
     pub(crate) group: Option<u32>,
     gather: bool,
+    /// A pace correction would send this leader back through its screen.
+    rear_step: bool,
     pub role: Role,
     pub goal: Cell,
     pub focus: Option<Cell>,
@@ -168,6 +172,7 @@ impl Assignment {
         Some(match self.role {
             Role::Intercept if focus && siege => 13000,
             Role::Intercept if focus => 5200,
+            Role::Patrol if self.lane == expedition::CONTROL && focus && target.miner => 4200,
             Role::Raid if focus => 4200,
             Role::Advance if focus => 5300,
             _ if siege && target.enemy && nearby => 3100,
@@ -183,12 +188,81 @@ struct Member<'a> {
     u: Object<'a>,
     s: Stats,
 }
-impl Member<'_> {
+impl<'a> Member<'a> {
+    fn ground(t: &Turn<'_, 'a>, a: &Activity) -> impl Iterator<Item = Self> {
+        t.ids
+            .units
+            .iter()
+            .filter_map(move |(&id, &u)| {
+                if !a.free_for_front(id)
+                    || !combatant(t.book, u.code)
+                    || u.code == knowledge::DRONE_CODE && !t.policy.knobs.on("scouting")
+                    || !u.can("march")
+                    || text(u.raw, "mode") == "repair"
+                    || !t.w.view["exploredTerrain"].is_array()
+                    || t.book.yard_for(u.code).is_some()
+                {
+                    return None;
+                }
+                let s = a.unit_profile(t, id, u);
+                if s.speed <= 0
+                    || s.aircraft
+                    || s.air
+                    || s.naval
+                    || s.spy
+                    || s.engineer
+                    || s.building
+                {
+                    return None;
+                }
+                Some(Member { id, u, s })
+            })
+            .take(384)
+    }
+    // The same roster covers departures, incoming observers and purchases.
+    // Keep strike aircraft with their owner even between sorties.
+    fn scout_role(code: &str, s: Stats) -> bool {
+        if knowledge::HEAVY_AIR_CODES.contains(&code) {
+            return false;
+        }
+        if !(s.air || s.aircraft) {
+            return true;
+        }
+        s.seats == 0
+            && !s.deployer
+            && !s.missile_spawn
+            && !(s.aircraft && s.ammo > 0)
+            && !knowledge::NONCOMBAT_AIR_CODES.contains(&code)
+            && !knowledge::PLANE_CODES.contains(&code)
+            && !knowledge::AIR_TRANSPORT_CODES.contains(&code)
+    }
+    fn air_scouts(t: &Turn<'_, 'a>, a: &Activity) -> impl Iterator<Item = Self> {
+        t.ids
+            .units
+            .iter()
+            .filter_map(move |(&id, &u)| {
+                let s = a.unit_profile(t, id, u);
+                if !(s.air || s.aircraft)
+                    || !a.free_for_front(id)
+                    || !u.can("march")
+                    || text(u.raw, "mode") == "repair"
+                    || u.occupants().is_some_and(|n| n > 0)
+                    || scouting::score(t, u.code, u.category).is_none()
+                {
+                    return None;
+                }
+                Some(Member { id, u, s })
+            })
+            .take(32)
+    }
     fn core(&self) -> bool {
-        crate::valuation::line(self.s, self.u.category)
-            || self.s.control_slots > 0
-            || self.s.primary.spawner
-            || self.s.secondary.spawner
+        Self::core_type(self.s, self.u.category)
+    }
+    fn core_type(s: Stats, category: &str) -> bool {
+        crate::valuation::line(s, category)
+            || s.control_slots > 0
+            || s.primary.spawner
+            || s.secondary.spawner
     }
     fn strength(&self) -> i32 {
         crate::valuation::strength(self.s, self.u.hp.unwrap_or(100)).min(10000)
@@ -253,7 +327,7 @@ pub struct Commander {
     camp: Option<(Cell, Cell, u32)>,
     massing: massing::Massing,
     launched: BTreeMap<Actor, (Cell, u32)>,
-    paced: BTreeMap<Actor, u32>,
+    paced: BTreeMap<Actor, (u32, formation::Column)>,
     targeting: targeting::Targeting,
     chokes: choke::Chokes,
     hard_trade: std::collections::BTreeSet<Actor>,
@@ -265,20 +339,14 @@ pub struct Commander {
 }
 
 fn lead(t: &Turn, enemy: Target) -> Cell {
-    let p = enemy.center();
-    if enemy.stats.building {
-        return p;
-    }
-    let Some(track) = t.intel.knowledge.contacts.iter().find(|c| {
-        c.cell == p
-            && c.code == enemy.object.code
-            && c.owner == text(enemy.object.raw, "owner")
-            && c.seen == t.w.frame
-            && !c.fixed
-            && c.previous.is_some()
-    }) else {
-        return p;
+    let Some(track) = t.intel.knowledge.current_track(enemy, t.w.frame) else {
+        return enemy.center();
     };
+    short_lead(t, enemy, track)
+}
+
+fn short_lead(t: &Turn, enemy: Target, track: &crate::memory::Contact) -> Cell {
+    let p = enemy.center();
     let Cell(x, y) = track.heading();
     let horizon = (enemy.stats.speed * 32 / 256).clamp(1, 3);
     let dest = Cell(p.0 + x * horizon, p.1 + y * horizon);
@@ -286,6 +354,40 @@ fn lead(t: &Turn, enemy: Target) -> Cell {
         dest
     } else {
         p
+    }
+}
+
+/// Only the rendezvous moves. The current observation remains the sole
+/// firing target. Keep the short lead for a close duel, and never follow a
+/// projection across an obstacle or through a hazard.
+fn intercept_worker(t: &Turn, enemy: Target, track: &crate::memory::Contact, eta: u32) -> Cell {
+    let p = enemy.center();
+    if eta == 0 {
+        return p;
+    }
+    let Some(next) = crate::memory::projected_after(track, t.w.frame, enemy.stats.speed, eta)
+    else {
+        return p;
+    };
+    let dest = if eta < 48 {
+        short_lead(t, enemy, track)
+    } else {
+        next
+    };
+    let (dx, dy) = (dest.0 - p.0, dest.1 - p.1);
+    let n = dx.abs().max(dy.abs());
+    if n > 6
+        || !(1..=n).all(|step| {
+            let q = Cell(p.0 + dx * step / n, p.1 + dy * step / n);
+            t.map.atlas.inside(q)
+                && t.map.walk(q)
+                && !t.map.obstruction(q)
+                && !t.intel.knowledge.hazards.iter().any(|h| h.contains(q))
+        })
+    {
+        p
+    } else {
+        dest
     }
 }
 fn elevation_weight(t: &Turn) -> i32 {
@@ -404,9 +506,41 @@ fn assets(t: &Turn) -> Vec<Cell> {
     sites
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Sortie {
     Raid,
+    Pressure,
     Pursuit,
+}
+
+/// An armed harvester is part of the duel, not its own escort. Even a
+/// winning duel is a bad trade if a lone tank cannot disengage.
+fn can_press(t: &Turn, m: &Member, enemy: Target, goal: Cell) -> bool {
+    let op = &t.intel.directive.operation;
+    let from = m.u.pos;
+    let hit = m.s.hit(&enemy.stats);
+    if hit.suicide
+        || hit.range < SCALE
+        || hit.min > 0
+        || !op.connected(from, goal)
+        || !op.connected(goal, t.w.home)
+        || t.intel.knowledge.avoid(goal, from)
+        || t.intel.knowledge.avoid(goal, t.w.home)
+        || m.s.speed <= enemy.stats.speed && point(from).distance(point(goal)) > hit.range
+    {
+        return false;
+    }
+    let back = enemy.stats.hit(&m.s);
+    if back.damage > 0
+        && (back.range > hit.range
+            || enemy.stats.speed >= m.s.speed
+            || crate::valuation::output(enemy.stats, &m.s)
+                * i64::from(enemy.stats.hp(enemy.object))
+                >= crate::valuation::output(m.s, &enemy.stats) * i64::from(m.s.hp(m.u)))
+    {
+        return false;
+    }
+    t.pressure_path(from, m.s, goal, enemy)
 }
 
 // Select by time to inflict useful damage, then preserve an assignment if
@@ -419,8 +553,12 @@ fn send(
     enemy: Target,
     count: usize,
     previous: &BTreeMap<Actor, Route>,
-) {
-    let goal = lead(t, enemy);
+) -> bool {
+    let track = t.intel.knowledge.current_track(enemy, t.w.frame);
+    let worker = sortie == Sortie::Pressure && enemy.miner;
+    let default_goal = track
+        .filter(|_| !worker)
+        .map_or(enemy.center(), |c| short_lead(t, enemy, c));
     let role = Role::Raid;
     let mut available = members
         .iter()
@@ -429,41 +567,64 @@ fn send(
                 return None;
             }
             let hit = m.s.hit(&enemy.stats);
-            if hit.damage <= 0 || hit.reload <= 0 || t.intel.knowledge.avoid(m.u.pos, goal) {
+            if hit.damage <= 0 || hit.reload <= 0 {
+                return None;
+            }
+            let goal = if worker && let Some(c) = track {
+                let gap = (point(m.u.pos).distance(point(enemy.center())) - hit.range).max(0);
+                let eta = (gap + m.s.speed - 1) / m.s.speed;
+                intercept_worker(t, enemy, c, eta as u32)
+            } else {
+                default_goal
+            };
+            if t.intel.knowledge.avoid(m.u.pos, goal) {
                 return None;
             }
             let dist = point(m.u.pos).distance(point(goal));
             let eta = (dist - hit.range).max(0) / m.s.speed.max(1);
-            match sortie {
-                Sortie::Raid if !m.core() || eta > 360 => return None,
-                // Once the seat is empty there is no departure deadline
-                // or need to keep infantry attached to its assault column.
-                _ => {}
+            // A cleared seat has no departure deadline or main column.
+            if sortie != Sortie::Pursuit && (eta > 360 || sortie == Sortie::Raid && !m.core()) {
+                return None;
             }
             let shots = i64::from(hit.burst.max(1));
             let cycle = i64::from(hit.reload.max(1)) + (shots - 1) * 4;
             let hp = i64::from(enemy.stats.hp(enemy.object).max(1));
             let volley = i64::from(hit.damage) * shots;
             let kill = (hp * cycle / volley.max(1)).clamp(0, 600);
+            if sortie == Sortie::Pressure && !enemy.miner && i64::from(eta) + kill > 360 {
+                return None;
+            }
             let bonus = ((600 - kill) * 120 / 600) as i32;
             let old = previous
                 .get(&m.id)
                 .is_some_and(|r| r.mission.role == role && r.mission.goal.d(goal) <= 36);
             let score =
                 eta - bonus - i32::from(old) * 48 + i32::from(m.u.hp.is_some_and(|p| p < 45)) * 75;
-            Some((score, m.id))
+            Some((score, m, goal))
         })
         .collect::<Vec<_>>();
-    available.sort_unstable();
-    for (column, (_, id)) in available.into_iter().take(count).enumerate() {
+    available.sort_unstable_by_key(|(score, m, _)| (*score, m.id));
+    // Check at most eight ranked approaches at each of four sites. Use
+    // the same 32-check budget as the short-range opportunity search.
+    let checks = if sortie == Sortie::Pressure { 8 } else { count };
+    let mut sent = false;
+    for (column, (_, m, goal)) in available
+        .into_iter()
+        .take(checks)
+        .filter(|(_, m, goal)| sortie != Sortie::Pressure || can_press(t, m, enemy, *goal))
+        .take(count)
+        .enumerate()
+    {
         orders.insert(
-            id,
+            m.id,
             Assignment {
                 focus: Some(enemy.center()),
                 ..Assignment::new(role, goal, column, 0)
             },
         );
+        sent = true;
     }
+    sent
 }
 fn nearby_value(t: &Turn, at: Cell) -> (i32, usize) {
     let mut defense = 0;
@@ -487,25 +648,48 @@ fn nearby_value(t: &Turn, at: Cell) -> (i32, usize) {
     (defense, escorts)
 }
 
-fn swipe<'a>(t: &Turn<'_, 'a>, objective: Cell, cleanup: bool) -> Option<Target<'a>> {
-    t.intel
+fn swipes<'w, 'a>(
+    t: &'w Turn<'_, 'a>,
+    objective: Cell,
+    sortie: Sortie,
+) -> impl Iterator<Item = &'w Target<'a>> {
+    let cleanup = sortie == Sortie::Pursuit;
+    let mut choices = t
+        .intel
         .targets
         .iter()
         .filter(|e| {
             e.enemy
-                && (cleanup || e.center().d(objective) > 100 && e.center().d(t.w.home) > 144)
+                && (cleanup
+                    || (sortie == Sortie::Pressure || e.center().d(objective) > 100)
+                        && e.center().d(t.w.home) > 144)
                 && !e.stats.air
                 && !e.stats.naval
-                && (cleanup || e.stats.building || e.object.category == "vehicle" || e.miner)
+                && match sortie {
+                    Sortie::Pressure => {
+                        e.miner && e.acceptable_blast() || e.denial_value(t.book) > 0
+                    }
+                    Sortie::Pursuit => true,
+                    Sortie::Raid => {
+                        (e.stats.building || e.object.category == "vehicle" || e.miner)
+                            && (!e.miner || !t.policy.knobs.on("campaign-pressure"))
+                    }
+                }
         })
         .take(64)
-        .filter_map(|&e| {
+        .filter_map(|e| {
             let p = e.center();
-            let (strength, count) = nearby_value(t, p);
+            // The worker duel and actual relief along the approach are
+            // checked for the selected chassis, including hidden guards.
+            let (strength, count) = if sortie == Sortie::Pressure {
+                (0, 0)
+            } else {
+                nearby_value(t, p)
+            };
             if count > 1 || strength > 2000 || t.intel.knowledge.avoid(t.w.home, p) {
                 return None;
             }
-            let payoff = if e.miner {
+            let payoff = if e.miner || sortie == Sortie::Pressure {
                 4200
             } else if t.book.kind(e.object.code) == Kind::Oil
                 || t.book.kind(e.object.code) == Kind::Refinery
@@ -523,8 +707,9 @@ fn swipe<'a>(t: &Turn<'_, 'a>, objective: Cell, cleanup: bool) -> Option<Target<
                 payoff + e.priority().min(5200) / 2 - strength / 2 - p.d(from).isqrt() * 20;
             (cleanup || weight > 0).then_some((weight, e))
         })
-        .max_by_key(|(v, e)| (*v, Reverse(e.center())))
-        .map(|a| a.1)
+        .collect::<Vec<_>>();
+    choices.sort_by_key(|(v, e)| (*v, Reverse(e.center())));
+    choices.into_iter().rev().map(|a| a.1)
 }
 
 fn slot(t: &Turn, o: Assignment) -> Cell {
@@ -549,6 +734,20 @@ fn slot(t: &Turn, o: Assignment) -> Cell {
     } else {
         p
     }
+}
+// The progress clock and the next move must agree on arrival. A unit
+// two cells away from an explicit station still has work to do.
+fn arrived(t: &Turn, u: Object, target: Cell, job: Assignment) -> bool {
+    let d = u.pos.d(target);
+    if job.station.is_none() {
+        return d <= 4;
+    }
+    d == 0
+        || d == 1
+            && (u.category != "vehicle"
+                || !t.map.has_terrain()
+                || t.book.profile(u).amphibious
+                || crate::navigation::track_toll(t.map, u.pos, target).is_some())
 }
 fn priority_of_role(role: Role) -> u8 {
     match role {
@@ -583,8 +782,8 @@ impl Commander {
             if a.occupied.contains(&id) || t.ids.slot_only(id) {
                 return false;
             }
-            let d = u.pos.d(r.mission.goal);
-            if d < r.closest || u.pos.d(slot(t, r.mission)) <= 4 {
+            let d = u.pos.d(r.mission.station.unwrap_or(r.mission.goal));
+            if d < r.closest || arrived(t, u, slot(t, r.mission), r.mission) {
                 r.progress = now;
                 r.closest = d;
             }
@@ -898,35 +1097,7 @@ impl Commander {
         {
             self.last_contact = Some(w.frame)
         }
-        let members = t
-            .ids
-            .units
-            .iter()
-            .filter_map(|(&id, &u)| {
-                if !a.free_for_front(id)
-                    || !combatant(t.book, u.code)
-                    || u.code == knowledge::DRONE_CODE && !t.policy.knobs.on("scouting")
-                    || !u.can("march")
-                    || text(u.raw, "mode") == "repair"
-                    || !w.view["exploredTerrain"].is_array()
-                    || t.book.yard_for(u.code).is_some()
-                {
-                    return None;
-                }
-                let s = a.unit_profile(t, id, u);
-                if s.speed <= 0
-                    || s.aircraft
-                    || s.air
-                    || s.naval
-                    || s.spy
-                    || s.engineer
-                    || s.building
-                {
-                    return None;
-                }
-                Some(Member { id, u, s })
-            })
-            .take(384);
+        let members = Member::ground(t, a);
         let (drones, mut members): (Vec<_>, Vec<_>) =
             members.partition(|m| m.u.code == knowledge::DRONE_CODE);
         // 开启 lanes 时始终刷新起点，仅有地面成员或侦察单位时才规划网络。
@@ -950,23 +1121,7 @@ impl Commander {
             }
         }
         self.stats.lanes = self.network.lanes.len();
-        let air_scouts = t
-            .ids
-            .units
-            .iter()
-            .filter_map(|(&id, &u)| {
-                let s = a.unit_profile(t, id, u);
-                if !(s.air || s.aircraft)
-                    || !a.free_for_front(id)
-                    || !u.can("march")
-                    || scouting::score(t, u.code, u.category).is_none()
-                {
-                    return None;
-                }
-                Some(Member { id, u, s })
-            })
-            .take(32)
-            .collect::<Vec<_>>();
+        let air_scouts = Member::air_scouts(t, a).collect::<Vec<_>>();
         self.hold(t, a, &mut members);
         self.guard_field(t, a, &mut members);
         let sheltered = self.shelter(t, a, &mut members);
@@ -1128,7 +1283,7 @@ impl Commander {
         let w = t.w;
         self.stable.retain(|id, _| t.ids.get(*id).is_some());
         self.paced
-            .retain(|id, at| t.ids.get(*id).is_some() && w.frame.saturating_sub(*at) <= 256);
+            .retain(|id, (at, _)| t.ids.get(*id).is_some() && w.frame.saturating_sub(*at) <= 96);
         self.hard_trade = a
             .assignments
             .iter()
@@ -1148,63 +1303,15 @@ impl Commander {
             }
         }
     }
-    pub fn march<'a>(&mut self, t: &Turn<'_, 'a>, a: &Activity, out: &mut Plan<'a>) {
+    pub fn march<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &Activity,
+        nav: &mut crate::navigation::Navigation,
+        out: &mut Plan<'a>,
+    ) {
         let w = t.w;
-        let pace_cells = t.policy.knobs.get(crate::params::P::FrontsPaceCells).max(0);
-        let mut front: BTreeMap<(Cell, usize), (i32, i32)> = BTreeMap::new();
-        if pace_cells > 0 {
-            for (&id, &o) in &a.assignments {
-                if o.role != Role::Advance || a.occupied.contains(&id) {
-                    continue;
-                }
-                let Some(u) = t.ids.get(id) else { continue };
-                let s = t.book.profile(u);
-                if s.speed <= 0 {
-                    continue;
-                }
-                let away = u.pos.d(o.goal).isqrt();
-                let entry = front.entry((o.goal, o.lane)).or_insert((away, away));
-                entry.0 = entry.0.min(away);
-                if away <= entry.0 + pace_cells {
-                    let reach = s.primary.range.max(s.secondary.range);
-                    let eta =
-                        (point(u.pos).distance(point(o.goal)) - reach).max(0) / s.speed.max(1);
-                    let slow = front.entry((o.goal, o.lane)).or_insert((away, away));
-                    if eta > slow.1 || slow.0 == away && slow.1 == away {
-                        // track slowest eta in value.1; value.0 remains front distance
-                        if slow.0 == away && slow.1 == away {
-                            slow.1 = eta;
-                        }
-                    }
-                }
-            }
-            // Recompute slowest eta properly within the front cluster.
-            for key in front.keys().copied().collect::<Vec<_>>() {
-                let lead = front[&key].0;
-                let mut slow = (lead, 0);
-                for (&id, &o) in &a.assignments {
-                    if o.role != Role::Advance
-                        || (o.goal, o.lane) != key
-                        || a.occupied.contains(&id)
-                    {
-                        continue;
-                    }
-                    let Some(u) = t.ids.get(id) else { continue };
-                    let s = t.book.profile(u);
-                    if s.speed <= 0 || u.pos.d(o.goal).isqrt() > lead + pace_cells {
-                        continue;
-                    }
-                    let reach = s.primary.range.max(s.secondary.range);
-                    let eta =
-                        (point(u.pos).distance(point(o.goal)) - reach).max(0) / s.speed.max(1);
-                    if eta > slow.1 {
-                        slow.1 = eta;
-                        slow.0 = u.pos.d(o.goal).isqrt();
-                    }
-                }
-                front.insert(key, slow);
-            }
-        }
+        let ahead = formation::ahead(t, a, &self.routes);
         let mut todo = Vec::new();
         for (&id, &o) in &a.assignments {
             if a.occupied.contains(&id) {
@@ -1227,7 +1334,6 @@ impl Commander {
                 continue;
             }
             let target = slot(t, o);
-            let distance = u.pos.d(target);
             let hold = matches!(
                 o.role,
                 Role::Cover | Role::Rally | Role::Patrol | Role::Blockade
@@ -1242,7 +1348,7 @@ impl Commander {
                         .zip(o.station)
                         .is_some_and(|(x, y)| x.d(y) > 9)
             });
-            if distance <= if o.station.is_some() { 1 } else { 4 } {
+            if arrived(t, u, target, o) {
                 if hold
                     && changed
                     && u.can("guard")
@@ -1254,7 +1360,7 @@ impl Commander {
             }
             // The terrain router often replaces a long move with one or
             // two cells before a corner. Reissue after actually reaching it.
-            let delay = if prior.is_some_and(|r| r.next.is_some_and(|p| p.d(u.pos) <= 1)) {
+            let delay = if prior.is_some_and(|r| r.next == Some(u.pos)) {
                 16
             } else if o.role == Role::Intercept {
                 48
@@ -1264,22 +1370,18 @@ impl Commander {
             if !changed && prior.is_some_and(|r| w.frame.saturating_sub(r.sent) < delay) {
                 continue;
             }
-            if pace_cells > 0
-                && o.role == Role::Advance
-                && let Some(&(slow_away, slow_eta)) = front.get(&(o.goal, o.lane))
-                && prior.is_some_and(|r| r.mission.role == Role::Advance)
-            {
-                let away = u.pos.d(o.goal).isqrt();
-                if slow_eta > 0
-                    && away + 8 < slow_away
-                    && away <= front.get(&(o.goal, o.lane)).map_or(away, |v| v.0) + pace_cells
-                    && self
-                        .paced
-                        .get(&id)
-                        .is_none_or(|at| w.frame.saturating_sub(*at) >= 32)
-                    && u.can("stop")
+            if ahead.contains(&id) && !a.braced.contains(&id) && formation::safe_to_wait(t, id, u) {
+                let column = formation::Column::of(o);
+                if self
+                    .paced
+                    .get(&id)
+                    .is_some_and(|&(at, prior)| prior == column && w.frame.saturating_sub(at) < 96)
                 {
-                    self.paced.insert(id, w.frame);
+                    continue;
+                }
+                if u.can("stop")
+                    && prior.is_some_and(|r| formation::Column::of(r.mission) == column)
+                {
                     todo.push((150, 0, id, Intent::Stance(u, "stop"), o));
                     continue;
                 }
@@ -1322,11 +1424,23 @@ impl Commander {
         }
         todo.sort_by_key(|(p, age, id, _, _)| (Reverse(*p), Reverse(*age), *id));
         for (priority, _, id, cmd, o) in todo.into_iter().take(w.limit.saturating_add(8)) {
+            // Spend any remaining route budget in the same order as the
+            // requests. Store the proposed first leg for the normal receipt.
+            let cmd = match (cmd, self.routes.get(&id)) {
+                (Intent::Route(u, at, attack), Some(old)) => {
+                    let Some(next) = old.resume(t, a, nav, u, o, at) else {
+                        continue;
+                    };
+                    Intent::Route(u, next, attack)
+                }
+                _ => cmd,
+            };
             // A pace stop interrupts an earlier march but grants no route.
             // Only actual route and guard requests may install a new one.
             let expected = match cmd {
                 Intent::Route(_, p, attack) => Some(crate::execute::Issued::March(p, attack)),
                 Intent::Stance(_, "guard") => Some(crate::execute::Issued::Guard),
+                Intent::Stance(_, "stop") => Some(crate::execute::Issued::Stop),
                 _ => None,
             };
             if let Some(expected) = expected {
@@ -1352,16 +1466,23 @@ impl Commander {
                 self.launched.remove(&id);
                 continue;
             }
+            if issued == Issued::Stop {
+                self.paced.insert(id, (t.w.frame, formation::Column::of(o)));
+                continue;
+            }
+            self.paced.remove(&id);
             let Some(u) = t.ids.get(id) else { continue };
             let next = match issued {
                 Issued::March(p, _) => Some(p),
                 _ => None,
             };
-            let distance = u.pos.d(o.goal);
-            let previous = self
-                .routes
-                .get(&id)
-                .filter(|r| r.mission.goal.d(o.goal) <= 9 && r.mission.role == o.role);
+            let distance = u.pos.d(o.station.unwrap_or(o.goal));
+            let previous = self.routes.get(&id).filter(|r| {
+                r.mission.goal.d(o.goal) <= 9
+                    && r.mission.role == o.role
+                    && r.mission.lane == o.lane
+                    && r.mission.station == o.station
+            });
             let progress = previous.map_or(t.w.frame, |r| r.progress);
             let closest = previous.map_or(distance, |r| r.closest.min(distance));
             self.routes.insert(
@@ -1486,6 +1607,7 @@ impl Assignment {
             detachment: None,
             group: None,
             gather: false,
+            rear_step: false,
             role,
             goal,
             focus: None,
@@ -1546,4 +1668,4 @@ pub struct StatsReport {
     /// Kept at home, ready to leave, odds and survivors of a second line.
     second: Option<(usize, usize, u32, i64)>,
 }
-pub(crate) use scouting::{hunting, request};
+pub(crate) use scouting::{ScoutBid, hunting, request};

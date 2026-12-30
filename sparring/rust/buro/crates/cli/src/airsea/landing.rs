@@ -26,7 +26,7 @@ mod lesson;
 mod scout;
 mod search;
 
-const ROBOT: &str = "ROBO";
+pub(super) const ROBOT: &str = "ROBO";
 const JET: &str = "JUMPJET";
 /// Soldiers that swim across on their own.
 pub(crate) const COMMANDOS: &[&str] = &["GHOST", "TANY"];
@@ -42,7 +42,7 @@ pub(crate) const RAID: usize = 6;
 /// Robots that are enough while the engine still guards its island thinly.
 const VANGUARD: usize = 7;
 /// Cells around home that the group defends before it sails.
-const HOME: i32 = 22;
+pub(super) const HOME: i32 = 22;
 /// Cells around a goal from which soldiers and tanks come to its help.
 const REACH: i32 = 14;
 /// Cells around a goal in which a fixed gun matters.
@@ -284,9 +284,15 @@ const SUNKEN: &[&str] = &["SUB", "BSUB", "SQD", "DLPH"];
 /// Frames for which the robots go on to where a siege ship was last seen.
 const TRAIL: u32 = 900;
 
+fn near_house(t: &Turn, e: &Target) -> bool {
+    let hull = t.policy.knobs.on("robot-guard") && super::HULLS.contains(&e.object.code);
+    let reach = if hull { HOME } else { HOME / 2 };
+    t.w.bases.iter().any(|b| !afar(e.center(), b.pos, reach))
+}
+
 /// The enemy that the robots at home turn against, and whether it is a ship
 /// that shells the base.
-fn raider(t: &Turn) -> Option<(Cell, bool)> {
+fn raider(t: &Turn, boat: Option<Cell>) -> Option<(Cell, bool)> {
     let home = t.w.home;
     let chases = t.policy.knobs.on("siege-chase");
     let seen = (t.intel.targets.iter())
@@ -294,12 +300,7 @@ fn raider(t: &Turn) -> Option<(Cell, bool)> {
         .filter(|e| e.danger > 0 || super::BESIEGERS.contains(&e.object.code))
         .filter(|e| e.enemy && !e.stats.air && !e.stats.building)
         .filter(|e| !chases || !SUNKEN.contains(&e.object.code))
-        .filter(|e| {
-            let hull = t.policy.knobs.on("robot-guard") && super::HULLS.contains(&e.object.code);
-            let reach = if hull { HOME } else { HOME / 2 };
-            t.w.bases.iter().any(|b| !afar(e.center(), b.pos, reach))
-                || super::besieges(t, e.object.code, e.center())
-        })
+        .filter(|e| near_house(t, e) || super::besieges(t, e.object.code, e.center()))
         .map(|e| {
             let siege = super::besieges(t, e.object.code, e.center());
             (!siege, e.center().d(home), e.object.id, e.center())
@@ -314,7 +315,7 @@ fn raider(t: &Turn) -> Option<(Cell, bool)> {
         (Some((false, .., p)), _) => Some((p, true)),
         (_, Some(p)) => Some((p, true)),
         (Some((.., p)), None) => Some((p, false)),
-        (None, None) => None,
+        (None, None) => boat.map(|p| (p, false)),
     }
 }
 
@@ -562,6 +563,53 @@ fn mark<'a, 'b>(t: &'b Turn<'_, 'a>, u: Object, s: Stats) -> Option<&'b Target<'
         })
 }
 
+fn can_pass(t: &Turn, u: Object) -> bool {
+    u.code == ROBOT
+        && t.policy.knobs.on("robot-crush")
+        && u.hp.is_none_or(|h| h > 25)
+        && u.can("move_target")
+}
+
+fn in_lane(t: &Turn, u: Object, s: &Stats, e: &Target, radius: i32, reserved: &[&str]) -> bool {
+    e.enemy
+        && e.object.hp != Some(0)
+        && s.definitely_crushes(&e.stats)
+        && !e.stats.explodes
+        && !afar(e.center(), u.pos, radius)
+        && !reserved.contains(&e.object.id)
+        && t.map.can_cross(u.pos, e.center())
+}
+
+/// A departing ferry ends the screen, but not an actionable fight at home.
+/// Leave target choice, blast avoidance and victim reservations to the group.
+fn defends(t: &Turn, u: Object) -> bool {
+    if !t.policy.knobs.on("robot-guard")
+        || t.w.limit == 0
+        || afar(u.pos, t.w.home, HOME)
+        || u.hp.is_none_or(|h| h <= 25)
+        || u.raw["online"] == false
+    {
+        return false;
+    }
+    let s = t.book.profile(u);
+    let Some(e) = mark(t, u, s) else { return false };
+    if e.object.hp == Some(0)
+        || e.danger <= 0
+        || e.miner
+        || e.stats.naval
+        || e.stats.building
+        || !near_house(t, e)
+    {
+        return false;
+    }
+    can_pass(t, u) && e.center() != u.pos && in_lane(t, u, &s, e, TREAD, &[])
+        || (u.raw["target"] != e.object.id
+            || u.raw["targetInRange"] != false && u.raw["canFireAtTarget"] != false)
+            && s.selected(&e.stats)
+                .is_some_and(|gun| super::bombard::in_range(u, e.center(), gun))
+            && blow(t, u, e).is_some()
+}
+
 /// One reservation per victim in the current view. The scout and the rest
 /// of the wave must not drive after the same man, or through a bomb.
 fn overrun<'a>(
@@ -570,24 +618,52 @@ fn overrun<'a>(
     s: Stats,
     radius: i32,
     reserved: &mut Vec<&'a str>,
-) -> Option<Intent<'a>> {
-    if u.code != ROBOT
-        || !t.policy.knobs.on("robot-crush")
-        || u.hp.is_some_and(|h| h <= 25)
-        || !u.can("move_target")
-    {
+) -> Option<Blow<'a>> {
+    if !can_pass(t, u) {
         return None;
     }
-    let e = t
+    // Arrival in the same cell is not evidence that a man was crushed.
+    // Finish an observed pass or a live shot there, but never spend the
+    // next order on a zero-length pass. With no other lane, mark can fire.
+    let moving = u.destination();
+    let mut passing = None;
+    let mut overlap = false;
+    let next = t
         .intel
         .targets
         .iter()
-        .filter(|e| e.enemy && s.definitely_crushes(&e.stats) && !e.stats.explodes)
-        .filter(|e| !afar(e.center(), u.pos, radius) && !reserved.contains(&e.object.id))
-        .filter(|e| t.map.can_cross(u.pos, e.center()))
-        .min_by_key(|e| (u.pos.d(e.center()), e.object.id))?;
+        .filter(|e| in_lane(t, u, &s, e, radius, reserved))
+        .inspect(|e| {
+            overlap |= e.center() == u.pos;
+            if moving == Some(e.center()) {
+                passing.get_or_insert(e.object.id);
+            }
+        })
+        .filter(|e| e.center() != u.pos)
+        .min_by_key(|e| (u.pos.d(e.center()), e.object.id));
+    if overlap {
+        if let Some(id) = passing {
+            reserved.push(id);
+            return Some(Blow::Hold);
+        }
+        // On arrival the endpoint can disappear one observation before
+        // movement stops. Do not infer a victim from an absent endpoint.
+        if moving.is_none() && u.raw["mission"] == "Move" && u.raw["moving"] == true {
+            return Some(Blow::Hold);
+        }
+        if u.raw["targetInRange"] == true
+            && u.raw["weaponReady"] == true
+            && u.raw["canFireAtTarget"] == true
+            && t.intel
+                .by_id(crate::world::text(u.raw, "target"))
+                .is_some_and(|e| e.enemy && e.object.hp != Some(0) && s.hit(&e.stats).damage > 0)
+        {
+            return Some(Blow::Hold);
+        }
+    }
+    let e = next?;
     reserved.push(e.object.id);
-    Some(Intent::Interact(u, "move_target", e.object))
+    Some(Blow::Give(Intent::Interact(u, "move_target", e.object)))
 }
 
 /// The nearest dry approach to a dock, or safe ground behind a landing.
@@ -767,7 +843,14 @@ impl Landing {
         self.rally.filter(|_| self.sailing)
     }
 
-    pub(super) fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
+    pub(super) fn plan<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+        screen: &super::beach::Screen,
+        escorts: usize,
+    ) {
         if !t.policy.knobs.on("sea-landing") || !crate::campaign::island::active(t) {
             self.sailing = false;
             return;
@@ -779,21 +862,48 @@ impl Landing {
             .iter()
             .filter(|e| e.enemy && e.danger > 0 && super::swimmers::soldier(e));
         self.lesson.count(riflemen.count(), t.w.frame);
-        let eye = self.watch.update(t, self.sailing);
+        let mut eye = self
+            .watch
+            .update(t, self.sailing)
+            .filter(|&id| !screen.held(id));
         let mut victims = Vec::new();
         if let Some(id) = eye
             && let Some(&u) = t.ids.units.get(&id)
-            && !busy(id, u, tasks, out)
+            && super::available(id, u, tasks, out)
         {
-            scout::steer(t, u, tasks, out);
-            tasks.occupied.insert(id);
+            if defends(t, u) {
+                eye = None;
+            } else {
+                scout::steer(t, u, tasks, out);
+                tasks.occupied.insert(id);
+            }
+        }
+        // A trailing gun that can cover an inbound ferry does not count
+        // towards the crossing. A live shot or actual raid still takes
+        // the ordinary combat path below.
+        let danger = std::cell::LazyCell::new(|| raider(t, screen.boat));
+        if let Some((id, at)) = screen.picket
+            && let Some(&u) = t.ids.units.get(&id)
+            && super::available(id, u, tasks, out)
+            && danger.is_none()
+        {
+            let s = t.book.profile(u);
+            if mark(t, u, s).is_none() && !clear_blast(t, tasks, out, id, u, s) {
+                tasks.occupied.insert(id);
+                if !afar(u.pos, at, 2) {
+                    super::beach::halt(t, u, at, out);
+                } else if !u.moving_to(at) {
+                    tasks.events.push("landing_picket");
+                    out.push((206, Intent::Route(u, at, false)));
+                }
+            }
         }
         let group: Vec<(Actor, Object<'a>, Stats)> = t
             .ids
             .units
             .iter()
             .filter(|(_, u)| [ROBOT, JET].contains(&u.code))
-            .filter(|(id, u)| !busy(**id, **u, tasks, out))
+            .filter(|(id, u)| super::available(**id, **u, tasks, out))
             .map(|(&id, &u)| (id, u, t.book.profile(u)))
             .collect();
         let robots = group.iter().filter(|x| x.1.code != JET).count();
@@ -813,7 +923,7 @@ impl Landing {
                 .fold((0, 0), |a, x| (a.0 + x.1.pos.0, a.1 + x.1.pos.1));
             Cell(sum.0 / n, sum.1 / n)
         };
-        let raider = raider(t);
+        let raider = *danger;
         // A siege ship lies beyond the ground that they usually guard. They
         // once came within ten cells of one, turned around, and came again
         // until the base had burnt down.
@@ -862,11 +972,7 @@ impl Landing {
             && t.policy.knobs.on("sea-commandos")
             && !rushing
             && tasks.assessment.crowd(t) >= CROWD;
-        let full = if escort {
-            shields(full, t.w.count(COMMANDOS))
-        } else {
-            full
-        };
+        let full = if escort { shields(full, escorts) } else { full };
         let lost = self.lesson.lost();
         let before = *self.before.get_or_insert(lost);
         if !self.last {
@@ -892,7 +998,7 @@ impl Landing {
         let waited = self.ready.map_or(0, |at| t.w.frame.saturating_sub(at));
         // An engine only grows stronger while the group crosses the water twice.
         let committed = self.assault && robots > 0 && rushing;
-        let held = escort && !self.last && !self.sailing && waits(t.w.count(COMMANDOS), waited);
+        let held = escort && !self.last && !self.sailing && waits(escorts, waited);
         let storm = self.last && t.policy.knobs.on("last-storm") && {
             let crew: Vec<_> = (group.iter().filter(|x| x.1.code != JET))
                 .map(|(_, u, s)| (*s, u.hp.unwrap_or(100)))
@@ -1100,10 +1206,12 @@ impl Landing {
             }
             // Eight shots kill a soldier, and so does one pass over them.
             let reach = if shared.is_some() { 2 } else { TREAD };
-            if let Some(order) = overrun(t, u, s, reach, &mut victims) {
+            if let Some(pass) = overrun(t, u, s, reach, &mut victims) {
                 tasks.occupied.insert(id);
-                tasks.events.push("landing_crush");
-                out.push((215, order));
+                if let Blow::Give(order) = pass {
+                    tasks.events.push("landing_crush");
+                    out.push((215, order));
+                }
                 continue;
             }
             if let Some(e) = shared.or_else(|| mark(t, u, s))
@@ -1143,7 +1251,7 @@ impl Landing {
                 self.muster.unwrap_or(port)
             };
             // Whoever is there stays there.
-            if self.muster == Some(to) && u.code == ROBOT {
+            if screen.held(id) || self.muster == Some(to) && u.code == ROBOT {
                 tasks.occupied.insert(id);
             }
             if afar(u.pos, to, if self.sailing { 3 } else { 6 }) {
@@ -1156,6 +1264,9 @@ impl Landing {
                 // Nobody stops for a miner on the way to the meeting point.
                 let fights = u.can("attack_march") && (!self.sailing || self.assault);
                 out.push((206, Intent::Route(u, berth(t, to, u.pos), fights)));
+            } else if screen.held(id) {
+                // A standing order to scout does not end on a change of duty.
+                super::beach::halt(t, u, to, out);
             }
         }
     }
@@ -1218,7 +1329,13 @@ mod tests {
     fn guards_yard(code: &str, x: i32, seen: Option<u32>, switches: &[&str]) -> Option<i32> {
         yard(code, x, seen, switches, |t| {
             let mut out = vec![];
-            Landing::default().plan(t, &mut Activity::default(), &mut out);
+            Landing::default().plan(
+                t,
+                &mut Activity::default(),
+                &mut out,
+                &Default::default(),
+                0,
+            );
             out.iter()
                 .filter_map(|(_, o)| match o {
                     Intent::Route(_, to, _) => Some(to.0),
@@ -1248,8 +1365,10 @@ mod tests {
         read: impl Fn(&Turn) -> R,
     ) -> R {
         let book = crate::rules::tests::compile(
-            "[VehicleTypes]\n1=ROBO\n2=DRED\n3=SUB\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n\
+            "[VehicleTypes]\n1=ROBO\n2=DRED\n3=SUB\n4=SAPC\n5=LCRF\n6=YHVR\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n\
              [ROBO]\nStrength=180\nCost=600\nPrimary=Gun\nSpeed=10\nSpeedType=Hover\n\
+             [SAPC]\nSpeed=8\nStrength=300\nNaval=yes\nPassengers=12\n[LCRF]\nStrength=300\nNaval=yes\nPassengers=12\n\
+             [YHVR]\nStrength=300\nNaval=yes\nPassengers=12\n\
              [DRED]\nStrength=800\nCost=2000\nNaval=yes\nPrimary=Gun\n\
              [SUB]\nStrength=600\nCost=1000\nNaval=yes\nPrimary=Gun\n\
              [Gun]\nDamage=65\nROF=60\nRange=5\nWarhead=AP\nProjectile=Shell\n\
@@ -1312,6 +1431,138 @@ mod tests {
             policy,
         };
         read(&t)
+    }
+
+    #[test]
+    fn an_inbound_single_ferry_calls_only_the_robots_at_home_until_it_turns() {
+        against(None, "SAPC", 27, None, &[], |fixture| {
+            let mut history = crate::memory::Memory::default();
+            for (i, x) in [28, 27, 26, 27, 26].into_iter().enumerate() {
+                let mut v = fixture.w.view.clone();
+                v["frame"] = (2000 + i * 16).into();
+                v["tick"] = (125 + i).into();
+                v["enemies"][0]["owner"] = "P2".into();
+                v["enemies"][0]["x"] = x.into();
+                let w = crate::world::World::read(&v).unwrap();
+                let ids = crate::tracking::Registry::default().advance(&w, fixture.book);
+                let mut intel = crate::strategic::Intel::read(&w, fixture.book, fixture.policy);
+                history.observe(&w, fixture.map, fixture.book, &mut intel, fixture.policy);
+                let turn = Turn {
+                    w: &w,
+                    ids: &ids,
+                    intel: &intel,
+                    ..*fixture
+                };
+                let expected = matches!(i, 1 | 2 | 4).then_some((Cell(x, 5), false));
+                assert_eq!(
+                    raider(&turn, super::super::beach::incoming(&turn).map(|(p, _)| p)),
+                    expected,
+                    "sample {i}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_pair_of_unarmed_boats_draws_local_robots_but_never_the_other_shore() {
+        use crate::{
+            execute::{Issued, dispatched, resolve},
+            strategic::Intel,
+            tracking::Registry,
+            world::World,
+        };
+        use serde_json::json;
+        for off in [false, true] {
+            let args = ["--ablate", "robot-guard"];
+            against(
+                Some(Cell(66, 5)),
+                "DRED",
+                63,
+                Some(0),
+                if off { &args } else { &[] },
+                |fixture| {
+                    let mut landing = Landing {
+                        sailing: true,
+                        assault: true,
+                        ..Default::default()
+                    };
+                    let mut tracks = Registry::default();
+                    for (step, second, siege) in [
+                        (0, None, false),
+                        (1, Some(("LCRF", 27)), false),
+                        (2, Some(("LCRF", 28)), false),
+                        (3, Some(("YHVR", 22)), true),
+                        (4, Some(("YHVR", 22)), false),
+                        (5, None, false),
+                    ] {
+                        let mut v = fixture.w.view.clone();
+                        v["frame"] = json!(2000 + 16 * step);
+                        v["tick"] = json!(125 + step);
+                        // The two independent orders need two admission slots.
+                        v["maxOrdersPerStep"] = json!(2);
+                        for (i, x) in [7, 8, 49].into_iter().enumerate() {
+                            v["units"][i]["x"] = json!(x);
+                            v["units"][i]["y"] = json!(5);
+                        }
+                        let boat = |id: &str, code: &str, x: i32| json!({"id":id,"type":code,"category":"vehicle","x":x,"y":5,"health":100});
+                        let mut enemies = vec![boat("first", "SAPC", 18)];
+                        if let Some((code, x)) = second {
+                            enemies.push(boat("second", code, x));
+                        }
+                        if siege {
+                            enemies.push(boat("gun", "DRED", 35));
+                        }
+                        v["enemies"] = json!(enemies);
+                        let w = World::read(&v).unwrap();
+                        let ids = tracks.advance(&w, fixture.book);
+                        let mut intel = Intel::read(&w, fixture.book, fixture.policy);
+                        intel.directive.opening = crate::campaign::Opening::Island;
+                        assert!(
+                            intel
+                                .targets
+                                .iter()
+                                .filter(|e| e.object.code != "DRED")
+                                .all(|e| e.danger == 0)
+                        );
+                        let t = &Turn {
+                            w: &w,
+                            ids: &ids,
+                            intel: &intel,
+                            ..*fixture
+                        };
+                        let mut a = Activity::default();
+                        let [home, busy, away] = [0, 1, 2].map(|i| ids.id(w.units[i]));
+                        a.occupied.insert(busy);
+                        let mut out = vec![];
+                        let screen = super::super::beach::Beach::default().screen(t, &a, &out);
+                        landing.plan(t, &mut a, &mut out, &screen, 0);
+                        let issued = dispatched(t, &resolve(&w, out));
+                        let alarm = !off && matches!(step, 1 | 4);
+                        let dest = if siege {
+                            34
+                        } else if alarm {
+                            17
+                        } else {
+                            65
+                        };
+                        assert_eq!(
+                            issued.get(&home),
+                            Some(&Issued::March(Cell(dest, 5), true)),
+                            "step={step} off={off} {issued:?}"
+                        );
+                        assert!(!issued.contains_key(&busy));
+                        if !siege {
+                            assert_eq!(issued.len(), 2, "step={step} off={off} {issued:?}");
+                            assert_eq!(
+                                issued.get(&away),
+                                Some(&Issued::March(Cell(65, 5), true)),
+                                "no cross-map recall at step={step}"
+                            );
+                        }
+                    }
+                },
+            );
+        }
     }
 
     #[test]
@@ -1403,7 +1654,13 @@ mod tests {
                 assault,
                 ..Landing::default()
             };
-            l.plan(t, &mut Activity::default(), &mut out);
+            l.plan(
+                t,
+                &mut Activity::default(),
+                &mut out,
+                &Default::default(),
+                0,
+            );
             let ways = (out.iter())
                 .filter_map(|(_, o)| match o {
                     Intent::Route(_, to, fights) => Some((to.0, *fights)),
@@ -1429,7 +1686,7 @@ mod tests {
         );
         // It does not have to fire first.
         let far = against(Some(Cell(66, 5)), "DRED", 69, None, &[], |t| {
-            (raider(t), cruising(t, Cell(30, 5)))
+            (raider(t, None), cruising(t, Cell(30, 5)))
         });
         assert_eq!(far, (None, Some(Cell(69, 5))));
         let sub = against(None, "SUB", 50, None, &[], |t| cruising(t, Cell(30, 5)));

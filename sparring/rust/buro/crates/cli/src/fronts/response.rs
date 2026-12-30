@@ -89,6 +89,6 @@ pub(super) fn vulnerable(e: Target) -> bool {
         || s.secondary.effect == crate::rules::Effect::Parasite
         || s.air
         || s.naval
-        || (s.organic && crate::valuation::range(s, false) >= 5)
+        || (s.organic && crate::valuation::range_cells(s, false) >= 5)
         || (s.full <= 220 && s.primary.base >= 100)
 }

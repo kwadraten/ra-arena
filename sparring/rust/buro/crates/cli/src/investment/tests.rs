@@ -303,11 +303,25 @@ fn repack_waits_for_a_parasite_that_can_reach_the_exit() {
             map: &Default::default(),
             intel: &Intel::read(&w, &book, Default::default()),
             ids: &crate::tracking::Registry::default().advance(&w, &book),
-            policy: Default::default(),
+            policy: crate::options::Policy {
+                redeploy: Some(true),
+                ..Default::default()
+            },
         };
         let mut out = vec![];
         let mut tasks = Activity::default();
+        let mut builder = crate::construction::Construction::default();
+        builder.observe(&t, &mut tasks);
         inv.stage(&t, &mut tasks, &mut out);
+        // Leave the post-expiry engineer reaction to its local owner.
+        if frame < 1000 {
+            builder.plan(&t, &mut tasks, &mut out);
+            assert_eq!(out.len(), usize::from(pack), "{case}");
+            if pack {
+                assert_eq!(out[0].0, 255, "{case} engineer alarm");
+                assert!(tasks.deploying.departing(Cell(10, 10)));
+            }
+        }
         let orders = crate::execute::resolve(&w, out);
         assert_eq!(orders.len(), usize::from(pack), "{case}: {orders:?}");
         if frame >= 1000 {
@@ -319,6 +333,91 @@ fn repack_waits_for_a_parasite_that_can_reach_the_exit() {
         assert!(inv.transfer.as_ref().unwrap().issued.is_none(), "{case}");
         if pack {
             assert_eq!(orders, [format!("up{frame}")], "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_second_local_fold_replaces_only_an_unconfirmed_trip_at_the_same_yard() {
+    use crate::{construction::Construction, execute, tracking::Registry};
+    let book = crate::rules::tests::compile_art(
+        "[General]\nBaseUnit=RIG\n[BuildingTypes]\n3=HUB\n[VehicleTypes]\n4=RIG\n\
+         [HUB]\nConstructionYard=yes\nUndeploysInto=RIG\n[RIG]\nDeploysInto=HUB\nArmor=heavy\n\
+         [InfantryTypes]\n1=I\n[I]\nEngineer=yes",
+        "[HUB]\nFoundation=4x4",
+    );
+    for (name, at, limit, saved) in [
+        ("rescued", Cell(10, 10), 1, false),
+        ("dropped", Cell(10, 10), 0, true),
+        ("different yard", Cell(30, 10), 1, true),
+    ] {
+        let mut inv = Investment {
+            transfer: Some(Journey {
+                actor: None,
+                vehicle: "RIG".into(),
+                yard: at,
+                goal: Cell(60, 10),
+                until: 2000,
+                mobile: false,
+                issued: Some(224),
+                coast: true,
+                returning: false,
+            }),
+            ..Default::default()
+        };
+        let mut c = Construction::default();
+        let mut reg = Registry::default();
+        let mut v = json!({"frame":256,"tick":16,"rally":[10,10],"units":[],
+            "maxOrdersPerStep":limit,"buildings":[{"id":"a","type":"HUB","category":"building","x":10,"y":10,"health":100},
+            {"id":"b","type":"HUB","category":"building","x":30,"y":10,"health":100}],
+            "actions":[{"id":"fold","kind":"undeploy","unit":"a"}],
+            "enemies":[{"id":"spy","owner":"red","type":"I","category":"infantry","x":10,"y":9,"health":100}],
+            "exploredTerrain":[],"neutralBuildings":[],"production":[],"terrain":[]});
+        for packed in [false, true] {
+            if packed {
+                if saved {
+                    break;
+                }
+                v["tick"] = json!(17);
+                v["frame"] = json!(272);
+                v["buildings"].as_array_mut().unwrap().remove(0);
+                v["units"] = json!([{"id":"wheel","type":"RIG","category":"vehicle","x":11,"y":11,"health":100,"capabilities":["march"]}]);
+                v["actions"] = json!([{"id":"deploy","unit":"wheel","kind":"deploy"}]);
+            }
+            let w = World::read(&v).unwrap();
+            let policy = crate::options::Policy {
+                redeploy: Some(true),
+                ..Default::default()
+            };
+            let t = Turn {
+                w: &w,
+                book: &book,
+                ids: &reg.advance(&w, &book),
+                map: &Default::default(),
+                intel: &Intel::read(&w, &book, policy),
+                policy,
+            };
+            let mut a = Activity::default();
+            c.observe(&t, &mut a);
+            let mut plan = Vec::new();
+            inv.stage(&t, &mut a, &mut plan);
+            c.plan(&t, &mut a, &mut plan);
+            let orders = execute::resolve(&w, plan);
+            let dispatched = execute::dispatched(&t, &orders);
+            inv.submitted(&t, &a, &orders, &dispatched);
+            c.submitted(&t, &dispatched, &orders);
+            assert_eq!(inv.transfer.is_some(), saved, "{name} frame {}", w.frame);
+            if packed {
+                assert!(
+                    orders.is_empty() && a.events.contains(&"yard_hides"),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(orders.len(), limit, "{name}");
+                if limit > 0 {
+                    assert_eq!(orders, ["fold"], "{name}");
+                }
+            }
         }
     }
 }
@@ -350,7 +449,12 @@ fn an_industrial_camp_is_not_a_yard_until_the_next_observation() {
         tracking::Registry,
     };
     let b = compile(
-        "[General]\nBaseUnit=SMCV\n[BuildingTypes]\n1=NACNST\n[VehicleTypes]\n1=SMCV\n[NACNST]\nConstructionYard=yes\nUndeploysInto=SMCV\n[SMCV]\nDeploysInto=NACNST\nStrength=500\nCost=3000\nSpeed=4\n",
+        "[General]\nBaseUnit=SMCV\nBuildSpeed=.7\n[BuildingTypes]\n1=NACNST\n11=NAPOWR\n12=NAHAND\n\
+         [VehicleTypes]\n1=SMCV\n[NACNST]\nConstructionYard=yes\nUndeploysInto=SMCV\n\
+         [SMCV]\nDeploysInto=NACNST\nStrength=500\nCost=3000\nSpeed=4\nArmor=heavy\n\
+         [NAPOWR]\nPower=100\nCost=600\nArmor=wood\nStrength=600\nTechLevel=1\n\
+         [NAHAND]\nFactory=InfantryType\nCost=500\nArmor=steel\nStrength=500\nTechLevel=1\n\
+         [InfantryTypes]\n11=E2\n[E2]\nCost=100\nStrength=125\nArmor=none\nSpeed=4\nPrimary=Gun\nTechLevel=1\n",
     );
     let p = Policy {
         short_game: Some(true),
@@ -382,6 +486,8 @@ fn an_industrial_camp_is_not_a_yard_until_the_next_observation() {
             }
             let w = World::read(&v).unwrap();
             g.update(&w);
+            // A known distant start leaves enough time to set up a screen.
+            g.atlas.opposite = Some(Cell(174, 30));
             let ids = registry.advance(&w, &b);
             let mut intel = Intel::read(&w, &b, p);
             intel.directive = director.decide(&w, &g, &b, &intel, p);

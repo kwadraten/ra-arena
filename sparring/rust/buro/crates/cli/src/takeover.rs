@@ -12,6 +12,27 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// One observation's defense lane. A tentative position can be withdrawn
+/// before the economy spends the lane. Diagnostic events have no authority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reserve {
+    #[default]
+    Open,
+    Waiting,
+    Intercept(Cell),
+}
+impl Reserve {
+    pub(crate) fn pending(self) -> bool {
+        self != Self::Open
+    }
+    pub(crate) fn positioned(self) -> bool {
+        matches!(self, Self::Intercept(_))
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub struct Manager {
     attempts: BTreeMap<Cell, (String, u32)>,
@@ -37,6 +58,11 @@ enum Use {
     Produce,
     Extend,
     Sell,
+}
+#[derive(Clone, Copy)]
+struct Placement {
+    at: Cell,
+    drain: i32,
 }
 #[derive(Clone, Copy)]
 struct Offer {
@@ -79,8 +105,17 @@ fn unique(t: &Turn, b: Object) -> bool {
 
 // An owned oil derrick, an unfinished item in a production queue or a
 // merely suspected survivor is not a reliable short-game fallback.
-fn can_sell(t: &Turn, b: Object, s: Stats) -> bool {
-    if s.unsellable || unique(t, b) || s.power > 0 && t.w.surplus.is_none_or(|x| x < output(s, b)) {
+fn can_sell(t: &Turn, b: Object, s: Stats, placement: Option<Placement>) -> bool {
+    // A sale and a placement use independent command channels. Neither has
+    // changed the public power balance when we price the other.
+    let drain = placement.map_or(0, |p| p.drain);
+    if s.unsellable
+        || unique(t, b)
+        || s.power > 0
+            && t.w
+                .surplus
+                .is_none_or(|x| x.saturating_sub(drain) < output(s, b))
+    {
         return false;
     }
     let home = t.w.bases.iter().any(|&o| {
@@ -230,26 +265,28 @@ fn next_unit(t: &Turn, b: Object, s: Stats) -> Option<(i32, i32)> {
 fn offered<'a>(t: &Turn<'_, 'a>, b: Object, kind: &str) -> Option<&'a Value> {
     t.w.actions(b).find(|a| a["kind"] == kind)
 }
-fn value(t: &Turn, b: Object, site: &mut Site, position: Option<Cell>, eco: bool) -> Offer {
+fn value(t: &Turn, b: Object, site: &mut Site, placement: Option<Placement>, eco: bool) -> Offer {
     let s = t.book.profile(b);
     let life = lifetime(t, b, site, s);
     let refund = t.book.refund(s);
     let (crew, infantry) = crew(t, s, refund.unwrap_or(0));
-    let sell = refund.filter(|_| eco && can_sell(t, b, s)).map(|cash| {
-        let liquidity = if t.w.cash.unwrap_or(0) < 550 {
-            125
-        } else {
-            100
-        };
-        let risk = if life < 48 {
-            50
-        } else if life < 96 {
-            80
-        } else {
-            100
-        };
-        (cash * liquidity / 100 + infantry) * risk / 100
-    });
+    let sell = refund
+        .filter(|_| eco && can_sell(t, b, s, placement))
+        .map(|cash| {
+            let liquidity = if t.w.cash.unwrap_or(0) < 550 {
+                125
+            } else {
+                100
+            };
+            let risk = if life < 48 {
+                50
+            } else if life < 96 {
+                80
+            } else {
+                100
+            };
+            (cash * liquidity / 100 + infantry) * risk / 100
+        });
     let kind = t.book.kind(b.code);
     let installed = if kind == Kind::ConYard {
         1150
@@ -277,7 +314,7 @@ fn value(t: &Turn, b: Object, site: &mut Site, position: Option<Cell>, eco: bool
         let retained = (life - eta).clamp(0, 384);
         keep + benefit * (192 + retained) / 576
     });
-    let extend = if s.base_normal && position.is_some_and(|p| p.d(b.pos) < 100) && life >= 16 {
+    let extend = if s.base_normal && placement.is_some_and(|p| p.at.d(b.pos) < 100) && life >= 16 {
         Some(keep + 1000 + if train.is_some() { 350 } else { 0 })
     } else {
         None
@@ -304,42 +341,51 @@ pub(crate) fn ready<'a>(t: &Turn<'_, 'a>) -> Option<&'a str> {
 }
 fn defense<'a>(
     t: &Turn<'_, 'a>,
-    sites: &BTreeMap<Cell, Site>,
+    code: &str,
+    sites: &[Cell],
     bridgehead: Option<Cell>,
-) -> Option<(&'a Value, Cell)> {
+    surplus: Option<i32>,
+    departures: &crate::extension::Departures,
+) -> Option<(&'a Value, Placement)> {
     let w = t.w;
-    let mut best = 0;
-    let mut action = None;
-    for &v in w
+    let s = t.book.get(code, "building", 0, None);
+    let drain = s.power.saturating_neg().max(0);
+    if s.powered && drain > 0 && surplus.is_none_or(|p| p < drain) {
+        return None;
+    }
+    let mut offers = w
         .offers
         .iter()
-        .filter(|v| v["kind"] == "place" && v["category"] == "defense")
+        .filter(|v| v["kind"] == "place" && v["category"] == "defense" && v["type"] == code)
         .take(256)
-    {
-        let Some(p) = Cell::at(v) else { continue };
-        let s = t.book.get(text(v, "type"), "building", 0, None);
-        if s.powered && s.power < 0 && w.surplus.is_none_or(|x| x + s.power < 0) {
-            continue;
-        }
-        let advance = bridgehead.is_some_and(|q| {
-            q.d(p) <= 144
-                && w.bases
-                    .iter()
-                    .any(|b| b.pos == q && t.book.kind(b.code) == Kind::ConYard)
-        }) || sites.iter().any(|(at, b)| {
-            at.d(p) < 100
-                && b.sell.is_none()
-                && w.bases
-                    .iter()
-                    .any(|o| o.pos == *at && t.book.profile(*o).base_normal)
-        });
-        let mut score = 0;
-        for e in t.intel.targets.iter().filter(|e| e.enemy).take(112) {
+        .peekable();
+    offers.peek()?;
+    // The weapons, armour and value of each sighting are identical across
+    // the offered sites. Only the distance and the forward anchor vary.
+    let ground = s.guns(false).next().is_some();
+    let targets: Vec<_> = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.object.hp != Some(0))
+        .take(112)
+        .map(|e| {
             let h = s.hit(&e.stats);
-            let distance = point(e.center()).distance(point(p));
-            if h.damage <= 0 || distance > h.range + if e.stats.building { 0 } else { 256 } {
-                continue;
-            }
+            let aim = crate::ballistics::middle(e.center(), e.stats.footprint);
+            let reply = if ground
+                && e.object.raw["online"] != false
+                && e.object.raw["underConstruction"] != true
+                && !(e.stats.ammo > 0 && e.object.raw["ammo"] == 0)
+            {
+                let back = e.stats.hit(&s);
+                (back.damage > 0 && !back.suicide).then(|| {
+                    let arcing = e.stats.selected(&s).is_some_and(|gun| gun.arcing);
+                    let extra = crate::ballistics::footprint_radius(s.footprint, arcing);
+                    back.min..=back.range + extra
+                })
+            } else {
+                None
+            };
             let hp = i64::from(e.stats.hp(e.object));
             let volley = i64::from(h.damage) * i64::from(h.burst.max(1));
             let useful = volley.min(hp);
@@ -350,8 +396,6 @@ fn defense<'a>(
             .clamp(120, 4000);
             let payoff = if e.stats.engineer || e.stats.demolition || e.stats.spy {
                 6200
-            } else if e.stats.building && !advance {
-                0
             } else if e.object.category == "infantry" {
                 900 + worth * useful / hp.max(1)
             } else if e.stats.building {
@@ -361,7 +405,32 @@ fn defense<'a>(
             } else {
                 0
             };
-            score += payoff * (if distance > h.range { 1 } else { 2 }) / 2;
+            (aim, e.stats.building, h, payoff, reply)
+        })
+        .collect();
+    let mut best = (false, false, 0);
+    let mut action = None;
+    for &v in offers {
+        let Some(p) = Cell::at(v) else { continue };
+        let advance =
+            bridgehead.is_some_and(|q| q.d(p) <= 144) || sites.iter().any(|at| at.d(p) < 100);
+        let mut score = 0;
+        let mut present = !ground;
+        let mut replies = 0;
+        for (aim, building, h, payoff, reply) in &targets {
+            let distance = crate::ballistics::structure_center_distance(*aim, p, s.footprint);
+            if reply.as_ref().is_some_and(|r| r.contains(&distance)) {
+                replies += 1;
+            }
+            if h.damage <= 0 || *payoff == 0 || *building && !advance || distance < h.min {
+                continue;
+            }
+            if distance <= h.range {
+                present = true;
+                score += *payoff;
+            } else if !*building && distance <= h.range + buro_search::SCALE {
+                score += *payoff / 2;
+            }
         }
         if score == 0 {
             continue;
@@ -386,9 +455,17 @@ fn defense<'a>(
                 score -= 650;
             }
         }
-        if score > best {
-            best = score;
-            action = Some((v, p));
+        // A single gun can take one shot while the whole line can reply.
+        // Keep an actual shot ahead of a possible one after an advance.
+        // Exposure discounts the rank only, never the last usable offer.
+        let rank = (
+            !departures.exposed(t, code, p),
+            present,
+            score * 256 / (1 + replies),
+        );
+        if score > 0 && rank > best {
+            best = rank;
+            action = Some((v, Placement { at: p, drain }));
         }
     }
     action
@@ -534,6 +611,26 @@ impl Manager {
     pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
         self.track(t, a);
         let w = t.w;
+        // A raid sale or a yard packing up can precede this valuation. Do
+        // not spend that same site again, even if it is still on screen.
+        let departing = out
+            .iter()
+            .filter_map(|&(_, i)| match i {
+                Intent::Offered(v) if matches!(text(v, "kind"), "sell" | "undeploy") => {
+                    Some(text(v, "unit"))
+                }
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let previous = &a.deploying.departures;
+        let held = |b: Object| {
+            b.hp != Some(0)
+                && b.raw["underConstruction"] != true
+                && !previous.contains(b.pos)
+                && !a.retiring.contains(&b.pos)
+                && !departing.contains(b.id)
+        };
+        let captured = enabled(t);
         let mut at = None;
         // The first gun of a new place waits for nobody: it was kept back for
         // 370 frames, and then stood beside the old houses.
@@ -551,14 +648,31 @@ impl Manager {
                     .filter(|&&o| t.book.profile(o).critical && !TECH.contains(&o.code))
                     .count()
                     <= 1;
-            if let Some((action, p)) = defense(
-                t,
-                &self.sites,
-                a.bridgehead.filter(|_| t.policy.knobs.on("outpost")),
-            ) {
+            let mut bridgehead = None;
+            let mut anchors = Vec::new();
+            let mut surplus = w.surplus;
+            for &b in &w.bases {
+                if !held(b) {
+                    if b.raw["underConstruction"] != true && !previous.contains(b.pos) {
+                        let loss = output(t.book.profile(b), b).max(0);
+                        surplus = surplus.map(|p| p.saturating_sub(loss));
+                    }
+                    continue;
+                }
+                if a.bridgehead == Some(b.pos)
+                    && t.policy.knobs.on("outpost")
+                    && t.book.kind(b.code) == Kind::ConYard
+                {
+                    bridgehead = Some(b.pos);
+                }
+                if captured && self.sites.contains_key(&b.pos) && t.book.profile(b).base_normal {
+                    anchors.push(b.pos);
+                }
+            }
+            if let Some((action, p)) = defense(t, code, &anchors, bridgehead, surplus, previous) {
                 at = Some(p);
                 a.events.push("reserve_intercept");
-                a.reserve = true;
+                a.reserve = Reserve::Intercept(p.at);
                 out.push((252, Intent::Offered(action)));
             } else if !emergency
                 // A crowd is stopped by a standing battery, and a held gun
@@ -574,27 +688,27 @@ impl Manager {
                     .iter()
                     .any(|e| e.enemy && e.stats.air && e.danger > 0)
             {
-                a.reserve = true;
+                a.reserve = Reserve::Waiting;
                 a.events.push("reserve_held");
             }
         } else {
             self.reserve_ready = None;
         }
-        if !enabled(t) {
+        if !captured {
             return;
         }
         let mut sale = None;
+        let free_to_sell = a.retiring.is_empty() && departing.is_empty();
         for &b in &w.bases {
             let Some(site) = self.sites.get_mut(&b.pos) else {
                 continue;
             };
-            if site.sell.is_some() {
+            if site.sell.is_some() || !held(b) {
                 continue;
             }
-            let rating = value(t, b, site, at, w.frame >= site.cooldown);
+            let rating = value(t, b, site, at, free_to_sell && w.frame >= site.cooldown);
             let best = rating.best();
             if best != Use::Sell
-                && !a.retiring.contains(&b.pos)
                 && match t.book.kind(b.code) {
                     Kind::Factory => best == Use::Produce,
                     Kind::ConYard => can_place && t.book.profile(b).base_normal,
@@ -610,7 +724,6 @@ impl Manager {
                     "sell":rating.sell,"refund":rating.refund,"crewAttempts":rating.crew,"damageSteps":site.hits}));
             }
             if best == Use::Sell
-                && a.retiring.is_empty()
                 && let Some(order) = offered(t, b, "sell")
             {
                 let gain = rating.sell.unwrap_or(0) - rating.keep;

@@ -19,6 +19,7 @@ mod miners;
 mod opportunity;
 mod pursuit;
 mod refraction;
+pub(crate) mod screening;
 mod siege;
 mod tactical;
 mod volley;
@@ -125,6 +126,9 @@ pub struct Activity {
     /// One goal for every actor instructed to leave, even if a preempting
     /// emergency order or the per-turn command limit deferred its move.
     pub breaking_goals: BTreeMap<Actor, Cell>,
+    /// A guard may give ground only on the accepted first leg. None means
+    /// that this turn's local controller had no safe move for the actor.
+    pub(crate) guard_steps: BTreeMap<Actor, Option<Cell>>,
     /// (protected post, currently visible threat) on a contested line.
     pub site_defense: BTreeMap<Actor, (Cell, Cell)>,
     pub paths: Vec<crate::evasion::Motion>,
@@ -151,7 +155,7 @@ pub struct Activity {
     pub travel: Option<serde_json::Value>,
     pub procurement: Option<serde_json::Value>,
     pub layout: Option<serde_json::Value>,
-    pub reserve: bool,
+    pub(crate) reserve: crate::takeover::Reserve,
     pub retiring: BTreeSet<Cell>,
     pub forward: Option<Cell>,
     pub assault_sites: BTreeSet<Cell>,
@@ -332,7 +336,7 @@ fn attack<'a>(
         {
             continue;
         }
-        if !t.acceptable_blast() {
+        if !t.acceptable_blast() || (s.air || s.aircraft) && !crate::airsea::air_target(u, s, t) {
             continue;
         }
         let Some(slot) = s.selected(&t.stats) else {

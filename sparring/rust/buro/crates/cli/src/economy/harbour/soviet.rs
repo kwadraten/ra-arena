@@ -176,6 +176,9 @@ pub(super) fn procurement(t: &Turn, oil_crew: usize, report: &Assessment) -> Pro
     if coast {
         if n("NALASR") < 2 {
             out.ask("NALASR", 246, 5);
+            if !offered(t, "NALASR") && n("E2") < 6 {
+                report.shore_recruit(t, LINKS, "E2", &mut out);
+            }
         }
     } else if n("E2") < 6 && alarm.near_infantry {
         out.ask("E2", 248, 5);

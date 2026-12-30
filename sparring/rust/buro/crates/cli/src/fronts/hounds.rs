@@ -4,16 +4,12 @@
 //! of six men. His beam hardly scratches a vehicle, and two light ones with
 //! missiles kill him while he aims for the second time.
 use super::*;
+use crate::combat::screening::{QUICK, artillery, fits, frames, harmless, reach};
 use crate::{
     execute::{Intent, Plan},
     world::text,
 };
 
-/// Cells from an own house or a man in his trench within which he is met.
-const MEET: i32 = 18;
-/// The same for artillery, and the range in cells that makes it one.
-const SIEGE: i32 = 24;
-const OUTRANGES: i32 = 14;
 /// Cells from which vehicles come.
 const CALL: i32 = 26;
 /// Tanks around him that would shoot the hounds first, and in which circle.
@@ -22,12 +18,8 @@ const GUARD: (usize, i32) = (3, 7);
 /// vehicles went for one while eight tanks were fifty cells away, and none of
 /// them came back to the battle at the yard.
 const ALOOF: i32 = 60;
-/// Frames in which he should be dead, and vehicles at most for that.
-const QUICK: i32 = 120;
+/// Vehicles at most to send on a single mission.
 const PACK: usize = 4;
-/// Share of the health that his weapon may take from a hound with each shot.
-const SCRATCH: i32 = 8;
-
 /// The best vehicles against one of them: everybody who comes in time, those
 /// first who hurt him most. `rates` are frames until each alone has killed him
 /// and squared cells to him.
@@ -49,51 +41,10 @@ fn pack(rates: &[(i32, i32)]) -> Vec<usize> {
     out
 }
 
-/// Frames that this weapon needs for him alone, or nothing if it is useless.
-fn frames(own: &Stats, foe: &Stats, hp: i32) -> i32 {
-    // Missiles leave the car in pairs. Counted singly they took too long, and
-    // no car was ever ordered.
-    let hit = own.primary.damage(foe) * own.primary.burst.max(1);
-    if hit <= 0 || own.primary.reload <= 0 || own.primary.range < 4 * 256 {
-        return 0;
-    }
-    let left = (foe.full * hp / 100).max(1);
-    (left + hit - 1) / hit * own.primary.reload
-}
-
-/// Whether this shoots so far that nobody at home reaches it. One rocket
-/// launcher stood alone seventeen cells from the yard for 4,000 frames, broke
-/// a Grand Cannon and the yard, and nine men with missiles lay beside them.
-fn artillery(s: &Stats) -> bool {
-    !s.air && !s.building && !s.naval && s.primary.range >= OUTRANGES * 256
-}
-
-/// Whether vehicles go for him, and from how far.
-pub(crate) fn preys(t: &Turn, e: &crate::strategic::Target) -> Option<i32> {
-    match e.object.category {
-        "infantry" if eruption::erupts(&e.stats) => Some(MEET),
-        "vehicle" if t.policy.knobs.on("rocket-hunt") && artillery(&e.stats) => Some(SIEGE),
-        _ => None,
-    }
-    .filter(|_| e.enemy)
-}
-
 /// Whether a column is so near that the vehicles are needed at home.
 fn crowded(prey: Cell, tanks: &[Cell]) -> bool {
     let near = tanks.iter().filter(|p| p.d(prey) <= ALOOF * ALOOF);
     near.count() >= GUARD.0
-}
-
-/// Whether his weapon does no harm to this vehicle that would matter. Rockets
-/// that take seconds to land miss everything that drives.
-fn harmless(own: &Stats, foe: &Stats) -> bool {
-    artillery(foe) || foe.primary.damage(own).max(0) * SCRATCH <= 2 * own.full.max(1)
-}
-
-/// Whether two of these kill him before they are in danger.
-pub(crate) fn fits(own: &Stats, foe: &Stats) -> bool {
-    let need = frames(own, foe, 100);
-    !own.air && own.primary.ground && need > 0 && need <= 2 * QUICK && harmless(own, foe)
 }
 
 /// A pair of tanks can each hit a light car twice before it gets back.
@@ -148,7 +99,7 @@ impl Commander {
             })
             .collect();
         let mut prey: Vec<&crate::strategic::Target> = (t.intel.targets.iter())
-            .filter(|e| preys(t, e).is_some_and(|r| close(e.center(), r)))
+            .filter(|e| reach(e, &t.policy.knobs).is_some_and(|r| close(e.center(), r)))
             .filter(|e| !artillery(&e.stats) || !crowded(e.center(), &tanks))
             .filter(|e| {
                 guards

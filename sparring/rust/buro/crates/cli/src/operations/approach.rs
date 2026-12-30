@@ -2,9 +2,110 @@
 //! reachable exposed producers in *other* districts. An adjacent power
 //! plant is not a reason to bypass a defended capital's minimum strength.
 use super::*;
+
+/// Upper median. If half the formation is still distant or cannot arrive,
+/// the vanguard alone does not count as having taken the post.
+pub(super) fn majority(mut times: Vec<i32>) -> Option<i32> {
+    if times.is_empty() {
+        return None;
+    }
+    let i = times.len() / 2;
+    Some(*times.select_nth_unstable(i).1)
+}
+
+/// A gap in explored terrain cannot prove a cut. Supply a complete survey
+/// for land movement only. Aircraft and amphibious units can cross water.
+pub(super) fn separated(survey: Option<&Survey>, from: Cell, stats: &Stats, at: Cell) -> bool {
+    !stats.air
+        && !stats.aircraft
+        && !stats.amphibious
+        && survey.is_some_and(|m| m.separated(from, at))
+}
+
+/// Reaching firing distance can be possible even when occupying the target
+/// is impossible. Use the same ground weapon bands as the contact clock.
+pub(super) fn can_engage(
+    t: &Turn,
+    survey: Option<&Survey>,
+    from: Cell,
+    stats: &Stats,
+    at: Cell,
+) -> bool {
+    !t.map.has_terrain()
+        || !separated(survey, from, stats, at)
+        || contact_time(from, at, stats) == 0
+}
+
+impl Enemy {
+    /// A post outside the route can still be guarded. Constrain only the
+    /// attack on this site. Work in credits until the final division.
+    pub(super) fn in_reach(&self, army: i32, unit: i32) -> usize {
+        (army.saturating_sub(self.stranded_power).max(0) / unit.max(1)) as usize
+    }
+}
+
+impl Directive {
+    /// Strategic planning consumes the campaign's current offer. Only when
+    /// the campaign is disabled may it price a column without that snapshot.
+    pub(crate) fn arrivals(
+        &self,
+        t: &Turn,
+        goal: Option<Cell>,
+        post: Option<Cell>,
+    ) -> (Option<i32>, Option<i32>) {
+        if self.tank.is_some() || t.policy.knobs.on("campaign-search") {
+            return (
+                goal.and_then(|p| self.contact_at(p)),
+                post.and_then(|p| self.post_time(p)),
+            );
+        }
+        let army =
+            t.w.units
+                .iter()
+                .copied()
+                .filter(|&u| is_ours(t, u))
+                .map(|u| (u, t.book.profile(u)))
+                .filter(|(u, s)| crate::valuation::line(*s, u.category))
+                .take(384)
+                .collect::<Vec<_>>();
+        (
+            goal.and_then(|p| {
+                majority(
+                    army.iter()
+                        .map(|(u, s)| contact_time(u.pos, p, s))
+                        .collect(),
+                )
+            }),
+            post.and_then(|p| post_time(&army, None, p)),
+        )
+    }
+}
+
+pub(super) fn post_time(
+    army: &[(Object, Stats)],
+    survey: Option<&Survey>,
+    at: Cell,
+) -> Option<i32> {
+    let times = army
+        .iter()
+        .map(|(u, s)| {
+            if separated(survey, u.pos, s, at) {
+                return i32::MAX;
+            }
+            crate::ballistics::closing(
+                point(u.pos).distance(point(at)),
+                0,
+                0,
+                s.cruise().unwrap_or(s.speed),
+            )
+            .unwrap_or(i32::MAX)
+        })
+        .collect();
+    majority(times).filter(|&n| n != i32::MAX)
+}
 pub(super) struct Approach<'a> {
     pub tank: Stats,
-    pub army: &'a [Cell],
+    pub army: &'a [(Object<'a>, Stats)],
     pub survey: Option<&'a Survey>,
     pub foes: &'a [Sighting<'a>],
 }
@@ -16,16 +117,32 @@ impl Approach<'_> {
             .or(t.map.atlas.opposite);
         let mut near = 1000;
         let mut arrival = 0;
+        let mut stranded_power = 0;
+        let mut stranded = false;
         let mut blocked = false;
         if let Some(p) = goal {
-            let mut distances = self.army.iter().map(|q| q.d(p).isqrt()).collect::<Vec<_>>();
-            distances.sort_unstable();
-            near = distances.first().copied().unwrap_or(1000);
-            let median = distances
-                .get(distances.len() / 2)
-                .copied()
-                .unwrap_or(t.w.home.d(p).isqrt());
-            arrival = (median * SCALE - self.tank.primary.range).max(0) / self.tank.speed.max(1);
+            let mut closest = i32::MAX;
+            let times = self
+                .army
+                .iter()
+                .filter_map(|(u, s)| {
+                    if !can_engage(t, self.survey, u.pos, s, p) {
+                        stranded_power += power(*u, *s, self.tank);
+                        return None;
+                    }
+                    closest = closest.min(u.pos.d(p));
+                    Some(contact_time(u.pos, p, s))
+                })
+                .collect();
+            if let Some(frames) = majority(times) {
+                arrival = frames;
+                near = closest.isqrt();
+            } else {
+                // Keep a production estimate for the next column. No
+                // current firing opportunity follows from that estimate.
+                arrival = contact_time(t.w.home, p, &self.tank);
+                stranded = !self.army.is_empty();
+            }
             let island_blocked = t.policy.maritime()
                 && t.policy.knobs.on("runtime-island")
                 && t.intel.directive.opening == crate::campaign::Opening::Island
@@ -33,11 +150,18 @@ impl Approach<'_> {
             blocked = (t.map.has_terrain() && self.survey.is_some_and(|s| !s.reachable(p)))
                 || island_blocked;
         }
-        (
-            forces::estimate(t, self.foes, self.tank, target, arrival, self.survey),
-            near,
-            blocked,
-        )
+        let mut enemy = forces::estimate(
+            t,
+            self.foes,
+            self.tank,
+            target,
+            arrival,
+            self.survey,
+            self.army,
+        );
+        enemy.stranded_power = stranded_power;
+        enemy.open &= !stranded;
+        (enemy, near, blocked)
     }
     pub(super) fn weakness(t: &Turn, foes: &[Sighting], pos: Cell, owner: &str) -> i32 {
         let radius = t
@@ -122,7 +246,7 @@ impl Approach<'_> {
     pub(super) fn choose(
         &self,
         t: &Turn,
-        available: usize,
+        army: i32,
         focus: Option<history::Focus<'_>>,
     ) -> (Enemy, i32, bool) {
         let capital = forces::objective(t, self.foes, None);
@@ -141,6 +265,11 @@ impl Approach<'_> {
         if let Some(prior) = focus
             && let Some(target) = forces::objective(t, self.foes, focus)
             && prior.matches(target)
+            && (self.army.is_empty()
+                || self
+                    .army
+                    .iter()
+                    .any(|(u, s)| can_engage(t, self.survey, u.pos, s, target.pos)))
         {
             if target.pos == center {
                 if !main.2 {
@@ -156,14 +285,16 @@ impl Approach<'_> {
             }
         }
         let Some(map) = self.survey else { return main };
+        let available = (army / self.tank.price.max(1)) as usize;
         let spare = available.saturating_sub(usize::from(available >= 6));
+        let limit = |enemy: &Enemy| spare.min(enemy.in_reach(army, self.tank.price));
         let Some(cap) = capital else { return main };
         // A disconnected capital is still a strategic reference, but
         // cannot win a valuation contest against a reachable objective.
         let main_score = if main.2 || !main.0.open {
             0
         } else {
-            Self::score(t, self.foes, &main.0, cap, spare).unwrap_or(0)
+            Self::score(t, self.foes, &main.0, cap, limit(&main.0)).unwrap_or(0)
         };
         let capital_margin = if main_score > 0 {
             i64::from(
@@ -205,7 +336,7 @@ impl Approach<'_> {
             if loc.2 || !loc.0.open {
                 continue;
             }
-            let Some(score) = Self::score(t, self.foes, &loc.0, target, spare) else {
+            let Some(score) = Self::score(t, self.foes, &loc.0, target, limit(&loc.0)) else {
                 continue;
             };
             if score * 100 > main_score * capital_margin
@@ -260,7 +391,7 @@ mod tests {
             survey: None,
             foes: &foes,
         };
-        assert_eq!(approach.choose(&t, 4, None).0.owner, "green");
+        assert_eq!(approach.choose(&t, 4 * tank.price, None).0.owner, "green");
         for (owner, expected) in [("red", "green"), ("blue", "blue"), ("", "blue")] {
             let mut history = history::Record::default();
             let mut order = Directive {
@@ -270,7 +401,7 @@ mod tests {
             order.allocation.now.assault = true;
             order.enemy.owner = owner.to_owned();
             history.issued(4800, &order, 1, 3600, 22, Default::default());
-            let (enemy, _, _) = approach.choose(&t, 4, history.focus());
+            let (enemy, _, _) = approach.choose(&t, 4 * tank.price, history.focus());
             assert_eq!(enemy.owner, expected, "previous owner {owner:?}");
         }
     }

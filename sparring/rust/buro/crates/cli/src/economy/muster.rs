@@ -68,7 +68,11 @@ pub(super) fn request(
     wave: usize,
 ) -> Option<(u8, String)> {
     let knobs = &t.policy.knobs;
-    if !knobs.on("muster") || m.selling || m.destination.is_some() {
+    if !knobs.on("muster")
+        || m.selling
+        || m.destination.is_some()
+        || crate::campaign::island::crossing(t)
+    {
         return None;
     }
     // An army that arrives before the next refinery pays off decides the game.
@@ -254,6 +258,11 @@ const TRAIN_UNTIL: u32 = 4_600;
 /// A blind opening must fund at least a launchable group. Scouting can
 /// finish after the barracks has stopped receiving opening money.
 fn wave_goal(t: &Turn) -> Option<WaveGoal> {
+    // The transport manifest and local guard already have buyers. An
+    // unreachable infantry column must not hold the factory or their cash.
+    if crate::campaign::island::crossing(t) {
+        return None;
+    }
     if let Some(v) = t.intel.directive.volley {
         return Some(v.wave);
     }
@@ -454,6 +463,7 @@ mod tests {
                 let mut map = Geography::default();
                 map.atlas.opposite = Some(Cell(45, 5));
                 map.atlas.unsettled = blind;
+                map.atlas.islets.push(Cell(42, 8));
                 let t = Turn {
                     w: &w,
                     book: &book,
@@ -466,6 +476,32 @@ mod tests {
                 let mut activity = crate::combat::Activity::default();
                 let goal = activity.gathering(&t);
                 assert_eq!(goal, target, "frame={frame} unit={code}");
+                if frame == 3184 {
+                    use crate::options::MatchMode;
+                    for (mode, sealed) in
+                        [(MatchMode::Megawealth, false), (MatchMode::Standard, true)]
+                    {
+                        let sea = Turn {
+                            policy: crate::options::Policy {
+                                mode,
+                                sealed,
+                                ..policy
+                            },
+                            ..t
+                        };
+                        assert!(crate::campaign::island::crossing(&sea));
+                        if !sealed {
+                            assert!(!crate::campaign::island::active(&sea));
+                        }
+                        let idle = crate::combat::Activity::default();
+                        assert_eq!(idle.gathering(&sea), 0);
+                        assert!(
+                            request(&sea, &Investment::default(), &Production::default(), goal)
+                                .is_none()
+                        );
+                        assert!(!thrift(&sea, 0));
+                    }
+                }
                 let order = request(&t, &Investment::default(), &Production::default(), goal);
                 assert_eq!(
                     order.is_some_and(|q| q == (236, code.to_owned())),

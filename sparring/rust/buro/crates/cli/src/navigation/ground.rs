@@ -161,13 +161,19 @@ pub(super) fn observed_island(
     if map.has_terrain() || !map.in_playfield(home) {
         return None;
     }
+    // Membership only. Discovery order belongs to the queue, and the map
+    // can change before the next survey. Keep one bit per cell off the stack.
+    let slot = |p| index(p).map(|i| (i / 64, 1u64 << (i % 64)));
+    let (word, mask) = slot(home)?;
+    let mut seen = vec![0u64; N.div_ceil(64)];
+    seen[word] = mask;
+    let mut count = 1;
     let mut q = VecDeque::from([home]);
-    let mut seen = BTreeSet::from([home]);
     let mut water_border = BTreeSet::new();
     let mut frontier = BTreeSet::new();
     const MAX_OBS_CELLS: usize = 4500;
     while let Some(p) = q.pop_front() {
-        if seen.len() > MAX_OBS_CELLS {
+        if count > MAX_OBS_CELLS {
             return Some(false);
         }
         for &d in &DIRS[..4] {
@@ -192,7 +198,11 @@ pub(super) fn observed_island(
                     water_border.insert(next);
                 }
                 Some(0 | 1 | 5 | 6 | 7 | 8 | 9 | 11) => {
-                    if seen.insert(next) {
+                    if let Some((word, mask)) = slot(next)
+                        && seen[word] & mask == 0
+                    {
+                        seen[word] |= mask;
+                        count += 1;
                         q.push_back(next);
                     }
                 }
@@ -200,12 +210,13 @@ pub(super) fn observed_island(
             }
         }
     }
+    let reached = |p| slot(p).is_some_and(|(word, mask)| seen[word] & mask != 0);
     let enemy_on_land = w.targets.values().any(|e| {
         if !w.enemy(e.id) {
             return false;
         }
         let s = book.profile(*e);
-        !s.air && !s.aircraft && !s.naval && seen.contains(&e.pos)
+        !s.air && !s.aircraft && !s.naval && reached(e.pos)
     });
     let other_start_on_land = map
         .atlas
@@ -213,7 +224,7 @@ pub(super) fn observed_island(
         .iter()
         .copied()
         .chain(map.atlas.opposite)
-        .any(|s| s.d(home) > 144 && seen.contains(&s));
+        .any(|s| s.d(home) > 144 && reached(s));
     if enemy_on_land || other_start_on_land {
         return Some(false);
     }
@@ -222,7 +233,7 @@ pub(super) fn observed_island(
             return false;
         }
         let s = book.profile(*e);
-        !s.air && !s.aircraft && (s.building || e.category == "building") && !seen.contains(&e.pos)
+        !s.air && !s.aircraft && (s.building || e.category == "building") && !reached(e.pos)
     });
     let mut water_quads = 0_u8;
     for &wc in &water_border {
@@ -231,10 +242,10 @@ pub(super) fn observed_island(
         water_quads |= 1 << (qx * 2 + qy);
     }
     let enclosed = frontier.is_empty()
-        || (seen.len() >= 80
+        || (count >= 80
             && frontier.len() <= 8
             && water_border.len() >= frontier.len().saturating_mul(4).max(20))
-        || (seen.len() >= 140
+        || (count >= 140
             && water_quads.count_ones() >= 2
             && frontier.len() <= 24
             && water_border.len() >= frontier.len().saturating_mul(2).max(28));

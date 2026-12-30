@@ -6,7 +6,7 @@
 use super::{Actor, DECK, PLANES, air_defence, blow, distance_to_path, pad};
 use crate::{
     combat::{Activity, Turn},
-    execute::{Intent, Plan},
+    execute::{Dispatch, Intent, Issued, Plan},
     rules::Stats,
     world::{Cell, Object},
 };
@@ -26,6 +26,7 @@ const SPARE: usize = 2;
 /// Frames after which a pass is over, and after which an order is repeated.
 const PASS: u32 = 900;
 const AGAIN: u32 = 96;
+const PRIORITY: u8 = 219;
 /// Confidence in a house that nobody sees at the moment.
 const TRUST: i32 = 30;
 
@@ -46,10 +47,12 @@ struct Flight {
 #[derive(Default)]
 pub(super) struct Wing {
     flight: Option<Flight>,
+    launch: Option<Flight>,
 }
 
-/// Guns that reach the way from one cell to another.
-fn flak(t: &Turn, from: Cell, to: Cell) -> usize {
+/// Reconcile remembered guns with current sightings once for this search.
+/// Only the path through the batteries varies from house to house.
+fn batteries(t: &Turn) -> Vec<(Cell, i32)> {
     let seen = (t.intel.targets.iter())
         .filter(|e| e.enemy)
         .map(|e| (e.center(), air_defence(e.stats)));
@@ -61,9 +64,7 @@ fn flak(t: &Turn, from: Cell, to: Cell) -> usize {
                 air_defence(t.book.get(&c.code, &c.category, 0, None)),
             )
         });
-    seen.chain(known)
-        .filter(|&(at, r)| r > 0 && distance_to_path(at, from, to, r))
-        .count()
+    seen.chain(known).filter(|&(_, r)| r > 0).collect()
 }
 
 /// The house that pays best for each of these planes, if this many can do it.
@@ -71,6 +72,7 @@ pub(super) fn trophy(t: &Turn, plane: &Stats, from: Cell, most: usize) -> Option
     if !t.policy.knobs.on("full-wing") {
         return None;
     }
+    let mut flak = None;
     (t.intel.knowledge.contacts.iter())
         .filter(|c| c.fixed && c.quality >= TRUST)
         .filter_map(|c| {
@@ -84,13 +86,24 @@ pub(super) fn trophy(t: &Turn, plane: &Stats, from: Cell, most: usize) -> Option
             if !house.building || house.full <= 0 || bomb <= 0 {
                 return None;
             }
-            let guns = flak(t, from, c.cell);
-            let planes = usize::try_from((left + bomb - 1) / bomb).ok()?.max(1) + guns;
+            let bombs = usize::try_from((left + bomb - 1) / bomb).ok()?.max(1);
+            if bombs > most {
+                return None;
+            }
+            let guns = flak
+                .get_or_insert_with(|| batteries(t))
+                .iter()
+                .filter(|&&(at, r)| distance_to_path(at, from, c.cell, r))
+                .take(FLAK + 1)
+                .count();
+            let planes = bombs + guns;
+            if guns > FLAK || planes > most {
+                return None;
+            }
             let worth = i64::from(house.price.max(0))
                 + super::fuse::prize(t, &c.code, c.cell)
                 + super::blackout::prize(t, &c.code, c.cell);
-            (worth >= TROPHY && guns <= FLAK && planes <= most)
-                .then_some((worth / planes as i64, Trophy { at: c.cell, planes }))
+            (worth >= TROPHY).then_some((worth / planes as i64, Trophy { at: c.cell, planes }))
         })
         .max_by_key(|&(worth, x)| (worth, -from.d(x.at), x.at))
         .map(|x| x.1)
@@ -132,13 +145,16 @@ pub(super) fn shopping(t: &Turn, korea: bool, planes: usize, docks: usize) -> Op
 }
 
 /// Whether this plane stands on its pad with all its bombs.
-fn ready(t: &Turn, u: Object) -> bool {
+pub(super) fn ready(t: &Turn, u: Object) -> bool {
     let load = |k: &str| u.raw[k].as_i64();
     let full = match (load("ammo"), load("maxAmmo")) {
         (Some(now), Some(most)) => now >= most && now > 0,
+        (Some(now), None) => now > 0,
         _ => true,
     };
-    full && u.hp.unwrap_or(100) >= 50 && pad(t, u).is_some_and(|p| p.d(u.pos) <= 25)
+    full && u.raw["reloading"] != true
+        && u.hp.unwrap_or(100) >= 50
+        && pad(t, u).is_some_and(|p| p.d(u.pos) <= 25)
 }
 
 fn empty(u: Object) -> bool {
@@ -155,15 +171,75 @@ fn bomb<'a>(t: &Turn<'_, 'a>, u: Object<'a>, at: Cell) -> Option<Intent<'a>> {
 }
 
 impl Wing {
-    pub(super) fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
+    /// A proposal becomes a flight only for the actors that received the
+    /// order. A quiet tick preserves an earlier launch. A different order
+    /// releases that actor and no receipt ever proves damage.
+    pub(super) fn submitted(&mut self, t: &Turn, orders: &[String], dispatch: &Dispatch) {
+        let now = t.w.frame;
+        if self.flight.as_ref().is_some_and(|f| f.order == now) {
+            return;
+        }
+        let launch = self.launch.take().filter(|f| f.since == now);
+        let first = launch.is_some();
+        let Some(mut f) = launch.or_else(|| self.flight.take()) else {
+            return;
+        };
+        let at = f.at;
+        let due = first || now.saturating_sub(f.order) >= AGAIN;
+        let mut sent = false;
+        f.crew.retain(|&id| {
+            let Some(issued) = dispatch.get(&id) else {
+                return !first;
+            };
+            let compatible = match issued {
+                Issued::Fire(Some(p)) => *p == at,
+                Issued::Other => true,
+                _ => false,
+            };
+            if !due || !compatible {
+                return false;
+            }
+            let Some(u) = t.ids.get(id).filter(|&u| ready(t, u)) else {
+                return false;
+            };
+            let Some(intent) = bomb(t, u, at) else {
+                return false;
+            };
+            // A ground shot is decoded as Other. Reuse the execution
+            // layer's encoding in this same view to disambiguate it.
+            let accepted = crate::execute::resolve(t.w, vec![(PRIORITY, intent)])
+                .first()
+                .is_some_and(|request| orders.contains(request));
+            sent |= accepted;
+            accepted
+        });
+        if sent {
+            f.order = now;
+        }
+        self.flight = (!f.crew.is_empty()).then_some(f);
+    }
+
+    pub(super) fn plan<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+        cool: &super::BTreeMap<Actor, u32>,
+        intercept: bool,
+    ) {
+        self.launch = None;
         if !t.policy.knobs.on("full-wing") {
             self.flight = None;
             return;
         }
         let now = t.w.frame;
         let all: Vec<(Actor, Object)> = (t.ids.units.iter())
-            .filter(|(id, u)| PLANES.contains(&u.code) && !tasks.occupied.contains(id))
-            .map(|(&id, &u)| (id, u))
+            .filter_map(|(&id, &u)| {
+                (PLANES.contains(&u.code)
+                    && !cool.contains_key(&id)
+                    && !super::busy(id, u, tasks, out))
+                .then_some((id, u))
+            })
             .collect();
         if let Some(mut f) = self.flight.take() {
             let gone = t.map.visible(f.at)
@@ -179,11 +255,8 @@ impl Wing {
                         && let Some(order) = bomb(t, u, f.at)
                     {
                         tasks.events.push("wing_bomb");
-                        out.push((219, order));
+                        out.push((PRIORITY, order));
                     }
-                }
-                if again {
-                    f.order = now;
                 }
                 self.flight = Some(f);
                 return;
@@ -193,8 +266,13 @@ impl Wing {
             return;
         };
         // An enemy at the door is worth more than any house of his.
-        let alarm = (t.intel.targets.iter())
-            .any(|e| e.enemy && e.danger > 0 && !e.stats.building && e.center().d(t.w.home) <= 144);
+        let alarm = intercept
+            || (t.intel.targets.iter()).any(|e| {
+                e.enemy && e.danger > 0 && !e.stats.building && e.center().d(t.w.home) <= 144
+            });
+        if alarm {
+            return;
+        }
         let from = pad(t, first).unwrap_or(t.w.home);
         // Nobody waits for planes that no pad can hold.
         let pads = (t.w.bases.iter())
@@ -202,7 +280,7 @@ impl Wing {
             .map(|b| t.book.profile(*b).docks.clamp(0, 32) as usize)
             .sum::<usize>();
         let most = all.len() + SPARE.min(pads.saturating_sub(all.len()));
-        let Some(goal) = trophy(t, &t.book.profile(first), from, most).filter(|_| !alarm) else {
+        let Some(goal) = trophy(t, &t.book.profile(first), from, most) else {
             return;
         };
         let idle: Vec<_> = all.iter().filter(|x| ready(t, x.1)).copied().collect();
@@ -218,12 +296,12 @@ impl Wing {
             if let Some(order) = bomb(t, u, goal.at) {
                 crew.push(id);
                 tasks.occupied.insert(id);
-                out.push((219, order));
+                out.push((PRIORITY, order));
             }
         }
         if !crew.is_empty() {
             tasks.events.push("wing_leaves");
-            self.flight = Some(Flight {
+            self.launch = Some(Flight {
                 at: goal.at,
                 since: now,
                 order: now,
@@ -266,8 +344,10 @@ mod tests {
     ) -> (Vec<&'static str>, usize, usize) {
         look(wing, frame, bombs, houses, (lit, switches), |t, wing| {
             let (mut tasks, mut out) = (Activity::default(), vec![]);
-            wing.plan(t, &mut tasks, &mut out);
-            (tasks.events, out.len(), tasks.occupied.len())
+            wing.plan(t, &mut tasks, &mut out, &Default::default(), false);
+            let orders = crate::execute::resolve(t.w, out);
+            wing.submitted(t, &orders, &crate::execute::dispatched(t, &orders));
+            (tasks.events, orders.len(), tasks.occupied.len())
         })
     }
 
@@ -304,7 +384,7 @@ mod tests {
                 "x":8,"y":5,"health":100}),
             );
         }
-        let v = serde_json::json!({"tick":frame / 16,"frame":frame,"rally":[5,5],"units":units,
+        let v = serde_json::json!({"tick":frame / 16,"frame":frame,"rally":[5,5],"units":units,"maxOrdersPerStep":8,
             "actions":[],"terrain":[],"neutralBuildings":[],"production":[],
             "enemies":if lit { foes } else { vec![] },
             "buildings":bases});
@@ -330,6 +410,43 @@ mod tests {
     }
 
     const DARK: (bool, &[&str]) = (false, &[]);
+
+    #[test]
+    fn a_different_cell_or_a_stale_order_cannot_launch_a_wing() {
+        let mut wing = Wing::default();
+        look(&mut wing, 1600, &[1; 7], &[("NANRCT", 60)], DARK, |t, w| {
+            let (mut tasks, mut out) = (Activity::default(), vec![]);
+            w.plan(t, &mut tasks, &mut out, &Default::default(), false);
+            assert_eq!(out.len(), 7);
+            let wrong = Intent::Shell(t.w.units[0], Cell(59, 5));
+            let mut orders = crate::execute::resolve(t.w, vec![(PRIORITY, wrong)]);
+            orders.push("r:99:fire_ground:b1:60:5".into());
+            w.submitted(t, &orders, &crate::execute::dispatched(t, &orders));
+            assert!(w.flight.is_none());
+        });
+        let retry = step(&mut wing, 1616, &[1; 7], &[("NANRCT", 60)], DARK);
+        assert_eq!(retry.1, 7);
+    }
+
+    #[test]
+    fn a_dropped_retry_keeps_the_last_launch_clock_and_reassigned_members_leave() {
+        let mut wing = Wing::default();
+        let reactor = [("NANRCT", 60)];
+        assert_eq!(step(&mut wing, 1600, &[1; 7], &reactor, DARK).1, 7);
+        look(&mut wing, 1696, &[1; 7], &reactor, DARK, |t, w| {
+            let (mut tasks, mut out) = (Activity::default(), vec![]);
+            w.plan(t, &mut tasks, &mut out, &Default::default(), false);
+            assert_eq!(out.len(), 7);
+            let id = t.ids.id(t.w.units[0]);
+            w.submitted(t, &[], &Dispatch::from([(id, Issued::Move(Cell(9, 6)))]));
+            let active = w.flight.as_ref().unwrap();
+            assert_eq!((active.order, active.crew.len()), (1600, 6));
+            assert!(!active.crew.contains(&id));
+            assert_eq!(tasks.verified, 0);
+        });
+        assert_eq!(step(&mut wing, 1712, &[1; 7], &reactor, DARK).1, 6);
+        assert_eq!(step(&mut wing, 1728, &[1; 7], &reactor, DARK).1, 0);
+    }
 
     #[test]
     fn seven_planes_leave_together_for_a_reactor_in_the_dark() {
@@ -405,6 +522,39 @@ mod tests {
         assert_eq!(step(&mut wing, 1_600, &[1; 8], &three, DARK), free);
         let off = (false, &["--ablate", "full-wing"][..]);
         assert_eq!(step(&mut wing, 1_600, &[1; 7], &reactor, off), free);
+    }
+
+    #[test]
+    fn two_routes_count_one_battery_only_on_the_crossing() {
+        let houses = [("NANRCT", 60), ("NAFLAK", 42), ("NANRCT", 22)];
+        for lit in [true, false] {
+            let mut wing = Wing::default();
+            look(&mut wing, 1600, &[1; 7], &houses, (lit, &[]), |t, w| {
+                let plane = t.book.profile(t.w.units[0]);
+                // Seven bombs destroy a reactor. From the battery both
+                // routes need one escort, even when the gun is also seen.
+                for (x, most, want) in [
+                    (8, 7, Some((22, 7))),
+                    (78, 7, Some((60, 7))),
+                    (38, 7, None),
+                    (38, 8, Some((22, 8))),
+                ] {
+                    assert_eq!(
+                        trophy(t, &plane, Cell(x, 5), most).map(|g| (g.at.0, g.planes)),
+                        want,
+                        "lit={lit} x={x} most={most}"
+                    );
+                }
+                let (mut tasks, mut out) = (Activity::default(), vec![]);
+                w.plan(t, &mut tasks, &mut out, &Default::default(), true);
+                assert!(
+                    out.is_empty() && tasks.occupied.is_empty(),
+                    "alarm lit={lit}"
+                );
+                w.plan(t, &mut tasks, &mut out, &Default::default(), false);
+                assert_eq!(out.len(), 7, "released lit={lit}");
+            });
+        }
     }
 
     #[test]

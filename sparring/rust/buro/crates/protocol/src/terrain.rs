@@ -10,6 +10,7 @@ pub struct Sample {
     pub x: Option<i32>,
     pub y: Option<i32>,
     pub kind: Option<i32>,
+    pub height: Option<i8>,
     pub ore: Option<i64>,
     pub site_flags: Option<i32>,
     pub gems: bool,
@@ -67,6 +68,7 @@ enum Key {
     X,
     Y,
     Kind,
+    Height,
     Ore,
     Gems,
     Object,
@@ -90,6 +92,7 @@ impl<'de> Deserialize<'de> for Key {
                     "x" => Key::X,
                     "y" => Key::Y,
                     "kind" => Key::Kind,
+                    "height" => Key::Height,
                     "ore" => Key::Ore,
                     "siteFlags" => Key::SiteFlags,
                     "gems" => Key::Gems,
@@ -132,6 +135,9 @@ impl<'de> Deserialize<'de> for Sample {
                         Key::X => row.x = integer(map.next_value()?),
                         Key::Y => row.y = integer(map.next_value()?),
                         Key::Kind => row.kind = integer(map.next_value()?),
+                        Key::Height => {
+                            row.height = integer(map.next_value()?).and_then(|n| n.try_into().ok())
+                        }
                         Key::SiteFlags => row.site_flags = integer(map.next_value()?),
                         Key::Gems => row.gems = map.next_value::<Value>()? == true,
                         Key::Ore => row.ore = map.next_value::<Value>()?.as_i64(),
@@ -158,8 +164,8 @@ mod tests {
     #[test]
     fn sampled_fields_ignore_order_and_preserve_unknown_values_outside_the_grid() {
         let raw = br#"{"tick":11,"terrain":[{"ore":-1,"y":511,"k\u0069nd":5,"gems":true,
-            "zones":[0,1,[],{}],"siteFlags":999,"object":"TREE","overlay":"BOX","x":0},
-            {"x":512,"y":-1,"ore":5000000000,"siteFlags":null,"kind":-2147483649,
+            "zones":[0,1,[],{}],"height":6,"siteFlags":999,"object":"TREE","overlay":"BOX","x":0},
+            {"x":512,"y":-1,"ore":5000000000,"height":256,"siteFlags":null,"kind":-2147483649,
             "gems":1,"object":false,"overlay":3},{}],"future":{"terrain":[1,2]}}"#;
         let (v, rows) = decode(raw).unwrap();
         assert_eq!(v, json!({"tick":11,"future":{"terrain":[1,2]}}));
@@ -168,6 +174,7 @@ mod tests {
                 x: Some(0),
                 y: Some(511),
                 kind: Some(5),
+                height: Some(6),
                 ore: Some(-1),
                 gems: true,
                 object: "TREE".into(),

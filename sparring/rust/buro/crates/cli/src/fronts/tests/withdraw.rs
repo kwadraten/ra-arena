@@ -20,6 +20,82 @@ fn apply(c: &mut Commander, t: &Turn, a: &mut Activity) {
             .collect::<Vec<_>>();
     c.retreat.apply(t, &all, a, &c.hard_trade);
 }
+
+#[test]
+fn a_guard_needs_its_accepted_step_and_a_live_replacement_next_turn() {
+    use crate::execute::{Dispatch, Issued};
+    for case in [
+        "back",
+        "no budget",
+        "no path",
+        "other move",
+        "attack march",
+        "backup lost",
+        "new yard alarm",
+        "expired",
+        "disabled",
+    ] {
+        let mut c = Commander::default();
+        let mut v = troops(3);
+        v["buildings"] = json!([
+            {"id":"yard","category":"building","type":"NACNST","x":40,"y":19,"health":100},
+            {"id":"east","category":"building","type":"NAWEAP","x":34,"y":18,"health":100,"underConstruction":false,"online":true},
+            {"id":"west","category":"building","type":"NAWEAP","x":7,"y":20,"health":100,"underConstruction":false,"online":true}
+        ]);
+        let flags: &[&str] = if case == "disabled" {
+            &["--ablate", "post-fallback"]
+        } else {
+            &[]
+        };
+        with_map(&v, flags, |t| {
+            let mut a = marks(t);
+            let mut sent = Dispatch::new();
+            a.breaks.insert(13, Cell(22, 18));
+            for (&id, o) in &a.assignments {
+                assert_eq!(o.group, Some(13));
+                a.breaking_goals.insert(id, Cell(22, 18));
+                a.breaking.insert(id);
+                let step = Cell(12, 18);
+                a.guard_steps
+                    .insert(id, (case != "no path").then_some(step));
+                if case != "no budget" {
+                    sent.insert(
+                        id,
+                        match case {
+                            "other move" => Issued::Move(Cell(13, 17)),
+                            "attack march" => Issued::March(step, true),
+                            "no path" => Issued::Stop,
+                            _ => Issued::March(step, false),
+                        },
+                    );
+                }
+            }
+            c.retreat.submitted(t, &a, &sent);
+        });
+        v["frame"] = json!(if case == "expired" { 4880 } else { 4816 });
+        v["enemies"] = json!([enemy(0, 4, 20)]);
+        if case == "backup lost" {
+            v["buildings"][1]["online"] = json!(false);
+        }
+        if case == "new yard alarm" {
+            v["buildings"][0]["x"] = json!(6);
+        }
+        with_map(&v, flags, |t| {
+            let mut a = marks(t);
+            apply(&mut c, t, &mut a);
+            let expected = match case {
+                "back" => Role::Withdraw,
+                "backup lost" | "new yard alarm" | "expired" | "disabled" => Role::Intercept,
+                _ => Role::Blockade,
+            };
+            assert!(
+                a.assignments.values().all(|o| o.role == expected),
+                "{case} {:?}",
+                a.assignments
+            );
+        });
+    }
+}
 #[test]
 fn short_loss_of_vision_keeps_retreat_until_assembled_or_relieved() {
     for reinforcement in [false, true] {
@@ -221,7 +297,7 @@ fn shield_wounded_after_regroup_without_drawing_them_into_a_remote_fight() {
         assert!(x.goal.0 < 24 && y.goal.0 < 24 && x.goal != y.goal);
         assert!(x.group.is_none() && y.group.is_none());
         let mut out = Vec::new();
-        c.march(t, &a, &mut out);
+        c.march(t, &a, &mut Default::default(), &mut out);
         assert!(
             !resolve(t.w, out)
                 .iter()
@@ -528,7 +604,7 @@ fn only_the_actual_covering_shooter_must_restart_the_march_next_tick() {
             a.assignments.get_mut(&t.ids.id(u)).unwrap().role = Role::Withdraw;
         }
         let mut out = vec![];
-        c.march(t, &a, &mut out);
+        c.march(t, &a, &mut Default::default(), &mut out);
         let orders = resolve(t.w, out);
         assert_eq!(orders.len(), 1);
         assert!(orders[0].contains(":march:u0:"));

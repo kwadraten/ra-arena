@@ -3,10 +3,10 @@
 //! the first main ship is ready. Coils, towers and tanks stop them, so they go
 //! early, go together and walk around the guns.
 use super::{
+    available,
     blow::{Blow, blow},
-    busy,
     fuse::{self, Duty},
-    landing::{COMMANDOS, afar, berth, goal},
+    landing::{COMMANDOS, HOME, afar, berth, goal},
     water,
 };
 use crate::{
@@ -21,8 +21,6 @@ use buro_tasks::Actor;
 
 /// Commandos that go with one group of robots.
 pub(crate) const TEAM: usize = 3;
-/// Cells around home in which they still wait for each other.
-const HOME: i32 = 22;
 /// Cells within which a soldier is shot before anything else is done.
 const SIGHT: i32 = 8;
 /// Cells within which a house is worth the walk.
@@ -52,7 +50,7 @@ const PAIRS: usize = 2;
 const SCOUTS: usize = 2;
 /// Men who stay at home meanwhile. The first boats full of conscripts arrive
 /// about when the first commando would be on the far side of the sea.
-const GUARD: usize = 2;
+pub(super) const GUARD: usize = 2;
 
 /// The man who looks for the enemy while nobody knows where he lives. Without
 /// that neither a ship nor a landing has a goal. Men in one cell cannot be told
@@ -151,6 +149,8 @@ impl Swimmers {
         Some((near.into_iter().map(|x| x.1).collect(), to))
     }
 
+    /// Return the size of the available escort. Home guards and passengers
+    /// cannot also fill places in the group crossing the sea.
     pub(super) fn plan<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
@@ -158,24 +158,36 @@ impl Swimmers {
         rally: Option<Cell>,
         tasks: &mut Activity,
         out: &mut Plan<'a>,
-    ) {
+        screen: &super::beach::Screen,
+    ) -> usize {
         if !t.policy.knobs.on("sea-commandos") || !crate::campaign::island::active(t) {
-            return;
+            return 0;
         }
         let team: Vec<(Actor, Object<'a>)> = t
             .ids
             .units
             .iter()
-            .filter(|(id, u)| COMMANDOS.contains(&u.code) && !busy(**id, **u, tasks, out))
+            .filter(|(id, u)| COMMANDOS.contains(&u.code) && available(**id, **u, tasks, out))
             .map(|(&id, &u)| (id, u))
             .collect();
         let home = t.w.home;
-        let waiting = team
+        let free;
+        let away_team = if team.iter().any(|(id, _)| screen.held(*id)) {
+            free = team
+                .iter()
+                .copied()
+                .filter(|(id, _)| !screen.held(*id))
+                .collect::<Vec<_>>();
+            &free
+        } else {
+            &team
+        };
+        let waiting = away_team
             .iter()
             .filter(|x| !afar(x.1.pos, home, HOME) && !water(t.map, x.1.pos))
             .count();
         self.leaving = waiting > 0 && (self.leaving || leaves(waiting, robots));
-        let away = team.len() > waiting;
+        let away = away_team.len() > waiting;
         self.lost += usize::from(self.out && !away);
         self.out &= away;
         let pair = if self.leaving || self.out || rally.is_some() {
@@ -183,12 +195,12 @@ impl Swimmers {
             self.sent = 0;
             None
         } else {
-            self.hunters(t, &team, waiting)
+            self.hunters(t, away_team, waiting)
         };
         let search = (t.map.atlas.opposite)
             .filter(|_| t.map.atlas.unsettled && t.policy.knobs.on("sea-scout"))
             .filter(|_| self.lost < SCOUTS && (away || waiting > GUARD));
-        let eyes = search.and_then(|to| Some((scout(&team, to)?, to)));
+        let eyes = search.and_then(|to| Some((scout(away_team, to)?, to)));
         let houses: Vec<(&Target, usize)> = t
             .intel
             .targets
@@ -234,6 +246,18 @@ impl Swimmers {
                 tasks.events.push("swim_fire");
                 if let Blow::Give(order) = order {
                     out.push((217, order));
+                }
+                continue;
+            }
+            if let Some(post) = screen.sentry(id) {
+                tasks.occupied.insert(id);
+                tasks.events.push("swim_reserve");
+                if afar(u.pos, post, 4) {
+                    if u.can("march") && !u.moving_to(post) {
+                        out.push((207, Intent::Route(u, post, false)));
+                    }
+                } else {
+                    super::beach::halt(t, u, post, out);
                 }
                 continue;
             }
@@ -296,6 +320,7 @@ impl Swimmers {
                 out.push((207, Intent::Route(u, berth(t, to, u.pos), false)));
             }
         }
+        away_team.len()
     }
 }
 
@@ -352,7 +377,7 @@ mod tests {
         };
         let mut tasks = Activity::default();
         let mut out = vec![];
-        plan.plan(&t, false, None, &mut tasks, &mut out);
+        plan.plan(&t, false, None, &mut tasks, &mut out, &Default::default());
         out.iter()
             .filter_map(|(_, o)| match o {
                 Intent::Route(u, to, _) => Some((u.pos, to.0 > 40)),
@@ -434,7 +459,14 @@ mod tests {
         let mut sent = 0;
         for _ in 0..3 {
             let mut out = vec![];
-            plan.plan(&t, false, None, &mut Activity::default(), &mut out);
+            plan.plan(
+                &t,
+                false,
+                None,
+                &mut Activity::default(),
+                &mut out,
+                &Default::default(),
+            );
             sent = (out.iter())
                 .filter(|(_, o)| matches!(o, Intent::Route(_, to, _) if to.0 > 40))
                 .count();

@@ -72,6 +72,8 @@ pub(super) struct Outing {
     phase: Phase,
     /// A boat actually waiting at the pier for this trip.
     lift: Option<(Actor, Cell)>,
+    /// Only this previously empty hull may carry the current survey crew.
+    surveyor: Option<Actor>,
     assault: bool,
     since: u32,
     /// Last cell of the boat and the frame in which it got there.
@@ -107,13 +109,52 @@ const SENTRIES: usize = 6;
 /// been seen around it lately. That pays twice, because he loses what we win.
 /// One rival held all six of them before the first boat of ours was ready.
 fn loose(t: &Turn, p: Cell) -> bool {
-    t.policy.knobs.on("oil-raid")
-        && !t.intel.knowledge.contacts.iter().any(|c| {
-            !c.fixed
-                && t.w.frame.saturating_sub(c.seen) < GUARD
-                && !afar(c.cell, p, GUNS)
-                && t.book.get(&c.code, &c.category, 0, None).primary.base > 0
-        })
+    t.policy.knobs.on("oil-raid") && clear(t, p)
+}
+
+fn clear(t: &Turn, p: Cell) -> bool {
+    !t.intel.knowledge.contacts.iter().any(|c| {
+        !c.fixed
+            && t.w.frame.saturating_sub(c.seen) < GUARD
+            && !afar(c.cell, p, GUNS)
+            && t.book.get(&c.code, &c.category, 0, None).primary.base > 0
+    })
+}
+
+/// An island page authorizes reconnaissance. Unloading requires a neutral,
+/// intact source of recurring income in this observation.
+fn neutral(t: &Turn, p: Cell) -> bool {
+    t.w.targets.values().any(|e| {
+        e.pos == p && !t.w.enemy(e.id) && e.hp != Some(0) && t.book.kind(e.code) == Kind::Oil && {
+            let s = t.book.profile(*e);
+            s.capturable && s.income > 0 && s.frequency > 0
+        }
+    })
+}
+
+fn survey_site(t: &Turn, p: Cell) -> bool {
+    if !clear(t, p)
+        || t.intel.knowledge.avoid(t.w.home, p)
+        || t.intel
+            .targets
+            .iter()
+            .any(|e| e.enemy && e.danger > 0 && !afar(e.center(), p, GUNS))
+    {
+        return false;
+    }
+    neutral(t, p)
+        || !t.map.visible(p)
+            && !t
+                .w
+                .targets
+                .values()
+                .any(|e| e.pos == p && e.category == "building")
+            && !t
+                .intel
+                .knowledge
+                .contacts
+                .iter()
+                .any(|c| c.fixed && c.cell == p)
 }
 
 /// Listed derricks on other islets that no gun covers, and that nobody holds or
@@ -125,6 +166,7 @@ fn open(t: &Turn) -> Vec<Cell> {
         .iter()
         .copied()
         .filter(|&p| !t.w.bases.iter().any(|b| b.pos == p))
+        .filter(|&p| !t.policy.megawealth() || survey_site(t, p))
         // The boat does not go there, so nobody is hired for it.
         .filter(|p| !t.policy.knobs.on("trip-memory") || !t.map.atlas.barred.contains(p))
         // Not under the eyes of the enemy, wherever he lives or seems to live.
@@ -209,6 +251,91 @@ fn oil_service(t: &Turn) -> bool {
 
 fn fetch_oil(t: &Turn) -> bool {
     oil_service(t) && assault::mission(t).is_none()
+}
+
+/// Borrow only the oil pilot in a cash-only opening. This does not delegate
+/// the fleet, permit an assault, or override an available local claim.
+fn oil_crossing(t: &Turn) -> bool {
+    if !t.policy.megawealth() {
+        return crate::campaign::island::active(t);
+    }
+    ["amphibious", "economy", "oil-race"]
+        .iter()
+        .all(|k| t.policy.knobs.on(k))
+        && !t.intel.directive.trade.active()
+        && !t.map.atlas.islets.is_empty()
+        // On a coast with no home wells the same pilot can make another
+        // trip. A successful capture removes only its own site from open().
+        && (t.map.atlas.wells.is_empty() || t.w.count_codes(t.book.codes_of_kind(Kind::Oil)) == 0)
+}
+
+/// Until the first receipt, a single seaworthy hull can service all
+/// confirmed vacancies. Leave other deployments and replacement hulls alone.
+pub(super) fn first_lift(t: &Turn) -> bool {
+    t.policy.megawealth()
+        && t.map.atlas.wells.is_empty()
+        && t.w.count_codes(t.book.codes_of_kind(Kind::Oil)) == 0
+        && oil_crossing(t)
+        && fetch_oil(t)
+        && t.w
+            .units
+            .iter()
+            .any(|&u| TRANSPORT.contains(&u.code) && carrier(t, u))
+        && !open(t).is_empty()
+}
+
+/// The opening budget may wait for a first boat, never for one already
+/// committed to another trip. Only oil_lift can report an actual vacancy.
+pub(crate) fn awaiting_crew(t: &Turn, tasks: &Activity, out: &Plan) -> bool {
+    oil_crossing(t)
+        && fetch_oil(t)
+        && t.map.atlas.wells.is_empty()
+        && tasks.rear_alarm.is_none()
+        && tasks.forward.is_none()
+        && t.intel.directive.local_pressure == 0
+        && crate::economy::harbour::early(t)
+        && !open(t).is_empty()
+        && (t.w.count(TRANSPORT) == 0
+            || t.ids.units.iter().any(|(&id, &u)| {
+                TRANSPORT.contains(&u.code)
+                    && !afar(u.pos, t.w.home, GROUP + HAND)
+                    && !busy(id, u, tasks, out)
+                    && ferry::empty(t, u)
+                    && berth_open(t, tasks, u)
+            }))
+}
+
+fn carrier(t: &Turn, boat: Object) -> bool {
+    let s = t.book.profile(boat);
+    boat.can("march")
+        && boat.hp.is_some_and(|h| h > 35)
+        && s.amphibious
+        && s.speed > 0
+        && s.seats > 0
+}
+
+fn berth_open(t: &Turn, tasks: &Activity, boat: Object) -> bool {
+    tasks.rear_alarm.is_none()
+        && tasks.forward.is_none()
+        && t.w
+            .bases
+            .iter()
+            .any(|b| t.book.kind(b.code) == Kind::Dock && b.hp != Some(0))
+        && t.map.land_reachable(t.w.home)
+        && crate::economy::harbour::calm(t)
+        && carrier(t, boat)
+        && t.book.codes_of_role(Role::Engineer).iter().any(|code| {
+            let e = t.book.get(code, "infantry", 0, None);
+            e.engineer
+                && e.speed > 0
+                && e.price > 0
+                && t.book.profile(boat).may_board(&e)
+                && (t.w.cash.is_some_and(|cash| cash >= e.price)
+                    || t.w.units.iter().any(|u| u.code == code)
+                    || crate::world::list(t.w.view, "production")
+                        .iter()
+                        .any(|q| text(q, "type") == code))
+        })
 }
 
 /// Engineers that the next trip needs. Zero when there is nothing to fetch. One
@@ -311,9 +438,36 @@ impl Outing {
 
     pub(super) fn oil_lift(&self, t: &Turn, tasks: &Activity, out: &Plan) -> Option<Cell> {
         let (id, goal) = self.lift?;
-        ferry::ready(t, id, tasks, out)?;
-        (crate::campaign::island::active(t) && fetch_oil(t) && open(t).contains(&goal))
-            .then_some(goal)
+        let boat = ferry::ready(t, id, tasks, out)?;
+        (oil_crossing(t)
+            && fetch_oil(t)
+            && (!t.policy.megawealth() || self.surveyor == Some(id) && berth_open(t, tasks, boat))
+            && open(t).contains(&goal))
+        .then_some(goal)
+    }
+
+    /// A passenger count alone cannot transfer a loaded troop transport
+    /// to the oil pilot. Confirm the rider against a recent boarding receipt.
+    fn assigned(&self, t: &Turn, tasks: &Activity, id: Actor, boat: Object) -> bool {
+        if let Some(held) = self.surveyor {
+            if id != held {
+                return false;
+            }
+            if self.phase != Phase::Load {
+                return true;
+            }
+            if t.w.loaded(boat) {
+                return boat.occupants() == Some(1)
+                    && (self.aboard == 1
+                        || self.boarding.iter().any(|(&rid, r)| {
+                            r.boat == id
+                                && t.w.frame.saturating_sub(r.at) < 256
+                                && t.ids.get(rid).is_none()
+                        }));
+            }
+            return berth_open(t, tasks, boat);
+        }
+        tasks.assessment.oil_jobs == 0 && ferry::empty(t, boat) && berth_open(t, tasks, boat)
     }
 
     pub(super) fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
@@ -332,10 +486,11 @@ impl Outing {
             };
         }
         if assault.is_none()
-            && (!oil_service(t)
-                || t.map.atlas.islets.is_empty()
-                || !crate::campaign::island::active(t))
+            && (!oil_service(t) || t.map.atlas.islets.is_empty() || !oil_crossing(t))
         {
+            if self.surveyor.is_some() {
+                *self = Self::default();
+            }
             return;
         }
         let party = assault.as_ref().map(|a| a.party);
@@ -343,6 +498,7 @@ impl Outing {
         // A first sighting on the rim of the island changes the strategic
         // estimate of the shore. It does not make that rim a safe landing.
         let sites = assault.map_or_else(|| open(t), |a| vec![self.goal.unwrap_or(a.shore)]);
+        let first = t.policy.megawealth();
         let home = t.w.home;
         // A current owner takes precedence. Its claim is not a lost boat.
         if let Some(p) = party
@@ -396,10 +552,11 @@ impl Outing {
             tasks.occupied.insert(id);
             let take = t.w.actions(u).find(|a| {
                 a["kind"] == "capture"
-                    && t.w
-                        .targets
-                        .get(text(a, "target"))
-                        .is_some_and(|e| e.pos == site && t.book.kind(e.code) == Kind::Oil)
+                    && t.w.targets.get(text(a, "target")).is_some_and(|e| {
+                        e.pos == site
+                            && t.book.kind(e.code) == Kind::Oil
+                            && (!first || !t.w.enemy(e.id) && neutral(t, site))
+                    })
             });
             tasks.events.push("outing_take");
             out.push(match take {
@@ -415,12 +572,17 @@ impl Outing {
                 party.is_none_or(|p| u.code == p.transport)
                     && TRANSPORT.contains(&u.code)
                     && !tasks.occupied.contains(*id)
+                    && (!first
+                        || (!sites.is_empty() || self.surveyor == Some(**id) && t.w.loaded(**u))
+                            && !busy(**id, **u, tasks, out)
+                            && self.assigned(t, tasks, **id, **u))
             })
             .map(|(&id, &u)| (id, u))
             .min_by_key(|x| x.0);
         let Some((id, boat)) = boat else {
             // Something on the way to this place sinks boats.
             if self.phase == Phase::Sail
+                && self.surveyor.is_none_or(|held| t.ids.get(held).is_none())
                 && let Some(goal) = self.goal
             {
                 self.shun(t, goal, GRUDGE);
@@ -434,7 +596,8 @@ impl Outing {
             // The way to the beach takes them longer than the boat needs to be
             // built, and whoever comes first keeps the derricks.
             let ground = footing(t, &waiting);
-            if (early || raiding)
+            if !first
+                && (early || raiding)
                 && let Some(shore) = pier(t, ground.as_ref(), |_| false)
             {
                 let wanted = party.map_or(waiting.len(), |p| p.seats);
@@ -449,6 +612,9 @@ impl Outing {
             }
             return;
         };
+        if first {
+            self.surveyor = Some(id);
+        }
         tasks.occupied.insert(id);
         if self.step.is_none_or(|s| s.0 != boat.pos) {
             self.step = Some((boat.pos, now));
@@ -538,8 +704,8 @@ impl Outing {
                     if !boat.moving_to(shore) {
                         out.push((219, Intent::Route(boat, shore, false)));
                     }
-                    if let Some(p) = party {
-                        let seats = p.seats.saturating_sub(self.aboard);
+                    if first || raiding {
+                        let seats = party.map_or(1, |p| p.seats).saturating_sub(self.aboard);
                         assemble(
                             t,
                             tasks,
@@ -567,6 +733,8 @@ impl Outing {
                 }
                 let want = if let Some(p) = party {
                     p.seats
+                } else if first {
+                    1
                 } else if early {
                     trip.len()
                 } else if crate::economy::harbour::poor(t) {
@@ -657,6 +825,7 @@ impl Outing {
                 if ashore
                     && near
                     && !afar(boat.pos, goal, GROUP)
+                    && (!first || neutral(t, goal))
                     && let Some(a) = drop
                 {
                     self.pending.push((now, PassengerOrder::Unload(id)));
@@ -831,6 +1000,7 @@ fn berth(t: &Turn, boat: Cell, from: Cell, bad: &[Cell]) -> Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod wealth;
 
     /// What a boat at this place does while an engineer waits on the beach: how
     /// many men are told to board, and where it drives to.

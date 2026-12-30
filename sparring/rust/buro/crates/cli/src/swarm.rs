@@ -17,7 +17,7 @@ use crate::{
     world::{Cell, Object, text},
 };
 use buro_tasks::Actor;
-pub(crate) use duel::Volley;
+pub(crate) use duel::{Sentry, Volley};
 use std::collections::BTreeMap;
 
 /// Cells between the two seats that a rifleman walks in 2,500 frames.
@@ -272,28 +272,61 @@ impl Swarm {
     /// earlier decision cannot hold the factory after a recall.
     pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) -> bool {
         self.pending.clear();
-        if !suits(t) || self.over {
+        let volley = t.intel.directive.volley;
+        let line = volley.and_then(|v| v.hold);
+        if !suits(t) || self.over && line.is_none() {
             self.release();
             return false;
         }
         self.turned.retain(|id, _| t.ids.previous.contains_key(id));
         self.shots.retain(|id, _| t.ids.previous.contains_key(id));
         let Some(seat) = seat(t) else { return false };
+        let fixed = line.and_then(|at| {
+            t.intel
+                .targets
+                .iter()
+                .find(|e| e.enemy && e.stats.building && t.w.enemy(e.object.id) && e.center() == at)
+        });
+        if line.is_some() && fixed.is_none() {
+            self.release();
+            return false;
+        }
+        let sentry = fixed.filter(|_| !t.intel.directive.country.allied());
         let men: Vec<(Actor, Object)> = (t.ids.units.iter())
             .filter(|(id, u)| BASIC_INFANTRY_CODES.contains(&u.code) && tasks.free_for_front(**id))
+            .filter(|(_, u)| match sentry {
+                Some(gun) => {
+                    let borrowed = &t.intel.knowledge.links.reversible_cells;
+                    (borrowed.is_empty() || !borrowed.contains(&(u.pos, u.code.to_owned())))
+                        && duel::firing(**u, &t.book.profile(**u), gun)
+                }
+                None => line.is_none_or(|at| u.code == "E1" && near(u.pos, at, 6)),
+            })
             .map(|(&id, &u)| (id, u))
             .collect();
         if t.w.frame < START {
             return false;
         }
         let party: Vec<Object> = men.iter().map(|x| x.1).collect();
-        let volley = t.intel.directive.volley;
-        if men.len() < REST && t.w.frame >= SPAN
+        // A paid probe has no replacements. End that march once, before it
+        // preempts the regular army. A confirmed firing line may still finish.
+        let repulsed = line.is_none()
+            && volley.is_some_and(|v| v.wave.train == 0 && !v.holds_after_losses())
+            && crate::fronts::probe_repulsed(t, tasks, &men, seat);
+        if repulsed
+            || men.len() < REST && (t.w.frame >= SPAN || line.is_some())
             || volley.is_some_and(|v| !v.viable(t.w.frame, seat, &party))
         {
-            self.over = volley.is_none();
+            self.over |= repulsed || volley.is_none();
             self.release();
             tasks.events.push("swarm_over");
+            return false;
+        }
+        if sentry.is_some() {
+            // Let the existing shots land. No pursuit, march, new target,
+            // wall-breaker or request to replace casualties.
+            tasks.occupied.extend(men.iter().map(|m| m.0));
+            tasks.events.push("swarm_finishes_sentry");
             return false;
         }
         let crossed = volley.and_then(|_| duel::inside(t, seat, &party));
@@ -335,7 +368,7 @@ impl Swarm {
             .filter(|e| e.enemy && e.stats.building && near(e.object.pos, seat, BASE))
             .flat_map(|e| walls(t, e))
             .collect();
-        let focus = target(t, seat, &front, &self.stubborn);
+        let focus = fixed.or_else(|| target(t, seat, &front, &self.stubborn));
         self.weigh(t, focus, &front, tasks);
         let walled = focus.is_some_and(|e| !walls(t, e).is_empty());
         let posts = focus.filter(|_| walled).map_or(vec![], |e| posts(t, e));
@@ -393,6 +426,14 @@ impl Swarm {
                 }
             }
             let step = act(dug, foe, aims, last, (reach, closed));
+            if line.is_some()
+                && (matches!(step, Act::Walk | Act::Hunt) || dug && matches!(step, Act::Toggle))
+            {
+                if u.raw["moving"] == true && u.can("stop") {
+                    out.push((242, Intent::Stance(u, "stop")));
+                }
+                continue;
+            }
             if duel::wait(t, id, u, last, step) {
                 continue;
             }
@@ -452,6 +493,10 @@ impl Swarm {
                     }
                 }
             }
+        }
+        if line.is_some() {
+            tasks.events.push("swarm_holds_fireline");
+            return false;
         }
         self.breakers(t, seat, &ring, focus, tasks, out);
         if t.w.frame % STRIDE < 16 {

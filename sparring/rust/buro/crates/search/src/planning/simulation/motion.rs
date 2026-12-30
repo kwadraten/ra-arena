@@ -49,13 +49,13 @@ impl Sim {
         if let Act::Pursue(j) | Act::Cross(j, _) = order {
             blockers &= !bit(j);
         }
+        if matches!(order, Act::Cross(..)) {
+            blockers &= !e.crush[i];
+        }
         let at = self.pieces[i].at;
         while blockers != 0 {
             let k = blockers.trailing_zeros() as usize;
             blockers &= blockers - 1;
-            if matches!(order, Act::Cross(..)) && e.b.can_crush(i, k) {
-                continue;
-            }
             let from = self.pieces[k].at;
             // A formation can deliberately use a space its partner vacates.
             // No analogous assumption is made about a different owner.

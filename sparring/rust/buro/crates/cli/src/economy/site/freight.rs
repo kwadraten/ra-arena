@@ -84,6 +84,30 @@ fn exposure(t: &Turn, truck: &Stats, trip: &Trip) -> i32 {
         .unwrap_or(0)
 }
 
+/// At the first dock the FreeUnit can change the first trip. A discount
+/// can suppress that unit (VERA production_refinery.rs). In an uncertain
+/// market keep the ordinary pad estimate. Never book a worker or income.
+fn first_dock(t: &Turn, market: &Investment, code: &str, truck: &Stats) -> bool {
+    let depot = t.book.get(code, "building", 0, None);
+    depot.footprint == (4, 3)
+        && depot.cost_known
+        && truck.cost_known
+        && truck.price > 0
+        && depot.price > truck.price
+        && truck.speed > 0
+        && truck.storage > 0
+        && market.active == 0
+        && t.w.count_codes(t.book.codes_of_role(Role::Miner)) == 0
+        && t.w
+            .bases
+            .iter()
+            .all(|&b| t.book.kind(b.code) != Kind::Refinery && t.book.profile(b).units_cost == 1000)
+}
+
+fn driven_legs(t: &Turn, worker: &str) -> i32 {
+    if t.book.teleporter(worker) { 1 } else { 2 }
+}
+
 impl Freight {
     pub(super) fn cost(&self, code: &str, at: Cell) -> Option<i32> {
         self.prices.get(code)?.get(&at).copied()
@@ -122,6 +146,7 @@ impl Freight {
                 continue;
             };
             let truck = t.book.get(worker, "vehicle", 0, None);
+            let opening = first_dock(t, market, code, &truck);
             let mut sites = jobs
                 .into_iter()
                 .filter_map(|(new, p)| Some((new, Dock::new(t, code, p)?)))
@@ -136,17 +161,29 @@ impl Freight {
                 fields -= 1;
                 let core = dock.exit;
                 let seeds = stock::sources(t, market, core, truck.storage, listed);
-                let grid = Tracks::draw(t, core, taken, seeds);
+                let mut grid = Tracks::draw(t, core, taken, seeds);
+                if opening {
+                    grid.inspect_launch(t);
+                }
                 // Existing docks come first, so a candidate sees the
                 // traffic it would add to a working lane.
                 sites.retain(|&(new, d)| {
                     if d.exit.d(core) > 20 * 20 {
                         return true;
                     }
-                    let price = match grid.route(d, limit) {
+                    let mut budget = limit;
+                    let price = match grid.route(d, &mut budget) {
                         Route::Arrived(trip) if new => {
                             let traffic = result.traffic(t, &grid, d, code, worker, &trip);
-                            (trip.road + trip.charge) as i32 * 9
+                            // Compare the first two deliveries (OBJECTS.md).
+                            // Only the first driven leg can start off the pad.
+                            let extra = if opening {
+                                grid.launch(d, &trip, &mut budget).unwrap_or(0)
+                                    / (2 * driven_legs(t, worker) as u32)
+                            } else {
+                                0
+                            };
+                            (trip.road + trip.charge + extra) as i32 * 9
                                 + traffic
                                 + exposure(t, &truck, &trip)
                         }
@@ -198,7 +235,7 @@ impl Freight {
                 && unloading_pad(t.book, b.code, b.pos).d(trip.ore) <= 100
         });
         // A warp return doesn't meet outbound traffic on the road.
-        let legs = if t.book.teleporter(worker) { 1 } else { 2 };
+        let legs = driven_legs(t, worker);
         (2 - grid.shoulders(d)) * (45 + neighbours * 30 * legs)
             + shared.min(4) * 45 * legs
             + i32::from(served) * 540

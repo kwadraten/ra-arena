@@ -128,14 +128,13 @@ impl Doubts {
                 self.tracks.insert(c.owner.clone());
             }
         }
-        let allies = list(w.view, "allies");
         let mut result = BTreeMap::new();
         for p in list(w.view, "players") {
             let name = text(p, "name");
             if p["own"] != false
                 || p["defeated"] == true
                 || name.is_empty()
-                || allies.iter().any(|a| a == name)
+                || ally_owners(w.view).any(|a| a == name)
             {
                 continue;
             }

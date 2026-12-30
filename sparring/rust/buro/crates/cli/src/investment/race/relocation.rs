@@ -36,6 +36,12 @@ impl Race {
             })
     }
 
+    // A missing sample leaves the chart intact. Only a survey that removes
+    // its last deposit can invalidate a district here.
+    pub(in crate::investment) fn depleted(&self, t: &Turn) -> bool {
+        self.routine() && !t.map.atlas.authored() && t.map.atlas.fields.is_empty()
+    }
+
     pub(super) fn relocation(&self) -> Option<Quote> {
         self.site?.relocation
     }
@@ -54,7 +60,6 @@ fn enabled(t: &Turn) -> bool {
         .all(|k| t.policy.knobs.on(k))
         && !crate::campaign::mobile_mines(t)
         && !t.policy.sealed
-        && t.map.has_terrain()
 }
 
 // A moving rival must actually be approaching the field. An existing
@@ -124,10 +129,9 @@ impl Depot {
             || t.book.yard_for(links.mcv) != Some(links.yard)
             || t.book.free_unit(links.refinery) != Some(links.worker)
             || !w.actions(yard).any(|o| o["kind"] == "undeploy")
-            || !w
-                .offers
-                .iter()
-                .any(|o| o["kind"] == "produce" && o["type"] == links.refinery)
+            || !w.offers.iter().any(|o| {
+                o["kind"] == "produce" && o["type"] == links.refinery && o["category"] == "building"
+            })
             || list(w.view, "production").iter().any(|q| {
                 matches!(text(q, "category"), "building" | "defense")
                     || t.book.has_role(text(q, "type"), Role::Mcv)
@@ -354,7 +358,7 @@ impl Investment {
         let shape = forward::landing_shape(t, yard.code);
         let pad = t
             .map
-            .expansion_site(t, f.pos, yard.pos, shape, d.links.refinery)?;
+            .relocation_site(t, f.pos, yard.pos, shape, d.links.refinery)?;
         let car = Object {
             pos: expansion::exit(t, yard, pad)?,
             code: d.links.mcv,
@@ -486,12 +490,13 @@ impl Investment {
         };
         let w = t.w;
         if !self.race.moving {
-            if self.race.hold > 0
-                && (w.frame >= self.race.hold
-                    || !w
-                        .bases
-                        .iter()
-                        .any(|b| self.race.matches_yard(t, *b) && b.pos.d(s.pad) <= 36))
+            if self.race.depleted(t)
+                || self.race.hold > 0
+                    && (w.frame >= self.race.hold
+                        || !w
+                            .bases
+                            .iter()
+                            .any(|b| self.race.matches_yard(t, *b) && b.pos.d(s.pad) <= 36))
             {
                 self.race.cancel();
             } else if self.race.hold == 0 && self.race.reconcile_until == 0 {
@@ -514,6 +519,7 @@ impl Investment {
                 && w.frame.saturating_sub(at) >= 512
         });
         if !enabled(t)
+            || self.race.depleted(t)
             || self.imminent
             || self.active == 0
             || stalled

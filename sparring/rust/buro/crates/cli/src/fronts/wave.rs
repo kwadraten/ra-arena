@@ -113,6 +113,78 @@ fn neighbour(
         .map(|(_, site, foe)| (site, foe))
 }
 
+fn formation(t: &Turn, body: &[Member]) -> (Cell, Stats, usize, i64) {
+    let mut order = body.iter().map(|m| m.u.pos).collect::<Vec<_>>();
+    // The median is a member's place even if the crowd is stretched.
+    order.sort_unstable_by_key(|p| (p.0 + p.1, p.0));
+    let heart = order[order.len() / 2];
+    let soldier = t.book.get(body[0].u.code, "infantry", 0, None);
+    // Distant soldiers may follow later. They cannot fund a departure
+    // or win the contact for the group that is here now.
+    let (count, own) = crowd(
+        body.iter()
+            .filter(|m| m.u.pos.d(heart) <= LOOSE * LOOSE)
+            .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier)),
+    );
+    (heart, soldier, count, own)
+}
+
+struct Contact {
+    positions: Vec<Cell>,
+    strength: i64,
+}
+
+impl Contact {
+    fn read(t: &Turn, heart: Cell, sample: &Stats) -> Self {
+        let mut positions = Vec::new();
+        let mut strength = 0;
+        for e in t
+            .intel
+            .targets
+            .iter()
+            .filter(|e| {
+                e.enemy
+                    && e.danger > 0
+                    && !e.stats.air
+                    && !e.stats.naval
+                    && e.center().d(heart) <= 12 * 12
+            })
+            .take(96)
+        {
+            positions.push(e.center());
+            strength += power(e.stats, e.object.hp.unwrap_or(100), sample);
+        }
+        Self {
+            positions,
+            strength,
+        }
+    }
+
+    fn repels(&self, count: usize, own: i64) -> bool {
+        count >= 4 && self.positions.len() > 2 && breaks(own, self.strength)
+    }
+}
+
+/// The duel probe borrows the same contact test before claiming the
+/// soldiers. Don't let a home skirmish or a lone scout end the opening.
+pub(crate) fn probe_repulsed(t: &Turn, a: &Activity, men: &[(Actor, Object)], seat: Cell) -> bool {
+    if men.len() < 4 || t.intel.targets.len() < 3 {
+        return false;
+    }
+    let body = men
+        .iter()
+        .map(|&(id, u)| Member {
+            id,
+            u,
+            s: a.unit_profile(t, id, u),
+        })
+        .collect::<Vec<_>>();
+    let (heart, _, count, own) = formation(t, &body);
+    own > 0
+        && heart.d(seat) < heart.d(t.w.home)
+        && Contact::read(t, heart, &body[0].s).repels(count, own)
+}
+
 impl Commander {
     /// Takes the soldiers out of `members` while a wave is under way.
     pub(super) fn wave(&mut self, t: &Turn, a: &mut Activity, members: &mut Vec<Member>) {
@@ -134,34 +206,7 @@ impl Commander {
             }
             return;
         }
-        let mut order = body.iter().map(|m| m.u.pos).collect::<Vec<_>>();
-        // The median is a member's place even if the crowd is stretched.
-        order.sort_unstable_by_key(|p| (p.0 + p.1, p.0));
-        let heart = order[order.len() / 2];
-        let sample = body[0].s;
-        let threat = |reach: i32| {
-            t.intel
-                .targets
-                .iter()
-                .filter(|e| {
-                    e.enemy
-                        && e.danger > 0
-                        && !e.stats.air
-                        && !e.stats.naval
-                        && e.center().d(heart) <= reach * reach
-                })
-                .take(96)
-                .map(|e| (e, power(e.stats, e.object.hp.unwrap_or(100), &sample)))
-                .collect::<Vec<_>>()
-        };
-        let soldier = t.book.get(body[0].u.code, "infantry", 0, None);
-        // Distant soldiers may follow later. They cannot fund a departure
-        // or win the contact for the group that is here now.
-        let (count, own) = crowd(
-            body.iter()
-                .filter(|m| m.u.pos.d(heart) <= LOOSE * LOOSE)
-                .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier)),
-        );
+        let (heart, soldier, count, own) = formation(t, &body);
         let Some(plan) = a.wave_goal(t) else { return };
         let local = plan.local;
         // Once the nearby opponent is out, hand the surviving column to
@@ -259,10 +304,9 @@ impl Commander {
             a.events.push("first_wave_returns");
             return;
         }
-        let near = threat(12);
-        let foe = near.iter().map(|(_, v)| v).sum::<i64>();
-        self.stats.wave = Some((count, own, foe));
-        if breaks(own, foe) && body.len() >= 4 && near.len() > 2 {
+        let clash = Contact::read(t, heart, &body[0].s);
+        self.stats.wave = Some((count, own, clash.strength));
+        if clash.repels(body.len(), own) {
             self.wave = Wave::Over;
             a.events.push("first_wave_breaks_off");
             return;
@@ -271,11 +315,12 @@ impl Commander {
             self.wave = Wave::March;
             a.events.push("first_wave_departs");
         }
-        let contact = near
+        let contact = clash
+            .positions
             .iter()
-            .filter(|(e, _)| e.center().d(heart) <= 10 * 10)
-            .min_by_key(|(e, _)| (e.center().d(heart), e.center()))
-            .map(|(e, _)| e.center());
+            .copied()
+            .filter(|p| p.d(heart) <= 10 * 10)
+            .min_by_key(|&p| (p.d(heart), p));
         // Structures are found from memory as well, the closest one first.
         let site = if local {
             Some(seat)
@@ -311,8 +356,9 @@ impl Commander {
         // Close to the first gun or building the body turns into a storm. The
         // front rank has waited for the others until here.
         let reached = contact.is_some() || site.is_some_and(|p| p.d(heart) <= 11 * 11);
-        let storm =
-            t.policy.knobs.on("storm") && reached && (loose * 4 <= body.len() || !near.is_empty());
+        let storm = t.policy.knobs.on("storm")
+            && reached
+            && (loose * 4 <= body.len() || !clash.positions.is_empty());
         if storm {
             self.assault(a, &body, goal);
         }

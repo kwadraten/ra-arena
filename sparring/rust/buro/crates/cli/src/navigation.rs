@@ -75,6 +75,9 @@ pub enum RouteKind {
     Fast,
     Safe,
     Retreat,
+    /// A vehicle failed to move towards an accepted waypoint. A clear
+    /// first step matters more than the nominal length of this route.
+    Recovery,
 }
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum RouteStatus {
@@ -595,10 +598,15 @@ impl Navigation {
                 } else {
                     0
                 };
+                let crowd = if style == RouteKind::Recovery && q.d(src) <= 4 {
+                    48
+                } else {
+                    6
+                };
                 let next = g
                     + factor * if k >= 4 { 14 } else { 10 } / 10
                     + exposed
-                    + u32::from(tile.crowd.min(4)) * 6
+                    + u32::from(tile.crowd.min(4)) * crowd
                     + stalled
                     + reversal
                     + uncertain

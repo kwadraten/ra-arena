@@ -325,7 +325,7 @@ impl Investment {
         }
         !blocked
             && self.race.site.is_some_and(|s| {
-                !t.map.has_terrain()
+                (!t.map.has_terrain() && s.relocation.is_none())
                     || t.w.bases.iter().any(|&yard| {
                         t.book.kind(yard.code) == Kind::ConYard
                             && expansion::exit(t, yard, s.pad)
@@ -403,7 +403,8 @@ impl Investment {
                 };
                 self.race.check = now + 192;
             }
-        } else if self.race.done && self.race.hold == 0 {
+        } else if !self.race.moving && self.race.hold == 0 {
+            // Closing the opening bid must not silence a later convoy.
             return;
         }
         if let Some(s) = self.race.site {
@@ -523,7 +524,9 @@ impl Investment {
         else {
             return;
         };
-        if !t.w.actions(yard).any(|x| x["kind"] == "undeploy") {
+        if a.deploying.fold_reserved(yard.pos)
+            || !t.w.actions(yard).any(|x| x["kind"] == "undeploy")
+        {
             return;
         }
         let op = &t.intel.directive.operation;

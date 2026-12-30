@@ -327,7 +327,17 @@ fn standoff(e: Target, allies: &[Member]) -> bool {
 }
 
 fn protect(t: &Turn, a: &Activity, g: &Group) -> bool {
-    if !g.responders.is_empty() {
+    protected_on(t, a, g, None)
+}
+
+fn protected_on(t: &Turn, a: &Activity, g: &Group, goal: Option<Cell>) -> bool {
+    if !g.responders.is_empty()
+        && (goal.is_none()
+            || g.members.iter().any(|m| {
+                g.responders.contains_key(&m.id)
+                    && crate::fronts::fallback_response(t, m.u, m.s, goal).is_some()
+            }))
+    {
         return true;
     }
     let intercept = g
@@ -366,9 +376,30 @@ fn protect(t: &Turn, a: &Activity, g: &Group) -> bool {
             );
             let step = (e.target.stats.speed * 2 * STEP).clamp(0, 4 * SCALE);
             let d = point(p).distance(point(near));
-            h.damage > 0 && !h.suicide && d + step >= h.min && d <= h.range + step + SCALE / 2
+            h.damage > 0
+                && !h.suicide
+                && d + step >= h.min
+                && d <= h.range + step + SCALE / 2
+                && !crate::fronts::may_yield(t, u, &e.target, goal)
         })
     })
+}
+
+/// The usual rule keeps a firing line beside a threatened production site.
+/// Only reconsider a losing conventional exchange. The normal withdrawal
+/// test must already have ruled out a quick kill and timely supporting fire.
+fn post_fallback(t: &Turn, a: &Activity, g: &Group, q: &forecast::Estimate) -> bool {
+    q.withdraw
+        && g.conventional
+        && !g.responders.is_empty()
+        && t.policy.knobs.on("post-fallback")
+        && q.pressure
+            .as_ref()
+            .is_some_and(|p| p.enemy > q.value && p.threats > g.members.len())
+        && q.scores[0].zip(q.scores[2]).is_some_and(|(back, hold)| {
+            (i64::from(back) - i64::from(hold)) * 4 >= i64::from(q.value.max(1))
+        })
+        && !protected_on(t, a, g, Some(q.goal))
 }
 
 fn columns(a: &Activity, g: &Group) -> BTreeSet<u32> {
@@ -417,6 +448,13 @@ fn leave<'a>(
         if let Some(cmd) = lanes::escape(t, a, g, m, goal, target, occupied)
             && let Some(key) = dispatch(t, r, out, m.id, cmd, 180)
         {
+            if let Some(step) = a.guard_steps.get_mut(&m.id) {
+                *step = match cmd {
+                    Intent::Route(_, p, false) => Some(p),
+                    Intent::Offered(o) if o["kind"] == "move" => Cell::at(o),
+                    _ => None,
+                };
+            }
             pending.push(key)
         }
         a.occupied.insert(m.id);
@@ -471,6 +509,7 @@ pub(super) fn plan<'a>(
         let mut cover = Vec::new();
         let mut mode = "hold";
         let strike = !q.strike.is_empty();
+        let fallback = post_fallback(t, a, &g, &q);
         let mut leased = None;
         let mut confirmations = Vec::new();
         if strike || !q.focus.is_empty() {
@@ -543,8 +582,12 @@ pub(super) fn plan<'a>(
                 }
                 a.events.push("standoff_focus");
             }
-        } else if q.withdraw && !protect(t, a, &g) {
+        } else if q.withdraw && (fallback || !protect(t, a, &g)) {
             mode = "disengage";
+            if fallback {
+                a.guard_steps.extend(g.members.iter().map(|m| (m.id, None)));
+                a.events.push("post_fallback");
+            }
             pending = leave(t, a, r, out, &g, (q.goal, enemy.center()), &mut occupied);
             if g.conventional {
                 a.events.push("outnumbered_exit");
@@ -556,7 +599,7 @@ pub(super) fn plan<'a>(
                 "outnumbered":q.pressure.map(|p|json!({"threats":p.threats,"projected":p.incoming,"enemyValue":p.enemy,"hold":i32::from(p.killable),
                     "controller":p.controller,"supportValue":p.support,"possibleFire":p.possible_fire,"contested":p.contested})),
                 "defending":g.responders.keys().map(|id|id.0).collect::<Vec<_>>(),
-                "mode":mode,"target":[enemy.object.code,enemy.center().0,enemy.center().1],
+                "mode":mode,"postFallback":fallback,"target":[enemy.object.code,enemy.center().0,enemy.center().1],
                 "first":q.first,"kill":q.kill,"guardians":q.guardians,"beforeFirst":q.before_first,
                 "loss":q.loss,"fragmentLoss":q.fragment_loss,"withdrawLoss":q.withdraw_loss,
                 "guardValue":q.guards,"atRisk":q.value,"goal":[q.goal.0,q.goal.1],

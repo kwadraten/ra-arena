@@ -95,7 +95,7 @@ fn candidate<'a>(
     let tech_bonus = if tech
         && tech_value
         && matches!(kind, Kind::Lab | Kind::Superweapon)
-        && t.book.permitted(target.object.code)
+        && t.book.level_access(target.object.code) == Some(true)
     {
         knobs.get(P::FrontsTechTargetBonus).max(0)
     } else {

@@ -317,14 +317,24 @@ impl Trace {
     }
 }
 impl Report {
-    pub fn resolve(&self, w: &World, mut plan: Plan) -> Vec<String> {
+    #[cfg(test)]
+    pub fn resolve(&self, w: &World, plan: Plan) -> Vec<String> {
+        self.resolve_by(w, plan, |trial| resolve(w, trial))
+    }
+
+    pub(crate) fn resolve_by<'a>(
+        &self,
+        w: &World,
+        mut plan: Plan<'a>,
+        mut select: impl FnMut(Plan<'a>) -> Vec<String>,
+    ) -> Vec<String> {
         if self.forecast.pairs.is_empty() && self.forecast.exit_cover.is_empty() {
-            return resolve(w, plan);
+            return select(plan);
         }
         // A higher-priority order, a route adjustment or an exhausted command
         // budget can break the pair. Reallocate the slot to the remaining plan.
         for _ in 0..self.forecast.pairs.len() + self.forecast.exit_cover.len() {
-            let orders = resolve(w, plan.clone());
+            let orders = select(plan.clone());
             let mut remove = BTreeSet::new();
             for cover in &self.forecast.exit_cover {
                 if !cover.accepted(&orders) && cover.keys.iter().any(|k| orders.contains(k)) {
@@ -348,7 +358,7 @@ impl Report {
                     .is_none_or(|k| !remove.contains(k))
             });
         }
-        resolve(w, plan)
+        select(plan)
     }
 }
 

@@ -70,6 +70,11 @@ pub struct Outlook {
     active: usize,
 }
 impl Outlook {
+    /// Provisional destination, before the campaign allocates a sector.
+    pub(crate) fn proposed_post(&self, next: Option<Cell>) -> Option<Cell> {
+        self.frontier.or(self.blockade).or(next)
+    }
+
     pub fn diagnostic(&self) -> Value {
         let coords = |x: Option<Cell>| x.map(|p| [p.0, p.1]);
         json!({"authored":self.authored,"reachable":self.reachable,"claimEstimate":self.claim,

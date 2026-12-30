@@ -27,10 +27,6 @@ const COLUMN: usize = 3;
 /// Places of the desolators ahead of the foremost gun.
 const AHEAD: i32 = 2;
 
-pub(crate) fn erupts(s: &Stats) -> bool {
-    s.deployer && s.deploy_fire && s.deployed.radiates() && s.deployed.radius > 0
-}
-
 /// Radius of the field in cells.
 pub(super) fn field(s: &Stats) -> i32 {
     s.deployed.radius / 256
@@ -85,24 +81,12 @@ fn column(tanks: &[Cell], home: Cell) -> Option<Cell> {
         .map(|x| x.1)
 }
 
-/// Own desolators that are fit for the crowd.
-/// Remembered rival soldiers that can flood a field.
-pub(crate) fn threats(t: &Turn) -> Vec<Cell> {
-    t.intel
-        .knowledge
-        .contacts
-        .iter()
-        .filter(|c| c.category == "infantry" && erupts(&t.book.get(&c.code, "infantry", 0, None)))
-        .map(|c| c.cell)
-        .collect()
-}
-
 /// Whether basic soldiers stay at home because of them. One field empties a
 /// whole column, and the square law knows nothing about it.
 pub(crate) fn deterred(t: &Turn, code: &str) -> bool {
     t.policy.knobs.on("field-caution")
         && crate::knowledge::BASIC_INFANTRY_CODES.contains(&code)
-        && !threats(t).is_empty()
+        && t.intel.knowledge.remembers_radiation_infantry(t.book)
 }
 
 pub(crate) fn carriers(t: &Turn) -> Vec<Cell> {
@@ -111,7 +95,7 @@ pub(crate) fn carriers(t: &Turn) -> Vec<Cell> {
     }
     t.w.units
         .iter()
-        .filter(|u| u.category == "infantry" && erupts(&t.book.profile(**u)))
+        .filter(|u| u.category == "infantry" && t.book.profile(**u).deploys_radiation())
         .map(|u| u.pos)
         .collect()
 }
@@ -147,7 +131,7 @@ impl Commander {
             .iter()
             .filter(|(_, u)| u.category == "infantry")
             .map(|(&id, &u)| (id, u, t.book.profile(u)))
-            .filter(|(_, _, s)| erupts(s))
+            .filter(|(_, _, s)| s.deploys_radiation())
             .collect::<Vec<_>>();
         if units.is_empty() {
             return;

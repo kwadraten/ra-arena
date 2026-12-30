@@ -53,13 +53,6 @@ impl Manager {
             return;
         };
         if !REFINERY.contains(&code)
-            || !r.cells().all(|p| {
-                safe(t, p)
-                    && !t.map.obstruction(p)
-                    && t.map
-                        .surface(p)
-                        .is_some_and(|(_, _, kind)| kind.is_some_and(|k| t.book.buildable_land(k)))
-            })
             || !list(t.w.view, "production")
                 .iter()
                 .any(|q| q["type"] == code && q["state"] == "ready")
@@ -67,6 +60,9 @@ impl Manager {
                 .offers
                 .iter()
                 .any(|o| o["kind"] == "place" && o["type"] == code && Cell::at(o) == Some(r.at))
+            || !r.cells().all(|p| safe(t, p))
+            // Jobs are checked by plan before make_room.
+            || work.is_none() && !r.cells().all(live_ground(t, r, false))
         {
             return;
         }

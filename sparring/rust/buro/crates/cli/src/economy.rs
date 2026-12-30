@@ -16,6 +16,7 @@ mod clinic;
 mod counter;
 mod district;
 pub(crate) mod engine;
+mod field;
 pub(crate) mod flak;
 mod focus;
 mod frugal;
@@ -37,11 +38,33 @@ mod schedule;
 pub(crate) mod site;
 mod yuri;
 
+/// Both the escort planner and the scheduler must agree whether a
+/// committed field interceptor can substitute for the conventional car.
+fn counter_enabled(t: &Turn) -> bool {
+    !t.policy.megawealth()
+        && !t.book.uses_price_priors()
+        && [
+            "economy",
+            "production-search",
+            "field-intercept",
+            "field-caution",
+            "counter-orders",
+            "specials",
+        ]
+        .into_iter()
+        .all(|key| t.policy.knobs.on(key))
+}
+
 /// One assessment per decision. The same immutable bids govern nomination,
-/// admission and scarcity pricing. A new Activity drops both caches before
+/// admission and scarcity pricing. A new Activity drops these caches before
 /// the next observation, including a captured or lost production facility.
 #[derive(Default)]
 pub(crate) struct Assessment {
+    airspace: std::cell::OnceCell<crate::airsea::Airspace>,
+    air_threat: std::cell::OnceCell<bool>,
+    armor: std::cell::OnceCell<armor::Gap>,
+    escort: std::cell::OnceCell<kennel::Escort>,
+    field: std::cell::OnceCell<field::Alert>,
     fleet: std::cell::OnceCell<harbour::Fleet>,
     shore: std::cell::OnceCell<harbour::Shore>,
     /// Walkable claims and the current pilot's request, before any bids.
@@ -52,12 +75,35 @@ pub(crate) struct Assessment {
 }
 
 impl Assessment {
+    fn anti_air_gap(t: &Turn) -> bool {
+        t.policy.knobs.on("lanchester-power")
+            && t.intel.directive.operation.prediction.deficits.anti_air_gap > 400
+    }
+
+    fn air_threat(&self, t: &Turn) -> bool {
+        *self.air_threat.get_or_init(|| {
+            t.intel.directive.counter == crate::memory::Strategy::Air
+                || flak::ships(t) > 0
+                || t.intel.targets.iter().any(|e| {
+                    e.enemy
+                        && e.stats.air
+                        && flak::raider(&e.stats, flak::strict(t))
+                        && !crate::knowledge::transient(e.object.code)
+                })
+        })
+    }
+
+    fn airspace(&self, t: &Turn) -> &crate::airsea::Airspace {
+        self.airspace
+            .get_or_init(|| crate::airsea::Airspace::assess(t))
+    }
+
     fn bids(&self, t: &Turn, m: &Investment) -> Option<&nominations::Procurement> {
         self.bids
             .get_or_init(|| {
                 if yuri::land(t) {
                     return (!m.selling && m.recovering().is_none())
-                        .then(|| yuri::procurement(t, m));
+                        .then(|| yuri::procurement(t, m, self));
                 }
                 harbour::purchases(t, m, self)
             })
@@ -91,6 +137,16 @@ pub const BARRACKS: &[&str] = crate::knowledge::BARRACKS_CODES;
 pub const TANK: &[&str] = crate::knowledge::TANK_CODES;
 pub const SCOUT: &[&str] = crate::knowledge::SCOUT_CODES;
 pub const TECH: &[&str] = crate::knowledge::TECH_CODES;
+
+/// A mode ban rules out a future purchase. A real offer takes precedence
+/// over the catalog. Neither an absent offer nor a busy lane proves a ban.
+fn in_tree(t: &Turn, product: &str) -> bool {
+    t.book.technology_access(product) != Some(false)
+        || t.w
+            .offers
+            .iter()
+            .any(|a| a["kind"] == "produce" && a["type"] == product)
+}
 
 /// Borrow a catalog kind as legacy code-name candidates.
 fn kind_codes(book: &Book, kind: Kind) -> Vec<&str> {
@@ -555,13 +611,28 @@ fn choose_tank(
 struct Request {
     priority: u8,
     code: String,
+    /// Applies only to this bid, never to another request for the same code.
+    scout: crate::fronts::ScoutBid,
 }
 impl Request {
     fn from_pair((priority, code): (u8, impl Into<String>)) -> Self {
         Self {
             priority,
             code: code.into(),
+            scout: crate::fronts::ScoutBid::Ordinary,
         }
+    }
+    fn scout(
+        t: &Turn,
+        a: &crate::combat::Activity,
+        p: &crate::production::Production,
+        danger: bool,
+    ) -> Option<Self> {
+        let recruit = crate::fronts::request(t, a, p, danger)?;
+        Some(Self {
+            scout: recruit.kind,
+            ..Self::from_pair(recruit.bid)
+        })
     }
 }
 
@@ -642,14 +713,14 @@ pub fn plan<'a>(
     for cat in ["building", "defense"] {
         if cat == "defense"
             && let Some(a) = battery.place
-            && !tasks.events.contains(&"reserve_intercept")
+            && !tasks.reserve.positioned()
         {
             tasks.events.push("outpost_lane_place");
             out.push((250, Offered(a)));
             continue;
         }
         if cat == "defense"
-            && tasks.reserve
+            && tasks.reserve.pending()
             && !market.field_staging()
             && !crate::raiders::besieged(turn)
         {
@@ -666,7 +737,7 @@ pub fn plan<'a>(
                 let code = text(a, "type");
                 let layout =
                     use_layout.then(|| sites.layout.get_or_init(|| site::Plan::draw(turn, market)));
-                placement(turn, market, layout, &sites, code, p)
+                let score = placement(turn, market, layout, &sites, code, p)
                     + district::bias(turn, market, code, p)
                     + market.landing_site(turn, code, p)
                     + tasks.screen.bias(turn, code, p)
@@ -679,7 +750,8 @@ pub fn plan<'a>(
                         0
                     } else {
                         crate::outpost::fortify::bias(turn, market, code, p)
-                    }
+                    };
+                (tasks.deploying.departures.exposed(turn, code, p), score)
             })
         {
             out.push((250, Offered(a)));
@@ -694,10 +766,38 @@ pub fn plan<'a>(
     harbour::release(turn, market, tasks, out);
     armor::clear_lane(turn, tasks, out);
     armor::clear_belt(turn, market.active, tasks, out);
-    flak::clear_slip(turn, tasks, out);
+    flak::clear_slip(turn, production, tasks, out);
     let plant = grid::plan(turn, market, production, tasks, out);
     let powering = plant.is_some();
-    let focus = focus::plan(turn, market, production, tasks, out);
+    let prices = crate::exchange::procurement::Table::assess(turn, production);
+    if turn.policy.record_economy {
+        tasks.procurement = prices.diagnostic();
+    }
+    let mut offers = schedule::Offers::read(w, econ, production);
+    offers.screen(tasks.assessment.airspace(turn));
+    let targets: Vec<_> = turn
+        .intel
+        .targets
+        .iter()
+        .filter(|t| t.enemy && t.danger > 0)
+        .take(16)
+        .collect();
+    let best_line = prices.best_line();
+    let column = frugal::column(turn);
+    let primary = if column && offers.get("HTNK").is_some() && prices.permit("HTNK") {
+        Some("HTNK")
+    } else {
+        best_line.or_else(|| choose_tank(turn, &offers, &targets))
+    };
+    // One matchup for both the funded head and the later nomination.
+    let crowd_bid = (cash > 0 || market.active == 0 || market.selling)
+        .then(|| counter::request(turn, primary))
+        .flatten();
+    let screen = crowd_bid
+        .as_ref()
+        .map(|(_, code)| code.as_str())
+        .filter(|code| offers.get(code).is_some() && prices.permit(code));
+    let focus = focus::plan(turn, market, production, tasks, out, screen);
     for &a in &w.offers {
         if a["kind"] == "resume"
             && focus
@@ -712,18 +812,6 @@ pub fn plan<'a>(
             out.push((224, Offered(a)));
         }
     }
-    let prices = crate::exchange::procurement::Table::assess(turn, production);
-    if turn.policy.record_economy {
-        tasks.procurement = prices.diagnostic();
-    }
-    let offers = schedule::Offers::read(w, econ, production);
-    let targets: Vec<_> = turn
-        .intel
-        .targets
-        .iter()
-        .filter(|t| t.enemy && t.danger > 0)
-        .take(16)
-        .collect();
     // Keep nomination order stable. All sources pass through the same admission and pricing.
     fn nominate<C: Into<String>>(out: &mut Vec<Request>, rows: impl IntoIterator<Item = (u8, C)>) {
         out.extend(rows.into_iter().map(Request::from_pair));
@@ -750,7 +838,7 @@ pub fn plan<'a>(
         }
         nominate(
             &mut requests,
-            crate::airsea::needs(turn)
+            crate::airsea::needs(turn, tasks.assessment.airspace(turn))
                 .into_iter()
                 .filter(|(_, code)| prices.permit(code) || turn.policy.maritime()),
         );
@@ -767,11 +855,28 @@ pub fn plan<'a>(
     nominate(&mut requests, flak::requests(turn, production));
     nominate(
         &mut requests,
-        kennel::wanted(turn)
+        tasks
+            .assessment
+            .escort(turn)
+            .wanted()
             .filter(|c| !production.requested(c))
             .map(|code| (246, code)),
     );
-    nominate(&mut requests, armor::request(turn, production));
+    nominate(
+        &mut requests,
+        armor::request(turn, &tasks.assessment, production),
+    );
+    let mut opening_scout = None;
+    if cash > 140
+        && turn.policy.knobs.on("fronts")
+        && let Some(r) = Request::scout(turn, tasks, production, market.imminent || market.selling)
+    {
+        if r.scout == crate::fronts::ScoutBid::Ordinary {
+            opening_scout = Some(r);
+        } else if prices.permit(&r.code) && offers.get(&r.code).is_some() {
+            requests.push(r);
+        }
+    }
     let mut want = |priority, codes: &[&str]| {
         let mut choices = codes
             .iter()
@@ -880,14 +985,7 @@ pub fn plan<'a>(
     }
     use crate::campaign::{Country, Opening, Phase};
     use crate::memory::Strategy;
-    let air = directive.counter == Strategy::Air
-        || flak::ships(turn) > 0
-        || turn.intel.targets.iter().any(|t| {
-            t.enemy
-                && t.stats.air
-                && flak::raider(&t.stats, flak::strict(turn))
-                && !crate::knowledge::transient(t.object.code)
-        });
+    let air = tasks.assessment.air_threat(turn);
     let yuri_links = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
     let yuri = n(&[
         yuri_links.yard,
@@ -928,13 +1026,6 @@ pub fn plan<'a>(
         P::EconomyReserveCalm
     });
 
-    let best_line = prices.best_line();
-    let column = frugal::column(turn);
-    let primary = if column && offers.get("HTNK").is_some() && prices.permit("HTNK") {
-        Some("HTNK")
-    } else {
-        best_line.or_else(|| choose_tank(turn, &offers, &targets))
-    };
     let mut advice = if turn.policy.knobs.on("economy") && !market.selling {
         crate::capacity::assess(turn, production, primary, reserve)
     } else {
@@ -942,7 +1033,7 @@ pub fn plan<'a>(
     };
     if turn.policy.knobs.on("lanchester-power") {
         let deficits = directive.operation.prediction.deficits;
-        if deficits.anti_air_gap > 400 && factories > 0 {
+        if Assessment::anti_air_gap(turn) && factories > 0 {
             want(222, &["FV", "HTK", "YTNK"]);
         }
         if deficits.siege_gap > 500 && factories > 0 {
@@ -1432,8 +1523,8 @@ pub fn plan<'a>(
                     3
                 }
             && cash < 4500;
-        if let Some((priority, code)) = counter::request(turn, primary) {
-            want(priority, &[code.as_str()]);
+        if let Some((priority, code)) = &crowd_bid {
+            want(*priority, &[code.as_str()]);
         }
         if !ground_cap_reached {
             if let Some(c) = primary {
@@ -1457,10 +1548,8 @@ pub fn plan<'a>(
         want(if danger { 248 } else { 221 }, &["E1", "E2", "INIT"]);
     }
     if cash > 140 {
-        if turn.policy.knobs.on("fronts")
-            && let Some((priority, code)) = crate::fronts::request(turn)
-        {
-            want(priority, &[code.as_str()]);
+        if let Some(r) = opening_scout {
+            want(r.priority, &[r.code.as_str()]);
         }
         if n(SCOUT) == 0
             && (w.frame < 1800
@@ -1646,6 +1735,7 @@ pub fn plan<'a>(
     } else if let Some((priority, kind)) = district::order(turn, market) {
         want(priority, &kind_codes(book, kind));
     }
+    offers.consider(turn, market, tasks, &mut requests);
     // The first refinery unlocks the factory even without a single ore
     // cell. Later docks and workers cannot repay their cost on this ground.
     if map.atlas.oil_only {
@@ -1667,10 +1757,10 @@ pub fn plan<'a>(
     }
     if let Some(code) = market.recovering() {
         requests.clear();
-        requests.push(Request {
-            priority: 252,
-            code: code.to_owned(),
-        });
+        requests.push(Request::from_pair((252, code)));
+    }
+    if let Some((priority, screen)) = crowd_bid {
+        counter::break_tie(turn, market, production, &mut requests, priority, &screen);
     }
     advice.schedule = offers.suggest(turn, market, tasks, relay, &mut requests, out);
     if refs >= 2

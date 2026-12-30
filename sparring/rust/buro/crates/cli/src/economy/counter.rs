@@ -9,6 +9,16 @@ use std::collections::BTreeMap;
 /// Fewer soldiers are an escort, not a crowd.
 const CROWD: usize = 10;
 
+/// Admission alone grants no order. The detailed exchange check below
+/// still requires a fresh target, a favourable matchup and a free slot.
+pub(super) fn screening(t: &Turn) -> bool {
+    t.policy.knobs.on("crowd-counter")
+        && t.intel
+            .knowledge
+            .primary_entry()
+            .is_some_and(|(_, e)| e.foot >= CROWD)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Duel {
     /// Damage per 1000 frames against one soldier.
@@ -51,46 +61,234 @@ fn quota(foot: usize, soldier_price: i64, field: i64) -> usize {
     foot.div_ceil(6).clamp(2, 8)
 }
 
-pub(super) fn request(t: &Turn, line: Option<&str>) -> Option<(u8, String)> {
-    if !t.policy.knobs.on("crowd-counter") {
+/// A transport with its own blast weapon can screen a line without being
+/// part of it. Test the uncrewed gun against this soldier. A worker with a
+/// self-defense gun is unavailable to the combat controller.
+fn candidate(t: &Turn, code: &str, soldier: &Stats) -> Option<i64> {
+    let s = t.book.get(code, "vehicle", 0, None);
+    if !s.cost_known
+        || !s.body_known
+        || s.price <= 0
+        || s.speed <= 0
+        || !crate::combat::combatant(t.book, code)
+    {
         return None;
     }
-    let enemy = t.intel.knowledge.primary()?;
+    let d = duel(s, soldier);
+    let screen = t.book.facts(code).is_crew_carrier
+        && !s.organic
+        && !s.demolition
+        && !s.primary.suicide
+        && !s.secondary.suicide
+        && d.splash > 0;
+    (d.rate > 0 && (screen || crate::valuation::line(s, "vehicle"))).then(|| exchange(d))
+}
+
+fn crowd(t: &Turn) -> Option<(Stats, usize)> {
+    let (owner, enemy) = t.intel.knowledge.primary_entry()?;
+    // A distant crowd cannot claim a vehicle for a different fight at home.
+    if t.intel.targets.iter().any(|e| {
+        e.enemy
+            && e.danger > 0
+            && !e.stats.building
+            && e.object.hp != Some(0)
+            && (e.object.category != "infantry"
+                || e.stats.air
+                || text(e.object.raw, "owner") != owner)
+            && crate::memory::in_striking_distance(t.w.home, e.center(), e.stats)
+    }) {
+        return None;
+    }
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for c in &t.intel.knowledge.contacts {
-        if c.category == "infantry" && !c.fixed {
+        if c.owner == owner && c.category == "infantry" && !c.fixed && c.health > 0 {
             *kinds.entry(c.code.as_str()).or_default() += 1;
         }
     }
+    // Memory expires contacts. Keep its owner and ground/air distinction
+    // when choosing both the opponent's weapon and the size of the crowd.
+    kinds.retain(|code, _| {
+        let s = t.book.get(code, "infantry", 0, None);
+        !s.air && !s.aircraft && s.cost_known && s.body_known && s.guns(false).next().is_some()
+    });
+    let foot = enemy.foot.min(kinds.values().sum());
     let (code, _) = kinds.into_iter().max_by_key(|(code, n)| (*n, *code))?;
     let soldier = t.book.get(code, "infantry", 0, None);
-    if !soldier.cost_known || !soldier.body_known {
-        return None;
-    }
     let wanted = quota(
-        enemy.foot,
+        foot,
         i64::from(crate::strategic::price(soldier)),
         enemy.field,
     );
-    if wanted == 0 {
+    (wanted != 0).then_some((soldier, wanted))
+}
+
+pub(super) fn request(t: &Turn, line: Option<&str>) -> Option<(u8, String)> {
+    if !screening(t) {
         return None;
     }
-    let value = |code: &str| exchange(duel(t.book.get(code, "vehicle", 0, None), &soldier));
+    let (soldier, wanted) = crowd(t)?;
+    let value = |code: &str| candidate(t, code, &soldier);
     let (best, code) =
         t.w.offers
             .iter()
             .filter(|a| a["kind"] == "produce" && text(a, "category") == "vehicle")
             .map(|a| text(a, "type"))
-            .filter(|code| {
-                let s = t.book.get(code, "vehicle", 0, None);
-                s.cost_known && s.body_known && crate::valuation::line(s, "vehicle")
-            })
-            .map(|code| (value(code), code))
+            .filter_map(|code| Some((value(code)?, code)))
             .max()?;
     // A small edge is not worth a line that is weak against everything else.
-    let usual = line.map_or(0, value);
+    let usual = line.and_then(value).unwrap_or(0);
     (best * 10 > usual * 13 && t.w.count(&[code]) < wanted).then(|| (236, code.to_owned()))
 }
+
+fn first(t: &Turn, market: &Investment, screen: &str) -> bool {
+    market.active > 0
+        && !market.selling
+        && market.recovering().is_none()
+        && !t.policy.maritime()
+        && t.w.count(&[screen]) == 0
+}
+
+/// The first mandatory bid on a line wins ties. An extra worker can hold
+/// that line past the arrival of a visible infantry wave. Prefer the first
+/// screen only for that race. Leave the worker in the auction, with both
+/// prices, admission checks and higher priorities unchanged.
+pub(super) fn break_tie(
+    t: &Turn,
+    market: &Investment,
+    production: &crate::production::Production,
+    bids: &mut [Request],
+    priority: u8,
+    screen: &str,
+) {
+    let w = t.w;
+    if !first(t, market, screen)
+        || production.requested(screen)
+        || list(w.view, "production")
+            .iter()
+            .any(|q| q["category"] == "vehicle")
+    {
+        return;
+    }
+    let Some(next) = bids
+        .iter()
+        .position(|b| b.priority == priority && b.code == screen)
+    else {
+        return;
+    };
+    let Some(first) = bids[..next]
+        .iter()
+        .position(|b| b.priority == priority && t.book.has_role(&b.code, Role::Miner))
+    else {
+        return;
+    };
+    let worker = &bids[first].code;
+    let Some((cost, income_cost)) = production
+        .quote(t, screen, "vehicle")
+        .zip(production.quote(t, worker, "vehicle"))
+    else {
+        return;
+    };
+    if cost <= 0
+        || cost >= income_cost
+        || w.cash.is_none_or(|cash| cash < cost)
+        || production.requested(worker)
+    {
+        return;
+    }
+    let Some((build, delay)) = production
+        .ready_in(t, screen, "vehicle")
+        .zip(production.ready_in(t, worker, "vehicle"))
+    else {
+        return;
+    };
+    if approaches(t, build.saturating_add(delay)) {
+        bids[first..=next].rotate_right(1);
+    }
+}
+
+/// Recheck the same race for a first screen already under construction.
+/// The production clock refuses paused, stale or mismatched heads. A
+/// fresh worker cannot use ready_in while this vehicle owns the line.
+pub(super) fn keep_building(
+    t: &Turn,
+    market: &Investment,
+    p: &crate::production::Production,
+    code: &str,
+    cash: i32,
+) -> bool {
+    let w = t.w;
+    if !first(t, market, code)
+        || market.field_staging()
+        || w.surplus.is_none_or(|v| v < 0)
+        || count_kind(w, t.book, Kind::Refinery) == 0
+    {
+        return false;
+    }
+    let Some((left, due)) = p
+        .ready_in(t, code, "vehicle")
+        .zip(p.balance_due("vehicle", code))
+    else {
+        return false;
+    };
+    if left == 0
+        || due <= 0
+        || cash
+            .saturating_sub(market.capital())
+            .saturating_sub(schedule::repair_reserve(t))
+            < due
+    {
+        return false;
+    }
+    let Some(cost) = p.quote(t, code, "vehicle") else {
+        return false;
+    };
+    let delay = w
+        .offers
+        .iter()
+        .filter(|a| a["kind"] == "produce" && a["category"] == "vehicle")
+        .map(|a| text(a, "type"))
+        .filter(|worker| {
+            t.book.has_role(worker, Role::Miner)
+                && p.quote(t, worker, "vehicle").is_some_and(|v| v > cost)
+        })
+        .map(|worker| p.period(t, worker, "vehicle", 0))
+        .filter(|&period| period > 0)
+        .min();
+    delay.is_some_and(|period| approaches(t, left.saturating_add(54 * period)))
+}
+
+fn approaches(t: &Turn, deadline: u32) -> bool {
+    let w = t.w;
+    let Some((owner, _)) = t.intel.knowledge.primary_entry() else {
+        return false;
+    };
+    let quick = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| {
+            e.enemy
+                && e.object.category == "infantry"
+                && text(e.object.raw, "owner") == owner
+                && e.object.hp != Some(0)
+                && !e.stats.air
+                && !e.stats.aircraft
+                && e.stats.speed > 0
+                && e.stats.guns(false).next().is_some()
+                && w.bases.iter().take(16).any(|b| {
+                    b.hp != Some(0)
+                        && crate::operations::contact_time(e.center(), b.pos, &e.stats) as u32
+                            <= deadline
+                        && t.intel.directive.operation.land_link(b.pos, e.center()) != Some(false)
+                })
+        })
+        .take(CROWD)
+        .count();
+    quick == CROWD
+}
+
+#[cfg(test)]
+mod purchase;
 
 #[cfg(test)]
 mod tests {

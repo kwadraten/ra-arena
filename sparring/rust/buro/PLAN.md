@@ -37,6 +37,18 @@ cargo test --locked --offline -p buro-strategy --lib -- outlook:: lanchester::
 - 传输层变更除边界测试之外，使用己方同一批公开观测逐步核对动作字节。CPU 计时排除启动、回放解压、对手和裁判。报告分位数与峰值。真实性能和胜负仍以完整对局为准。
 - 十国验证使用单一冻结程序。按公开地图的对角组合交换出生位和先后手。保持对手版本、规则、种子和判罚一致。先记录首轮，再单列技术故障重跑。到帧上限、对方超时或复验失败均不计作正常胜利。记录实际房间资格，分开报告本机覆盖与榜单准入。
 
+### 跨阵营反制与施压
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- economy::counter::purchase economy::focus economy::schedule::response
+cargo test --locked --offline -p buro-bot --bin buro-bot -- memory::forecast fronts::tests::pressure swarm::duel::tests::sentry
+cargo test --locked --offline -p buro-bot --bin buro-bot -- airsea::landing airsea::outing airsea::cover takeover::tests economy::site zones::tests
+```
+
+- 陆地对照覆盖步兵冲击和装甲掩护。分别记首辆反制车报价、排队、开工、实际出厂与接敌。撤销威胁或切断补给后，检查保命和恢复项目是否继续。
+- 海岛对照记录首船、搭载、卸载、占井和新增收入。岸防对照包含两艘接近海岸的空载外观运输船、横向通过及转向离开，全程不使用敌方载员信息。防空对照改变机型、阵营、航线偏移与可见防空数量。
+- 预测任务只用观察时已知的轨迹，离线用后续可见位置验算。分别报告可核对比例、位置误差、进入射程和采矿中断。真实对局另报胜负、帧上限、双方超时和复演检查，不把近似复原当成胜负证据。
+
 ## 核心开发方法（以消融为准入核心）
 
 Buro 以后续**实战消融（Ablation）**作为核心开发与版本准入方法；离线学习（SPSA、value / offpolicy 拟合等）仅保留为辅助研究工具，**不作为主要开发方法**。

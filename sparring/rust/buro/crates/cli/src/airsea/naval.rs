@@ -308,6 +308,70 @@ fn explored_water_frontiers(t: &Turn, from: Cell, visited: &BTreeSet<(i32, i32)>
     pts
 }
 
+/// Only the nearest uncommitted submarine leaves its patrol. The bearing
+/// comes from observed yard damage, never from a guessed enemy identity.
+fn relieve<'a>(
+    t: &Turn<'_, 'a>,
+    tasks: &mut Activity,
+    out: &mut Plan<'a>,
+    active: &BTreeSet<Actor>,
+) {
+    let Some(at) = t.intel.lurker.lair.filter(|_| {
+        t.policy.maritime()
+            && t.policy.knobs.on("lurker-hunt")
+            && t.w.view["exploredTerrain"].is_array()
+    }) else {
+        return;
+    };
+    let Some((&id, &u)) = t
+        .ids
+        .units
+        .iter()
+        .filter(|(id, u)| {
+            matches!(u.code, "SUB" | "BSUB")
+                && u.hp.is_some_and(|hp| hp > 35)
+                && !active.contains(*id)
+                && super::available(**id, **u, tasks, out)
+                && water(t.map, u.pos)
+                && role(**u, t.book.profile(**u)) == Some(Role::Ship)
+                && (u.can("attack_march") || u.can("march"))
+                && !(u.raw["targetInRange"] == true && t.w.enemy(text(u.raw, "target")))
+        })
+        .min_by_key(|(id, u)| (u.pos.d(at), **id))
+    else {
+        return;
+    };
+    let hull = t.book.profile(u);
+    let live_shot =
+        t.w.actions(u)
+            .filter(|a| a["kind"] == "attack")
+            .filter_map(|a| t.intel.by_id(text(a, "target")))
+            .any(|e| {
+                e.enemy
+                    && hull
+                        .selected(&e.stats)
+                        .is_some_and(|gun| super::bombard::in_range(u, e.center(), gun))
+            });
+    if !hull.primary.harms() || live_shot || !super::pack::can_relieve(t, u, at) {
+        return;
+    }
+    if u.pos.d(at) <= 16 {
+        super::beach::halt(t, u, at, out);
+    } else if u
+        .destination()
+        .is_none_or(|p| p.d(at) > 16 || !water(t.map, p))
+    {
+        let Some(dest) = super::bombard::position(t, u, at, hull.primary, 3) else {
+            return;
+        };
+        if !u.moving_to(dest) {
+            out.push((172, Intent::Route(u, dest, u.can("attack_march"))));
+        }
+    }
+    tasks.occupied.insert(id);
+    tasks.events.push("naval_relief");
+}
+
 pub(super) fn maneuver<'a>(
     t: &Turn<'_, 'a>,
     tasks: &mut Activity,
@@ -320,6 +384,7 @@ pub(super) fn maneuver<'a>(
     if !t.policy.knobs.on("amphibious") {
         return;
     }
+    relieve(t, tasks, out, active_ships);
     let w = t.w;
     let mut water_frontiers: Option<Vec<Cell>> = None;
     let mut scout_idx = 0usize;
@@ -364,7 +429,10 @@ pub(super) fn maneuver<'a>(
             });
 
         if let Some(e) = target {
-            let range = if launcher {
+            // The Boomer's long-range launcher engages the shore. Against
+            // a ship, close to the weapon selected by the naval matchup.
+            let torpedo = u.code == "BSUB" && (e.stats.naval || e.object.category == "naval");
+            let range = if launcher && !torpedo {
                 let slot = if u.code == "BSUB" {
                     s.secondary
                 } else {
@@ -385,6 +453,25 @@ pub(super) fn maneuver<'a>(
                     tasks.events.push("naval_bombard");
                     out.push((175, Intent::Offered(a)));
                 }
+                continue;
+            }
+            // Keep a legal shot at close quarters. Beyond range do not
+            // chase a launcher through a superior anti-submarine screen.
+            if t.policy.maritime()
+                && t.policy.knobs.on("pack-muster")
+                && matches!(u.code, "SUB" | "BSUB")
+                && e.stats.naval
+                && w.count(&["SUB", "BSUB"]) == 1
+                && super::pack::outmatched(t, u, e.center())
+            {
+                if u.can("stop")
+                    && u.destination()
+                        .is_some_and(|p| p.d(e.center()) < u.pos.d(e.center()))
+                {
+                    out.push((172, Intent::Stance(u, "stop")));
+                }
+                tasks.occupied.insert(id);
+                tasks.events.push("naval_hold");
                 continue;
             }
             if let Some(dest) = water_step_toward(t, u.pos, e.center()) {

@@ -1,4 +1,4 @@
-//! Occupy successive safe formations along an economic route. This order
+//! Occupy successive safe posts along a supply route or at a tech site. This order
 //! can neither authorize an assault nor consume a defender or an escort.
 use super::*;
 
@@ -6,6 +6,9 @@ use super::*;
 pub(crate) struct Post {
     pub step: Cell,
     pub goal: Cell,
+    /// Visible economic contact. A mineral patch is a navigation anchor,
+    /// never proof that a worker is still standing on that cell.
+    aim: Option<Cell>,
     pub minimum: i32,
     pub risk: i32,
     pub value: i32,
@@ -17,11 +20,22 @@ pub(crate) struct Post {
 }
 
 impl Post {
+    /// Pass a focus hint only on the final approach. It cannot authorize
+    /// a chase or remove the tactical target check.
+    pub fn fire_target(self) -> Option<Cell> {
+        self.aim
+            .filter(|&p| self.step.d(self.goal) <= 64 && self.step.d(p) <= 64)
+    }
     pub fn diagnostic(self) -> Value {
         json!({"step":[self.step.0,self.step.1],"goal":[self.goal.0,self.goal.1],
                "minimum":self.minimum,"risk":self.risk,"value":self.value,
-               "focus":self.focus,"present":self.on_site,"sent_power":self.peak,"held":self.held})
+               "focus":self.focus,"aim":self.aim.map(|p|[p.0,p.1]),
+               "present":self.on_site,"sent_power":self.peak,"held":self.held})
     }
+}
+
+fn direct(focus: &str) -> bool {
+    matches!(focus, "producer" | "miner" | "technology")
 }
 
 #[derive(Default)]
@@ -38,6 +52,12 @@ struct Duty {
     reached: Option<u32>,
     present: i32,
     peak: i32,
+}
+
+impl Duty {
+    fn covers(&self, p: Cell, focus: &str) -> bool {
+        self.post.goal == p || direct(focus) && self.present > 0 && self.post.step.d(p) <= 64
+    }
 }
 
 impl Memory {
@@ -58,9 +78,11 @@ impl Memory {
             v.seen = now;
             return;
         }
-        let prior = self
-            .duty
-            .filter(|v| v.post.step == post.step && v.post.goal == post.goal);
+        let prior = self.duty.filter(|v| {
+            v.post.step == post.step
+                && now.saturating_sub(v.seen) <= 48
+                && v.covers(post.goal, post.focus)
+        });
         let mut sent = false;
         let mut around = 0;
         let mut body = 0;
@@ -96,7 +118,14 @@ impl Memory {
         // over a live leg through command suppression, but release it when
         // the assigned group is actually withdrawn or redirected.
         self.duty = if body >= post.minimum && (sent || arrived || prior.is_some()) {
-            let reached = arrived.then(|| prior.and_then(|p| p.reached).unwrap_or(now));
+            // A new target cannot inherit control. Nor can switching back
+            // and forth extend the deadline for the same uncompleted leg.
+            let reached = arrived.then(|| {
+                prior
+                    .filter(|p| p.post.goal == post.goal)
+                    .and_then(|p| p.reached)
+                    .unwrap_or(now)
+            });
             Some(Duty {
                 post,
                 started: prior.map_or(now, |v| v.started),
@@ -216,6 +245,15 @@ impl Front<'_> {
                     (7800, "producer")
                 } else if !e.fixed && t.book.has_role(e.name, UnitRole::Miner) {
                     (6800, "miner")
+                } else if e.fixed
+                    && e.denial > 0
+                    && e.hp > 0
+                    && t.book.kind(e.name) != Kind::Factory
+                    && self.tank.hit(&e.stats).damage > 0
+                {
+                    // A sustained post must stay outside the factory reserve
+                    // radius in safe(). A quick local shot has its own task.
+                    (5000 + e.denial.min(4000), "technology")
                 } else {
                     continue;
                 };
@@ -260,6 +298,7 @@ impl Front<'_> {
     fn safe(&self, t: &Turn, p: Cell) -> bool {
         t.map.atlas.inside(p)
             && t.map.walk(p)
+            && !t.map.obstruction(p)
             && self.survey.reachable(p)
             && !t.map.surface(p).is_some_and(|(f, _, _)| f & 8 != 0)
             && !t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
@@ -300,6 +339,37 @@ impl Front<'_> {
         }
         force.max(self.survey.risk(p)).min(500000)
     }
+    fn legal(&self, t: &Turn, from: Cell, p: Cell) -> bool {
+        p.d(self.goal) >= 14 * 14 && self.safe(t, p) && self.survey.view.connected(from, p)
+    }
+
+    fn shot(&self, t: &Turn, target: Cell, focus: &str) -> Option<Shot> {
+        let e = self
+            .foes
+            .iter()
+            .filter(|e| e.seen && !e.stats.naval && e.hp > 0)
+            .filter(|e| {
+                if focus == "miner" {
+                    !e.fixed && e.pos.d(target) <= 81 && t.book.has_role(e.name, UnitRole::Miner)
+                } else {
+                    e.fixed && e.pos == target
+                }
+            })
+            .min_by_key(|e| (e.pos.d(target), e.pos, e.name))?;
+        let weapon = self.tank.hit(&e.stats);
+        (weapon.damage > 0 && !weapon.suicide).then_some(Shot {
+            aim: e.pos,
+            target,
+            min: weapon.min,
+            range: weapon.range,
+            blast: if e.stats.explodes {
+                e.stats.death.radius
+            } else {
+                0
+            },
+        })
+    }
+
     fn evaluate(
         &self,
         t: &Turn,
@@ -315,25 +385,31 @@ impl Front<'_> {
         let near = prior.filter(|v| v.post.goal == target);
         let forward = near.filter(|v| v.reached.is_some_and(|s| t.w.frame.saturating_sub(s) >= 64));
         let from = forward.map_or(self.origin, |v| v.post.step);
-        let at = match focus {
-            "producer" | "miner" => {
-                // Stay on the supply side, with the exposed asset already
-                // within the reference vehicle's ordinary range.
-                let (range, blast) = self
-                    .foes
-                    .iter()
-                    .find(|e| e.fixed && e.seen && e.pos == target && e.stats.explodes)
-                    .map_or((self.tank.primary.range, 0), |e| {
-                        (self.tank.hit(&e.stats).range, e.stats.death.radius)
-                    });
-                firing_post(target, t.w.home, range, blast)?
-            }
-            "field" | "site" => towards(target, t.w.home, 3),
-            _ => target,
+        let shot = if direct(focus) {
+            Some(self.shot(t, target, focus)?)
+        } else {
+            None
         };
+        // A valid first leg is insufficient if every possible final stand
+        // falls inside a factory reserve, turret or death explosion.
+        let at = if let Some(window) = shot {
+            let existing = prior
+                .filter(|v| v.present > 0 && v.covers(target, focus))
+                .map(|v| v.post.step);
+            window.find(t.w.home, existing, |p| self.legal(t, from, p))?
+        } else if matches!(focus, "field" | "site") {
+            towards(target, t.w.home, 3)
+        } else {
+            target
+        };
+        // Continue the dispatched detachment only if the same waypoint
+        // gives a valid shot on the new contact. The normal threat and
+        // budget tests below can still revoke it immediately.
+        let linked = prior
+            .is_some_and(|v| v.post.goal != target && v.post.step == at && v.covers(target, focus));
         let step = if let Some(v) = near.filter(|_| forward.is_none()) {
             v.post.step
-        } else if from.d(at) <= 16 * 16 && crossing(t, from, at) {
+        } else if linked || from.d(at) <= 16 * 16 && crossing(t, from, at) {
             at
         } else {
             let direct = towards(from, at, 14);
@@ -345,22 +421,19 @@ impl Front<'_> {
                     (6 * 6..=18 * 18).contains(&from.d(q))
                         && q.d(at) < from.d(at)
                         && crossing(t, from, q)
-                        && self.safe(t, q)
+                        && self.legal(t, from, q)
                 })
                 .min_by_key(|q| {
                     q.d(at).isqrt() + q.d(direct).isqrt() / 2 + self.survey.risk(*q) / 100
                 })?
         };
-        if !self.safe(t, step)
-            || step.d(self.goal) < 14 * 14
-            || !self.survey.view.connected(from, step)
-        {
+        if !self.legal(t, from, step) {
             return None;
         }
         let price = self.tank.price;
         let risk = self.risk(t, step).max(proposed.approach / 2);
         let unknown = if t.map.visible(step) { 0 } else { price };
-        let minimum = if matches!(focus, "producer" | "miner") {
+        let minimum = if direct(focus) {
             risk * 3 / 2 + price + unknown
         } else {
             // A traffic post with no immediately vulnerable income is
@@ -374,6 +447,7 @@ impl Front<'_> {
         Some(Post {
             step,
             goal: target,
+            aim: shot.map(|s| s.aim),
             minimum,
             risk,
             value: value - risk / 2 - proposed.distance * 6,
@@ -420,6 +494,57 @@ fn towards(a: Cell, b: Cell, r: i32) -> Cell {
     Cell(a.0 + (b.0 - a.0) * r / n, a.1 + (b.1 - a.1) * r / n)
 }
 
+#[derive(Clone, Copy)]
+struct Shot {
+    aim: Cell,
+    target: Cell,
+    min: i32,
+    range: i32,
+    blast: i32,
+}
+
+impl Shot {
+    fn find(
+        self,
+        home: Cell,
+        previous: Option<Cell>,
+        legal: impl Fn(Cell) -> bool,
+    ) -> Option<Cell> {
+        let supply = self.aim.d(home);
+        let in_band = |p: Cell| {
+            if p.d(self.target) > 64 || p.d(self.aim) > 64 || p.d(home) >= supply {
+                return false;
+            }
+            let d = point(p).distance(point(self.aim));
+            d > self.blast && d >= self.min && d <= self.range
+        };
+        let ideal = firing_post(self.aim, home, self.range, self.blast);
+        if let Some(p) = previous
+            .into_iter()
+            .chain(ideal)
+            .find(|&p| in_band(p) && legal(p))
+        {
+            return Some(p);
+        }
+        // Only search the supply-facing half of the tactical focus disk.
+        // Try cells closest to the preferred standoff first. Avoid a full
+        // route/risk query for every cell, especially in large armies.
+        let r = (self.range / SCALE).min(8);
+        let center = ideal.unwrap_or_else(|| towards(self.aim, home, r));
+        let mut flank = Vec::new();
+        for x in -r..=r {
+            for y in -r..=r {
+                let p = Cell(self.aim.0 + x, self.aim.1 + y);
+                if in_band(p) && Some(p) != previous && Some(p) != ideal {
+                    flank.push(p);
+                }
+            }
+        }
+        flank.sort_unstable_by_key(|&p| (p.d(center), p.d(home), p));
+        flank.into_iter().find(|&p| legal(p))
+    }
+}
+
 fn firing_post(target: Cell, home: Cell, range: i32, blast: i32) -> Option<Cell> {
     let stand = (range / SCALE - 2).clamp(2, 6);
     if blast <= 0 {
@@ -440,6 +565,53 @@ fn firing_post(target: Cell, home: Cell, range: i32, blast: i32) -> Option<Cell>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_worker_can_be_covered_from_the_flank_but_not_through_a_factory() {
+        let home = Cell(40, 90);
+        let step = Cell(77, 31);
+        let near = Cell(81, 30);
+        let worker = Shot {
+            target: near,
+            aim: Cell(79, 29),
+            min: 0,
+            range: 5 * SCALE,
+            blast: 0,
+        };
+        let protected = |p: Cell| [Cell(90, 40), Cell(90, 47)].iter().all(|q| p.d(*q) >= 196);
+        assert_eq!(worker.find(home, Some(step), protected), Some(step));
+        let flank = worker.find(home, None, |p| p == step && protected(p));
+        assert_eq!(flank, Some(step));
+        let base = Cell(90, 33);
+        let refinery = Shot {
+            target: base,
+            aim: base,
+            range: 8 * SCALE,
+            ..worker
+        };
+        assert_eq!(refinery.find(home, Some(step), protected), None);
+        for shot in [
+            Shot {
+                min: 3 * SCALE,
+                ..worker
+            },
+            Shot {
+                blast: 3 * SCALE,
+                ..worker
+            },
+            Shot {
+                range: 2 * SCALE,
+                ..worker
+            },
+            Shot {
+                target: Cell(89, 31),
+                ..worker
+            },
+        ] {
+            assert_eq!(shot.find(home, Some(step), |p| p == step), None);
+        }
+        assert_eq!(worker.find(home, Some(step), |_| false), None);
+    }
 
     #[test]
     fn a_producer_is_in_gun_range_but_the_post_is_outside_the_blast() {

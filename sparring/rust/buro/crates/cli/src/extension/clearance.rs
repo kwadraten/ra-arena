@@ -36,14 +36,41 @@ struct Work {
     actor: Actor,
     sent: u32,
     stopping: bool,
-    // Earliest safe reuse. Ground shots can still be in flight after stop.
+    // Dispatch time remains diagnostic even if a later observation contradicts it.
     stopped: Option<u32>,
     orphaned: Option<u32>,
+    // Earliest frame from which the in-flight projectile wait can count.
     clear_since: Option<u32>,
     seen: Option<u32>,
     ready: Option<u32>,
     placed: Option<u32>,
 }
+
+impl Work {
+    fn needs_stop(&mut self, u: Object, now: u32, a: &mut Activity) -> bool {
+        if self.stopped.is_some_and(|sent| now <= sent) {
+            return false;
+        }
+        let mission = text(u.raw, "mission");
+        let attacking = mission == "Attack";
+        // A visible object or a different, fully specified cell is a new
+        // task. Missing target coordinates cannot rule out the old shot.
+        let other_cell = matches!(
+            (num(u.raw, "targetX"), num(u.raw, "targetY")),
+            (Some(x @ 0..=511), Some(y @ 0..=511)) if Cell(x, y) != self.site.cell
+        );
+        let changed = attacking && (!text(u.raw, "target").is_empty() || other_cell);
+        if attacking && !changed {
+            if self.clear_since.take().is_some() {
+                a.events.push("clearance_still_firing");
+            }
+        } else if changed || self.stopped.is_some() && !matches!(mission, "" | "Unknown") {
+            self.clear_since.get_or_insert(now);
+        }
+        self.clear_since.is_none() && (self.stopped.is_none() || attacking)
+    }
+}
+
 #[derive(Default)]
 pub struct Manager {
     job: Option<Work>,
@@ -51,6 +78,24 @@ pub struct Manager {
     retry: u32,
     waiting: Option<(Cell, u32)>,
     pub report: Option<Value>,
+}
+
+// The explored map may still show buildable base land with no live overlay
+// sample. Only the current placement menu can fill in missing observations.
+fn live_ground(t: &Turn, footprint: Rect, offered: bool) -> impl Fn(Cell) -> bool {
+    let mut seen = BTreeMap::new();
+    for (p, sample) in t.w.samples().filter(|(p, _)| footprint.dist(*p) == 0) {
+        let clear = (offered || !t.map.blocks_foundation(p, false))
+            && sample.ore.is_none_or(|n| n == 0)
+            && !sample.gems
+            && sample.object.is_empty()
+            && sample.kind.map_or(offered, |kind| {
+                kind != 5 && u8::try_from(kind).is_ok_and(|k| t.book.buildable_land(k))
+            });
+        // Never let another row overwrite contradictory evidence.
+        *seen.entry(p).or_insert(true) &= clear;
+    }
+    move |p| seen.get(&p).copied().unwrap_or(offered)
 }
 
 fn safe(t: &Turn, at: Cell) -> bool {
@@ -389,6 +434,18 @@ impl Manager {
         a: &mut Activity,
         out: &mut Plan<'a>,
     ) {
+        self.prepare(t, m, p, a, out);
+        recheck(t, a, out);
+    }
+
+    fn prepare<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        m: &Investment,
+        p: &Production,
+        a: &mut Activity,
+        out: &mut Plan<'a>,
+    ) {
         self.pending = None;
         self.report = None;
         let now = t.w.frame;
@@ -403,18 +460,16 @@ impl Manager {
         if let Some(mut job) = self.job.take() {
             let s = job.site;
             let dt = now.saturating_sub(job.sent);
-            let ore =
-                t.map.visible(s.cell) && matches!(t.map.surface(s.cell), Some((_, _, Some(5))));
-            if job.seen.is_none()
-                && t.map.visible(s.cell)
-                && matches!(t.map.surface(s.cell), Some((_, _, Some(0 | 1 | 7))))
-            {
-                job.seen = Some(now);
-                a.events.push("clearance_observed");
-            }
             let open = t.w.offers.iter().any(|x| {
                 x["kind"] == "place" && x["type"] == s.code && Cell::at(x) == Some(s.footprint.at)
             });
+            let ground = live_ground(t, s.footprint, open);
+            let ore = t.w.ore_at(s.cell).is_some();
+            let observed = ground(s.cell);
+            if job.seen.is_none() && observed {
+                job.seen = Some(now);
+                a.events.push("clearance_observed");
+            }
             let finished = job.placed.is_some()
                 && t.w
                     .bases
@@ -430,11 +485,7 @@ impl Manager {
             {
                 job.ready.get_or_insert(now);
             }
-            let clear = job.seen.is_some()
-                && !ore
-                && s.footprint
-                    .cells()
-                    .all(|p| t.map.visible(p) && t.w.ore_at(p).is_none());
+            let clear = observed && s.footprint.cells().all(ground);
             // A worker's lease can end long before the factory delivers
             // the new building. Retain the observed site, never its worker.
             let needs_actor = !clear || job.task != Job::Harvest;
@@ -446,8 +497,10 @@ impl Manager {
                 } else {
                     320
                 };
+            let active = s.active(t, a, open);
             let cancelled = s.delivery.is_some()
                 && (m.next_field.or(m.stretch) != Some(s.goal)
+                    || s.queued && !active
                     || m.destination.is_some()
                     || m.bridgehead().is_some()
                     || needs_actor
@@ -466,12 +519,10 @@ impl Manager {
                 || needs_actor
                     && (a.breaking.contains(&job.actor)
                         || t.ids.get(job.actor).is_none_or(|u| !safe(t, u.pos)));
-            let active = s.active(t, a);
             if active && !conflict && !expired && !finished {
                 a.extension.reserved_site = Some((s.code, s.footprint.at));
             }
-            if job.seen.is_some()
-                && !ore
+            if observed
                 && !conflict
                 && !expired
                 && active
@@ -482,13 +533,21 @@ impl Manager {
                 self.assign(t, a, out, next, job.ready);
             }
             job.stopping |= expired || !ore || conflict || !active && (s.queued || dt > 96);
+            // A gap on a still-visible tile can recover within the original
+            // lease. Do not keep the worker or defer a queue while waiting.
+            let gap =
+                job.task == Job::Harvest && !ore && !observed && !conflict && !expired && active;
             let mut protected = false;
             if let Job::Fire { radius } = job.task {
-                if job.stopping && job.stopped.is_none() {
+                if job.stopping {
                     if let Some(u) = t.ids.get(job.actor) {
                         // Stop is sent through the current alias, even on a fog or
                         // combat interruption. Never use an old ground action ID.
-                        let stop = if u.can("stop") {
+                        let stop = if !job.needs_stop(u, now, a)
+                            || crate::posture::reserved(job.actor, u, a, out)
+                        {
+                            None
+                        } else if u.can("stop") {
                             Some(Intent::Stance(u, "stop"))
                         } else if u.can("guard") {
                             Some(Intent::Stance(u, "guard"))
@@ -522,13 +581,10 @@ impl Manager {
                             job.clear_since.get_or_insert(now);
                         }
                     }
-                } else if !job.stopping {
+                } else {
                     a.occupied.insert(job.actor);
                 }
-                protected = job
-                    .stopped
-                    .or(job.clear_since)
-                    .is_none_or(|at| now.saturating_sub(at) < 48);
+                protected = job.clear_since.is_none_or(|at| now.saturating_sub(at) < 48);
                 if protected {
                     a.extension.exclusion = Some((s.cell, radius));
                 }
@@ -574,8 +630,8 @@ impl Manager {
             } else if !protected
                 && (job.orphaned.is_some()
                     || cancelled
-                    || (job.seen.is_none() && job.stopping)
-                    || dt > 2400
+                    || (job.seen.is_none() && job.stopping && !gap)
+                    || expired
                     || job.ready.is_some_and(|at| now.saturating_sub(at) > 256)
                     || job.seen.is_some() && ore
                     || !active && dt > 128 && job.placed.is_none())
@@ -627,7 +683,7 @@ impl Manager {
         };
         if job.stopping
             && matches!(job.task, Job::Fire { .. })
-            && job.stopped.is_none()
+            && job.clear_since.is_none()
             && let Some(u) = t.ids.get(job.actor)
             && orders.iter().any(|id| {
                 id == &format!("r:{}:stop:{}", t.w.tick, u.id)
@@ -638,6 +694,7 @@ impl Manager {
             })
         {
             job.stopped = Some(t.w.frame);
+            job.clear_since = Some(t.w.frame);
             a.events.push("clearance_stop");
         }
         if t.w.offers.iter().any(|o| {
@@ -650,4 +707,30 @@ impl Manager {
             a.events.push("clearance_placement");
         }
     }
+}
+
+/// The takeover planner can offer a defense site before clearance knows
+/// which tile will be shelled. Release its lane for this turn's normal
+/// placement if the original offer now overlaps a pending shot.
+fn recheck(t: &Turn, a: &mut Activity, out: &mut Plan) {
+    use crate::takeover::Reserve;
+    if a.extension.exclusion.is_none() && a.extension.defer.is_none() {
+        return;
+    }
+    out.retain(|(_, intent)| {
+        let Intent::Offered(action) = intent else {
+            return true;
+        };
+        if action["kind"] != "place" || a.extension.accepts(t, action) {
+            return true;
+        }
+        if action["category"] == "defense"
+            && let Reserve::Intercept(at) = a.reserve
+            && Cell::at(action) == Some(at)
+        {
+            a.reserve = Reserve::Open;
+            a.events.push("reserve_withdrawn");
+        }
+        false
+    });
 }

@@ -3,7 +3,11 @@
 //! join the nearest coherent group as new members, never inherit a command.
 use super::*;
 use buro_strategy::response::{Alarm, Responder};
+#[cfg(test)]
+mod pacing;
 mod partition;
+#[cfg(test)]
+mod shore;
 
 #[derive(Default)]
 pub(super) struct Roster {
@@ -36,6 +40,8 @@ struct Incident {
     weight: i32,
     count: usize,
     hurt: bool,
+    // Screen a possible landing. Only the normal near alarm can authorize pursuit.
+    screen: bool,
 }
 fn arm(m: Member) -> &'static str {
     if m.s.primary.effect == crate::rules::Effect::Control {
@@ -213,13 +219,18 @@ impl Roster {
                             && column(t, e)
                 })
                 .or_else(|| rear.filter(|&q| p.d(q) <= 400));
-            let Some(anchor) = site.or(harmed) else {
+            let screen = site.is_none() && harmed.is_none();
+            let Some(anchor) = site
+                .or(harmed)
+                .or_else(|| crate::campaign::island::approach(t, &e))
+            else {
                 continue;
             };
             let value =
                 crate::valuation::strength(e.stats, e.object.hp.unwrap_or(100).clamp(20, 100))
                     .min(10000);
             hits.push((
+                screen,
                 Reverse((
                     i32::from(special),
                     i32::from(harmed.is_some()),
@@ -232,13 +243,26 @@ impl Roster {
             ));
         }
         hits.sort_unstable();
-        for (_, anchor, p, value, hurt) in hits {
-            let g = self.merge(t, anchor, Some(p), hurt);
-            if let Some(g) = g {
-                g.weight += value;
-                g.count += 1;
+        for (screen, _, anchor, p, value, hurt) in hits {
+            if let Some(g) = self.merge(t, anchor, Some(p), hurt) {
+                if g.count == 0 {
+                    g.screen = screen;
+                }
+                // A possible landing cannot inflate a confirmed incident.
+                if screen == g.screen {
+                    g.weight += value;
+                    g.count += 1;
+                }
             }
         }
+        // Unlike an observed raid this prediction has no pursuit interval.
+        self.alarms.retain(|g| {
+            !g.screen
+                || g.observed == now
+                    && t.map.land_reachable(g.rally)
+                    && !inside_base(t, g.rally)
+                    && !damage.iter().any(|p| p.d(g.anchor) <= 100)
+        });
         // A health loss alone can justify a screen at our last known position.
         // It never supplies an enemy location or an attack order.
         for p in damage.into_iter().take(32) {
@@ -252,7 +276,7 @@ impl Roster {
             self.merge(t, p, None, true);
         }
         self.alarms
-            .sort_by_key(|g| (Reverse((g.observed, g.hurt, g.weight)), g.id));
+            .sort_by_key(|g| (g.screen, Reverse((g.observed, g.hurt, g.weight)), g.id));
     }
 
     fn merge(
@@ -282,6 +306,7 @@ impl Roster {
                     weight: 0,
                     count: 0,
                     hurt: false,
+                    screen: false,
                 });
                 self.alarms.len() - 1
             }
@@ -289,6 +314,9 @@ impl Roster {
         };
         let g = &mut self.alarms[idx];
         g.hurt |= hurt;
+        if hurt {
+            g.screen = false;
+        }
         g.observed = now;
         if g.threat.is_none()
             && let Some(p) = enemy
@@ -323,7 +351,9 @@ impl Roster {
         let distance = p.d(g.rally).isqrt();
         let offer = |eta, firepower| Responder {
             team: seat.filter(|s| s.temporary.is_none()).map(|s| s.home),
-            retained,
+            // A late return can still screen a lost contact, but it has no
+            // claim to be part of the previous observation's detail.
+            retained: retained && seat.is_some_and(|s| t.w.frame.checked_sub(s.seen) == Some(16)),
             strength: m.strength(),
             distance,
             eta,
@@ -359,10 +389,14 @@ impl Roster {
             limit
         };
         if distance > limit
+            || g.screen && !t.map.land_reachable(p)
             || distance > 3 && t.intel.knowledge.avoid(p, g.rally)
             || m.u.hp.is_some_and(|hp| hp < 25) && !retained && distance > 5
             || self.alarms.iter().any(|h| {
-                h.id != g.id && h.observed == t.w.frame && h.anchor.d(p) + 16 < g.anchor.d(p)
+                h.id != g.id
+                    && (!h.screen || g.screen)
+                    && h.observed == t.w.frame
+                    && h.anchor.d(p) + 16 < g.anchor.d(p)
             })
         {
             return None;
@@ -605,7 +639,7 @@ impl Roster {
         for (&id, g) in &self.local {
             let column = tally.entry(g.id).or_insert(0usize);
             let mut o = Assignment::new(
-                if g.threat.is_some() || op.rush_defense.is_some() {
+                if g.threat.is_some() && !g.screen || op.rush_defense.is_some() {
                     Role::Intercept
                 } else {
                     Role::Cover
@@ -615,7 +649,9 @@ impl Roster {
                 0,
             );
             *column += 1;
-            o.focus = g.threat;
+            if !g.screen {
+                o.focus = g.threat;
+            }
             o.group = Some(g.id);
             a.assignments.insert(id, o);
         }
@@ -650,7 +686,7 @@ impl Roster {
             if threat.is_some() {
                 proposed = prev.map_or_else(
                     || {
-                        if proposed.role == Role::Intercept {
+                        if proposed.role == Role::Intercept || threat.is_some_and(|g| g.screen) {
                             fallback(nearby_site(t, m.u.pos).unwrap_or(m.u.pos))
                         } else {
                             proposed
@@ -856,6 +892,13 @@ fn regulate(t: &Turn, order: Assignment, group: &[Member], a: &mut Activity) {
         if let Some(o) = a.assignments.get_mut(&m.id) {
             let q = t.map.slot(center, step, o.column);
             if t.map.walk(q) && !t.intel.knowledge.avoid(m.u.pos, q) {
+                let p = m.u.pos;
+                o.rear_step = matches!(o.role, Role::Blockade | Role::Patrol)
+                    && !o.escort()
+                    && o.focus.is_none()
+                    && o.station.is_none()
+                    && o.goal == objective
+                    && (q.0 - p.0) * (objective.0 - p.0) + (q.1 - p.1) * (objective.1 - p.1) < 0;
                 o.station = Some(q);
             }
         }
@@ -1044,6 +1087,100 @@ mod post_tests {
         let call = c.alarm(t, &mut a, members);
         c.roster.reserve(t, members, &mut a, call);
         a
+    }
+
+    // Everyone starts halfway between two plants, with the same home job.
+    fn respond(roster: &mut Roster, frame: u32, count: usize, west: usize, east: bool) {
+        let mut v = base();
+        v["frame"] = frame.into();
+        v["tick"] = (frame / 16).into();
+        v["buildings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"mill","category":"building","type":"NAWEAP",
+                   "health":if east { 90 } else { 100 },"x":23,"y":19}));
+        v["units"] = json!(
+            (0..count)
+                .map(|i| unit(i, "APOC", 14, 16 + i as i32))
+                .collect::<Vec<_>>()
+        );
+        let mut enemies = Vec::new();
+        for (x, n) in [(7, west), (21, if east { 2 } else { 0 })] {
+            for i in 0..n {
+                enemies.push(json!({"id":format!("e{x}-{i}"),"category":"vehicle",
+                    "type":"APOC","owner":"P2","health":100,"x":x,"y":18+i}));
+            }
+        }
+        v["enemies"] = json!(enemies);
+        inspect(&v, &[], |t, members| {
+            let mut a = Activity::default();
+            roster.reserve(t, members, &mut a, None);
+            for m in members {
+                a.assignments
+                    .entry(m.id)
+                    .or_insert_with(|| fallback(Cell(5, 19)));
+            }
+            roster.plan(t, members, &mut a);
+        });
+    }
+
+    #[test]
+    fn the_same_alarm_does_not_swap_the_two_halves_of_a_squad() {
+        let mut roster = Roster::default();
+        respond(&mut roster, 4800, 8, 2, false);
+        let first = roster.local.keys().copied().collect::<Vec<_>>();
+        assert_eq!(first.len(), 4);
+        let home = roster.seats[&first[0]].home;
+        for frame in [4816, 4832, 4848] {
+            respond(&mut roster, frame, 8, 2, false);
+            assert_eq!(
+                roster.local.keys().copied().collect::<Vec<_>>(),
+                first,
+                "{frame}"
+            );
+        }
+        respond(&mut roster, 4864, 8, 1, false);
+        assert_eq!(roster.local.len(), 2);
+        assert!(roster.local.keys().all(|id| first.contains(id)));
+        // Beyond the 80-frame screen, before the roster itself times out.
+        respond(&mut roster, 4960, 8, 0, false);
+        assert!(roster.local.is_empty());
+        assert_eq!(roster.seats.len(), 8);
+        assert!(
+            roster
+                .seats
+                .values()
+                .all(|s| s.home == home && s.temporary.is_none())
+        );
+    }
+
+    #[test]
+    fn a_new_hit_on_the_other_plant_can_still_recall_the_detail() {
+        let mut roster = Roster::default();
+        respond(&mut roster, 4800, 4, 2, false);
+        assert_eq!(roster.local.len(), 4);
+        assert!(roster.local.values().all(|g| g.anchor == Cell(5, 19)));
+        respond(&mut roster, 4816, 4, 2, true);
+        assert_eq!(roster.local.len(), 4);
+        assert!(
+            roster
+                .local
+                .values()
+                .all(|g| g.anchor == Cell(23, 19) && g.hurt)
+        );
+    }
+
+    #[test]
+    fn an_interrupted_detail_must_compete_again_before_it_can_be_retained() {
+        let mut roster = Roster::default();
+        respond(&mut roster, 4800, 8, 2, false);
+        let first = roster.local.keys().copied().collect::<Vec<_>>();
+        respond(&mut roster, 4832, 8, 2, false);
+        let next = roster.local.keys().copied().collect::<Vec<_>>();
+        assert_eq!(next.len(), 4);
+        assert!(next.iter().all(|id| !first.contains(id)));
+        respond(&mut roster, 4848, 8, 2, false);
+        assert_eq!(roster.local.keys().copied().collect::<Vec<_>>(), next);
     }
 
     #[test]

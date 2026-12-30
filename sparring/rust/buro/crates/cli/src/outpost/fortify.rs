@@ -63,7 +63,7 @@ pub(crate) fn ground_gun(t: &Turn, code: &str) -> bool {
         && s.primary.base > 0
         && s.primary.range > 0
         && s.primary.reload > 0
-        && crate::valuation::range(s, false) > 0
+        && crate::valuation::range_cells(s, false) > 0
 }
 
 /// Lower placement cost is better. Place ground defenses on the enemy-facing

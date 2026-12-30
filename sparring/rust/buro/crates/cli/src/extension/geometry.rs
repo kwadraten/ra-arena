@@ -154,11 +154,11 @@ impl Layout {
         }) {
             return false;
         }
-        let height = t.map.surface(r.at).map(|v| v.1);
         if !r.cells().all(|p| {
+            let harvesting = cleared.contains(&p);
             if self.exits.contains(&p)
                 || self.occupied.contains(&p)
-                || (!cleared.contains(&p) && self.ore.contains(&p))
+                || (!harvesting && self.ore.contains(&p))
             {
                 return false;
             }
@@ -166,20 +166,20 @@ impl Layout {
                 return true;
             }
             t.map.atlas.inside(p)
-                && t.map.surface(p).is_some_and(|(mask, z, land)| {
-                    Some(z) == height
-                        && (land != Some(5) || cleared.contains(&p))
+                && !t.map.blocks_foundation(p, harvesting)
+                && t.map.surface(p).is_some_and(|(mask, _, land)| {
+                    t.map.level_foundation(r.at, p)
+                        && (land != Some(5) || harvesting)
                         && (if mask == 0 {
                             t.map.visible(p)
-                                && (land.is_some_and(|k| t.book.buildable_land(k))
-                                    || cleared.contains(&p))
+                                && (land.is_some_and(|k| t.book.buildable_land(k)) || harvesting)
                         } else {
                             // Imported pregame terrain marks deposits as
                             // non-buildable even once the overlay is gone.
                             mask & 62 == 2
                                 || mask & 63 == 1
                                     && t.map.visible(p)
-                                    && (cleared.contains(&p)
+                                    && (harvesting
                                         || land.is_some_and(|k| t.book.buildable_land(k)))
                         })
                 })
@@ -294,5 +294,90 @@ impl Layout {
     pub fn place(&self, t: &Turn, b: Build, at: Cell) -> bool {
         let r = Rect { at, size: b.size };
         self.anchors.iter().any(|from| from.ring(r, b.adj)) && self.ok(t, r, b.code, &[], true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        geography::Geography, options::Policy, rules::Book, strategic::Intel, tracking::Registry,
+    };
+
+    #[test]
+    fn projected_clearance_only_removes_the_observed_ore() {
+        let book = Book::default();
+        let policy = Policy::default();
+        let r = Rect {
+            at: Cell(8, 7),
+            size: (2, 1),
+        };
+        let next = Cell(9, 7);
+        for (kind, flags, possible) in [
+            (0, None, true),
+            (0, Some(256), true),
+            (0, Some(0), false),
+            (0, Some(257), false),
+            (0, Some(260), false),
+            (0, Some(256 | 1 << 10), false),
+            (0, Some(256 | 1 << 11), false),
+            (0, Some(256 | 1 << 17), false),
+            (5, None, true),
+            (5, Some(2048), true),
+            (5, Some(264192), true),
+            (5, Some(2048 | 1), false),
+            (5, Some(2048 | 1 << 10), false),
+            (5, Some(2048 | 1 << 16), false),
+            (5, Some(2048 | 1 << 17), false),
+            (5, Some(2048 | 1 << 21), false),
+            (5, Some(256), false),
+        ] {
+            let v = json!({"tick":1,"frame":16,"rally":[8,7],"units":[],"buildings":[],"actions":[],
+                "enemies":[],"neutralBuildings":[],"production":[],
+                "terrain":[{"x":8,"y":7,"kind":0,"height":3,"siteFlags":flags.map(|_|256)},
+                    {"x":9,"y":7,"kind":kind,"height":3,"siteFlags":flags}]});
+            let w = World::read(&v).unwrap();
+            let ids = Registry::default().advance(&w, &book);
+            let intel = Intel::read(&w, &book, policy);
+            for imported in [false, true] {
+                let mut map = Geography::default();
+                if imported {
+                    map.atlas.map_hash = "prior".into();
+                    map.atlas.rules_hash = "rules".into();
+                    map.import(
+                        &json!({"schema":1,"source":"prior","rules":"rules","theater":"test",
+                        "rows":[[7,8,2,3,0]]}),
+                    )
+                    .unwrap();
+                }
+                map.update(&w);
+                for enabled in [true, false] {
+                    map.surveyed = enabled;
+                    let t = Turn {
+                        w: &w,
+                        book: &book,
+                        map: &map,
+                        ids: &ids,
+                        intel: &intel,
+                        policy,
+                    };
+                    let layout = Layout::read(&t, next);
+                    let allowed = |offered, cleared: &[Cell]| {
+                        layout.available(&t, r, "NAPOWR", &[], offered, cleared)
+                    };
+                    let ore = (kind == 5).then_some(next);
+                    assert_eq!(
+                        allowed(false, ore.as_slice()),
+                        possible || !enabled,
+                        "kind={kind} flags={flags:?} static={imported} enabled={enabled}"
+                    );
+                    if ore.is_some() {
+                        assert!(!allowed(false, &[]));
+                    } else {
+                        assert!(allowed(true, &[]), "current placement authority wins");
+                    }
+                }
+            }
+        }
     }
 }

@@ -81,7 +81,16 @@ fn scene(code: &str, sites: &[Cell], terrain: Value) -> Value {
 }
 
 fn draw<T>(v: &Value, active: bool, inspect: impl FnOnce(&Turn, &Plan) -> T) -> T {
-    let book = compile_art(RULES, ART);
+    using_rules(v, active, RULES, inspect)
+}
+
+fn using_rules<T>(
+    v: &Value,
+    active: bool,
+    rules: &str,
+    inspect: impl FnOnce(&Turn, &Plan) -> T,
+) -> T {
+    let book = compile_art(rules, ART);
     let w = World::read(v).unwrap();
     let mut map = Geography::default();
     map.update(&w);
@@ -121,16 +130,16 @@ fn a_rearward_load_must_go_round_the_foundation_without_cutting_a_corner() {
     );
     draw(&v, true, |t, plan| {
         // Both pads are five cells from ore. Outward is four plain steps
-        // then one ore step. Returning west takes eight plain, a diagonal,
-        // then an ore step around the 4x3 foundation.
+        // then one ore step. Returning west uses the diagonal shoulder,
+        // six plain steps, another diagonal and an ore step.
         let quote = |p| plan.freight.cost("NAREFN", p).unwrap();
         assert_eq!(quote(WEST), (4 * 10 + 15) * 9);
-        assert_eq!(quote(EAST), (8 * 10 + 14 + 15) * 9);
+        assert_eq!(quote(EAST), (6 * 10 + 2 * 14 + 15) * 9);
         assert!(plan.cost(t, "NAREFN", WEST) < plan.cost(t, "NAREFN", EAST));
         let d = Dock::new(t, "NAREFN", EAST).unwrap();
         let grid = Tracks::draw(t, d.exit, &plan.taken, BTreeMap::from([(Cell(22, 20), 0)]));
-        assert!(matches!(grid.route(d, 1), Route::Unknown));
-        let Route::Arrived(trip) = grid.route(d, 128) else {
+        assert!(matches!(grid.route(d, &mut 1), Route::Unknown));
+        let Route::Arrived(trip) = grid.route(d, &mut 128) else {
             panic!("route lost")
         };
         assert!(!trip.lane.iter().any(|p| d.covers(*p)));
@@ -148,6 +157,19 @@ fn occupancy_and_missing_evidence_recover_on_the_next_survey() {
         .as_array_mut()
         .unwrap()
         .push(json!({"x":18,"y":20,"kind":3}));
+    let sides = cost(&shut, "NAREFN", WEST);
+    assert_eq!(sides, 63 * 9 + 45);
+    assert!(sides > open);
+    shut["terrain"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"x":18,"y":19,"kind":3}));
+    let single = cost(&shut, "NAREFN", WEST);
+    assert_eq!(single, 63 * 9 + 90);
+    shut["terrain"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"x":18,"y":21,"kind":3}));
     assert!(cost(&shut, "NAREFN", WEST) > open + 3000);
     let mut blind = v.clone();
     blind["exploredTerrain"] = json!([]);
@@ -186,7 +208,8 @@ fn the_reserved_lane_bends_around_a_neutral_building_and_reopens() {
                 assert_eq!(t.book.profile(house).footprint, (1, 3));
             }
             let lane = &plan.freight.lanes[&WEST];
-            assert_eq!(lane.first(), Some(&Cell(18, 20)));
+            assert_eq!(lane[0].0, 18);
+            assert_eq!((lane[0].1 - 20).abs(), i32::from(blocked));
             assert_eq!(lane.contains(&Cell(20, 20)), !blocked, "{blocked} {lane:?}");
             if blocked {
                 let detour = lane.iter().find(|p| p.0 == 20).unwrap();
@@ -302,4 +325,98 @@ fn only_observed_depletion_removes_a_listed_target_and_a_live_sample_restores_it
             );
         });
     }
+}
+
+fn opening(code: &str) -> Value {
+    let mut v = scene(
+        code,
+        &[WEST],
+        json!([{"x":22,"y":20,"kind":5,"ore":1000,"gems":true}]),
+    );
+    for (x, y) in [(13, 18), (13, 20), (14, 18), (15, 18), (13, 19)] {
+        v["terrain"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"x":x,"y":y,"kind":0,"ore":0}));
+    }
+    v
+}
+
+const PRICES: &str = "
+[NAREFN]
+Cost=2000
+[GAREFN]
+Cost=2000
+[HARV]
+Cost=1400
+[CMIN]
+Cost=1400
+";
+
+fn priced(v: &Value, code: &str, prices: &str) -> i32 {
+    using_rules(v, true, &format!("{RULES}{prices}"), |_, plan| {
+        plan.freight.cost(code, WEST).unwrap()
+    })
+}
+
+#[test]
+fn first_trip_counts_once_without_booking_the_new_worker() {
+    // The cheapest first-ring approach starts just above the foundation:
+    // four plain steps, two diagonals and ore (83). The recurring trip
+    // costs 55. Only the first of two or four driven legs bears this gap.
+    for (code, worker, legs) in [("GAREFN", "CMIN", 2), ("NAREFN", "HARV", 4)] {
+        let mut v = opening(code);
+        assert_eq!(cost(&v, code, WEST), 55 * 9, "unknown costs");
+        let first = (55 + (83 - 55) / legs) * 9;
+        assert_eq!(priced(&v, code, PRICES), first);
+        let discounted = format!("{PRICES}\n[NACNST]\nUnitsCostBonus=50%");
+        assert_eq!(priced(&v, code, &discounted), 55 * 9);
+        v["units"] =
+            json!([{"id":"live","x":41,"y":41,"type":worker,"category":"vehicle","cargo":0}]);
+        assert_eq!(priced(&v, code, PRICES), 55 * 9, "existing truck");
+        v["units"] = json!([{"id":"passing","x":15,"y":18,"type":"APOC","category":"vehicle"}]);
+        assert_eq!(priced(&v, code, PRICES), 55 * 9, "moving origin");
+        v["units"] = json!([]);
+        let sample = v["terrain"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(priced(&v, code, PRICES), 55 * 9, "missing sample");
+        v["terrain"].as_array_mut().unwrap().push(sample);
+        assert_eq!(priced(&v, code, PRICES), first, "recovered");
+    }
+}
+
+#[test]
+fn a_short_first_route_cannot_fund_a_discount_or_take_another_search_budget() {
+    let v = opening("NAREFN");
+    draw(&v, true, |t, plan| {
+        let d = Dock::new(t, "NAREFN", WEST).unwrap();
+        let mut grid = Tracks::draw(t, d.exit, &plan.taken, BTreeMap::from([(Cell(22, 20), 0)]));
+        grid.inspect_launch(t);
+        let mut budget = 5;
+        let Route::Arrived(trip) = grid.route(d, &mut budget) else {
+            panic!("no recurring path");
+        };
+        assert_eq!(budget, 0);
+        assert_eq!(grid.launch(d, &trip, &mut budget), None);
+        assert_eq!(budget, 0);
+        assert_eq!(grid.launch(d, &trip, &mut 128), Some(28));
+    });
+    let mut rear = opening("GAREFN");
+    rear["terrain"][0]["x"] = 11.into();
+    assert_eq!(priced(&rear, "GAREFN", PRICES), cost(&rear, "GAREFN", WEST));
+}
+
+#[test]
+fn deployed_and_queued_crew_mines_keep_their_existing_fallback() {
+    let mut v = opening("YAREFN");
+    v["production"] =
+        json!([{"category":"building","type":"YAREFN","state":"ready","progress":100}]);
+    v["buildings"].as_array_mut().unwrap().push(json!(
+        {"id":"crew","type":"YAREFN","category":"building","x":28,"y":24}));
+    let rate = |active| {
+        draw(&v, active, |t, plan| {
+            assert!(plan.freight.prices.is_empty() && plan.freight.lanes.is_empty());
+            (plan.cost(t, "YAREFN", WEST), plan.traffic.clone())
+        })
+    };
+    assert_eq!(rate(true), rate(false));
 }

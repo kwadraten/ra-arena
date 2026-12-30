@@ -78,21 +78,56 @@ fn exercise(variant: &str, test: impl FnOnce(&Turn, &mut Activity)) {
         "short" => "[Long]\nRange=5",
         "cover-stopped" => "[LINE]\nOpportunityFire=no",
         "cover-no-loss" => "[LINE]\nOpportunityFire=no\nStrength=5000",
-        "mass" | "mass-home" | "outnumbered" | "mass-weak" | "mass-duel" | "mass-ready"
-        | "mass-caster" => {
+        v if v.starts_with("mass") || v == "outnumbered" => {
             "[Long]\nRange=5\n[GUARD]\nPrimary=GuardGun\n[GuardGun]\nDamage=105\nRange=5\nROF=50\nWarhead=WH\nProjectile=P"
         }
         "immune" => "[Long]\nWarhead=No\n[No]\nVerses=0%,0%,0%,0%,0%,0%",
         "no-chain" => "[Beam]\nShrapnelCount=0",
         _ => "",
     };
-    let book = compile(&format!("{RULES}\n{config}"));
+    let plants = if variant.starts_with("mass-post") {
+        // PLANT in the shared fixture is an explosive power station.
+        "[BuildingTypes]\n31=ORE\n32=WORKS\n[ORE]\nRefinery=yes\nNumberOfDocks=1\nDockUnload=yes\nCost=2000\nStrength=800\n[WORKS]\nFactory=UnitType\nCost=2000\nStrength=900"
+    } else {
+        ""
+    };
+    let book = compile(&format!("{RULES}\n{config}\n{plants}"));
     let mut v = json!({"frame":160,"tick":10,"maxOrdersPerStep":12,"rally":[40,22],
       "units":[],"buildings":[],"neutralBuildings":[],"terrain":[],"production":[],"actions":[],"enemies":[],
       "exploredTerrain":(0..52).map(|y|json!({"x":0,"y":y,"cells":"g".repeat(64)})).collect::<Vec<_>>()});
     if variant == "protect" {
         v["buildings"] =
             json!([{"id":"base","type":"BASE","category":"building","x":24,"y":21,"health":100}]);
+    }
+    if variant.starts_with("mass-post") {
+        let code = if variant == "mass-post-factory" {
+            assert_eq!(book.kind("WORKS"), crate::rules::Kind::Factory);
+            "WORKS"
+        } else {
+            "ORE"
+        };
+        let rear = if variant == "mass-post-exposed" {
+            22
+        } else {
+            5
+        };
+        v["buildings"] = json!([
+            {"id":"post","category":"building","type":code,"x":23,"y":21,"health":100,"online":true,"underConstruction":false},
+            {"id":"rear","category":"building","type":code,"x":rear,"y":24,"health":100,"online":true,"underConstruction":false},
+            {"id":"yard","category":"building","type":"NACNST","x":4,"y":20,"health":100,"online":true,"underConstruction":false}
+        ]);
+        match variant {
+            "mass-post-sole" => {
+                v["buildings"].as_array_mut().unwrap().remove(1);
+            }
+            "mass-post-offline" => v["buildings"][1]["online"] = json!(false),
+            "mass-post-construction" => v["buildings"][1]["underConstruction"] = json!(true),
+            "mass-post-low" => v["buildings"][1]["health"] = json!(15),
+            "mass-post-other" => v["buildings"][1]["type"] = json!("WORKS"),
+            "mass-post-yard" => v["buildings"][2]["x"] = json!(21),
+            "mass-post-no-orders" => v["maxOrdersPerStep"] = json!(0),
+            _ => {}
+        }
     }
     if matches!(
         variant,
@@ -177,7 +212,9 @@ fn exercise(variant: &str, test: impl FnOnce(&Turn, &mut Activity)) {
             .unwrap()
             .push(json!({"id":"control","kind":"attack","unit":"controller","target":"e4"}));
     }
-    let flags = if matches!(variant, "fragments" | "disengage" | "outnumbered") {
+    let flags = if variant == "mass-post-disabled" {
+        vec!["--ablate", "post-fallback"]
+    } else if matches!(variant, "fragments" | "disengage" | "outnumbered") {
         vec!["--ablate", variant]
     } else {
         vec![]
@@ -795,6 +832,40 @@ fn a_conventional_firing_line_can_force_an_exit_without_a_range_advantage() {
                 assert!(sent.is_empty(), "{case} {p}");
             }
         });
+    }
+}
+
+#[test]
+fn a_covered_second_site_can_give_ground_but_never_the_last_producer() {
+    for case in [
+        "mass-post",
+        "mass-post-factory",
+        "mass-post-sole",
+        "mass-post-other",
+        "mass-post-low",
+        "mass-post-exposed",
+        "mass-post-offline",
+        "mass-post-construction",
+        "mass-post-yard",
+        "mass-post-disabled",
+        "mass-post-no-orders",
+    ] {
+        exercise(case, |t, a| {
+            let (p, orders) = probe(t, a);
+            let should_move = matches!(case, "mass-post" | "mass-post-factory");
+            assert_eq!(!orders.is_empty(), should_move, "{case} {p}");
+            if should_move {
+                assert!(
+                    orders.iter().all(|q| q.contains(":march:")),
+                    "{case} {orders:?}"
+                );
+                assert_eq!(p["mode"], "disengage", "{case} {p}");
+                assert_eq!(p["postFallback"], true, "{case} {p}");
+                assert_eq!(p["accepted"], orders.len(), "{case}");
+            } else if case != "mass-post-no-orders" {
+                assert!(a.breaking_goals.is_empty(), "{case} {p}");
+            }
+        })
     }
 }
 

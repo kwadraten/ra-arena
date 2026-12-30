@@ -1,3 +1,4 @@
+mod flood;
 use super::*;
 use serde_json::{Value, json};
 
@@ -12,6 +13,51 @@ fn corridor() -> Geography {
     g.atlas.rules_hash = "rules".into();
     g.import(&json!({"schema":1,"source":"geometry","rules":"rules","theater":"test","rows":[[7,8,12,3,0]]})).unwrap();
     g
+}
+
+#[test]
+fn only_a_current_ground_sample_certifies_the_level_of_a_new_foundation() {
+    let mut g = Geography::default();
+    let p = Cell(8, 7);
+    let q = Cell(9, 7);
+    let row = |x: i32, h: i32| json!({"x":x,"y":7,"kind":0,"siteFlags":256,"height":h});
+    for (frame, rows, known, same) in [
+        (16, json!([row(8, 3), row(9, 4)]), Some(3), false),
+        (32, json!([]), None, true),
+        (48, json!([row(8, 3), row(9, 3)]), Some(3), true),
+        (64, json!([row(8, 300), row(9, 3)]), None, false),
+        (80, json!([row(8, 0), row(9, 0)]), Some(0), true),
+    ] {
+        let mut v = view(frame, "gg");
+        v["terrain"] = rows;
+        let w = World::read(&v).unwrap();
+        g.update(&w);
+        assert_eq!(g.foundation_level(p), known, "{frame}");
+        assert_eq!(
+            g.foundation_flags(p),
+            (frame != 32).then_some(256),
+            "{frame}"
+        );
+        assert_eq!(g.level_foundation(p, q), same, "{frame}");
+        assert_eq!(g.buildable(&w, p, (2, 1)), same, "{frame}");
+        assert!(
+            !g.has_terrain(),
+            "one observation must not enable static routing"
+        );
+    }
+    let mut v = view(96, "gg");
+    v["obstacles"] = json!([7 * 512 + 8, 256]);
+    g.update(&World::read(&v).unwrap());
+    assert_eq!(g.foundation_level(p), None);
+    assert_eq!(g.foundation_flags(p), Some(256));
+    assert_eq!(g.foundation_level(Cell(-1, 7)), None);
+    g.surveyed = false;
+    assert_eq!(g.foundation_flags(p), None);
+    let mut atlas = corridor();
+    v["terrain"] = json!([row(8, 6), row(9, 1)]);
+    atlas.update(&World::read(&v).unwrap());
+    assert_eq!(atlas.foundation_level(p), Some(0));
+    assert!(atlas.level_foundation(p, q));
 }
 
 #[test]

@@ -8,6 +8,8 @@ use crate::{
 };
 use buro_tasks::{Actor, Desk, Task};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+#[cfg(test)]
+mod intercept;
 mod oil;
 pub(crate) use oil::home_oil_opening;
 pub(crate) mod survey;
@@ -32,9 +34,22 @@ struct Mission {
     code: String,
     sent: Option<u32>,
     disguised: bool,
+    intercept: bool,
 }
 
 impl Mission {
+    fn actor<'a>(&self, t: &Turn<'_, 'a>) -> Option<Object<'a>> {
+        t.ids
+            .get(self.actor)
+            .filter(|u| self.until > t.w.frame && u.code == self.role)
+    }
+
+    fn needs_contact(&self, t: &Turn) -> bool {
+        self.intercept
+            || self.role == knowledge::DRONE_CODE
+                && t.policy.mode == crate::options::MatchMode::NavalWar
+    }
+
     /// The target can move and its alias can change between observations.
     fn current<'a>(&self, t: &Turn<'_, 'a>, u: Object) -> Option<Object<'a>> {
         let drone = u.code == knowledge::DRONE_CODE;
@@ -46,9 +61,17 @@ impl Mission {
                     && text(target.raw, "owner") == self.owner
                     && target.pos.d(self.destination) <= if drone { 100 } else { 0 }
                     && (!drone || t.drone_reaches(u, *target))
+                    && (!self.intercept || field_target(t, *target))
             })
             .min_by_key(|target| target.pos.d(self.destination))
     }
+}
+
+fn field_target(t: &Turn, target: Object) -> bool {
+    target.category == "infantry"
+        && t.intel
+            .by_id(target.id)
+            .is_some_and(|e| crate::combat::screening::local_field(t, e))
 }
 
 fn explore(w: &World, lane: i32) -> Cell {
@@ -67,6 +90,32 @@ fn explore(w: &World, lane: i32) -> Cell {
     Cell((x + p).clamp(0, 511), (y + q).clamp(0, 511))
 }
 impl Tactics {
+    /// Read a drone's existing job before the specialist planner runs. A
+    /// temporarily hidden miner still owns its raider on land.
+    pub(crate) fn drone_free_for(&self, t: &Turn, u: Object, foe: Object) -> bool {
+        let id = t.ids.id(u);
+        let target = text(u.raw, "target");
+        if u.code != knowledge::DRONE_CODE
+            || !target.is_empty() && target != foe.id && u.pursues(target)
+        {
+            return false;
+        }
+        let owner = self.desk.borrow().owner(id);
+        let Some(m) = self.missions.get(&id) else {
+            return owner.is_none();
+        };
+        if owner.is_some_and(|task| task != m.task) {
+            return false;
+        }
+        if m.actor(t).is_none() {
+            return true;
+        }
+        owner == Some(m.task)
+            && m.needs_contact(t)
+            && m.current(t, u)
+                .is_none_or(|c| m.intercept && c.id == foe.id)
+    }
+
     pub fn plan_income<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
@@ -203,14 +252,22 @@ impl Tactics {
                         * knowledge::target_value(TargetValue::RaidScale);
                     let mut tier = 0;
                     if drone {
+                        let cover = crate::combat::screening::intercepts(&s, &stats)
+                            && field_target(turn, t);
                         if !enemy
                             || !s.can_parasite(&stats)
                             || !turn.drone_reaches(u, t)
-                            || !(turn.book.has_role(t.code, UnitRole::Miner)
+                            || !(cover
+                                || turn.book.has_role(t.code, UnitRole::Miner)
                                 || TANK.contains(&t.code)
                                 || t.category == "vehicle")
                         {
                             return None;
+                        }
+                        // An undefended carrier inside the base can outrank
+                        // a distant miner. The escort debit below still applies.
+                        if cover {
+                            tier = 1;
                         }
                         worth = if turn.book.has_role(t.code, UnitRole::Miner) {
                             knowledge::target_value(TargetValue::DroneMiner)
@@ -399,6 +456,7 @@ impl Tactics {
                         code: t.code.to_owned(),
                         sent: None,
                         disguised: false,
+                        intercept: drone && t.category == "infantry",
                     },
                 );
             }
@@ -584,13 +642,9 @@ impl Tactics {
                 activity.verified += 1;
                 activity.events.push("capture_observed");
             }
-            let keep = m.until > w.frame
-                && turn.ids.get(m.actor).is_some_and(|o| {
-                    o.code == m.role
-                        && (o.code != knowledge::DRONE_CODE
-                            || turn.policy.mode != crate::options::MatchMode::NavalWar
-                            || m.current(turn, o).is_some())
-                })
+            let keep = m
+                .actor(turn)
+                .is_some_and(|o| !m.needs_contact(turn) || m.current(turn, o).is_some())
                 && !activity.occupied.contains(&m.actor)
                 && !acquired;
             if !keep {

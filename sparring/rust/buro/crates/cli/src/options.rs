@@ -46,6 +46,7 @@ pub const MODULES: &[&str] = &[
     "exit-corridor",
     "sentry-route",
     "outnumbered",
+    "post-fallback",
     "motion-track",
     "wounded-rear",
     "peel",
@@ -294,6 +295,9 @@ pub const MODULES: &[&str] = &[
     "clinic",
     "riposte-clock",
     "field-caution",
+    "recruit-safety",
+    "field-intercept",
+    "counter-orders",
     "armor-gap",
     "shock-troops",
     "missile-line",
@@ -415,6 +419,8 @@ pub const MODULES: &[&str] = &[
     "map-book",
     "oil-page",
     "adaptive-opponent",
+    "defogger",
+    "camp-safety",
     "early-response",
     "squad-position",
     "mutual-fire",
@@ -438,6 +444,8 @@ pub const MODULES: &[&str] = &[
     "camp-range",
     "yard-relocation",
     "depot-retire",
+    "volley-anchor",
+    "volley-sentry",
 ];
 /// One bit per module.
 pub type ModuleMask = [u64; MODULES.len().div_ceil(64)];

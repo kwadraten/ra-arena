@@ -213,11 +213,17 @@ pub(crate) struct Plan {
     traffic: BTreeMap<Cell, i32>,
     taken: BTreeSet<Cell>,
     guns: Vec<Cell>,
-    sky: Vec<Cell>,
-    /// Structures worth protecting, by price.
+    /// Position and protected radius in cells of each anti-air battery.
+    sky: Vec<(Cell, i32)>,
+    /// Structures still awaiting air cover, by price.
     wealth: Vec<(Cell, i32)>,
     /// Where recruits step out of a barracks.
     doors: Vec<Cell>,
+}
+
+/// Allow two cells for the first interception before the attacker arrives.
+fn shield(s: crate::rules::Stats) -> i32 {
+    (crate::valuation::range_cells(s, true) - 2).clamp(0, 10)
 }
 
 fn cells(at: Cell, size: (i32, i32)) -> impl Iterator<Item = Cell> {
@@ -290,14 +296,21 @@ impl Plan {
             let extent = size(b.code);
             plan.taken.extend(cells(b.pos, extent));
             let at = middle(b.pos, extent);
+            let profile = turn.book.profile(*b);
+            let radius = shield(profile);
+            if b.hp != Some(0) && radius > 0 {
+                plan.sky.push((at, radius));
+            }
             match duty(turn, b.code) {
                 Some(Duty::Gun) => plan.guns.push(at),
-                Some(Duty::Sky) => plan.sky.push(at),
-                _ => plan
-                    .wealth
-                    .push((at, turn.book.profile(*b).price.clamp(0, 5000))),
+                Some(Duty::Sky) => (),
+                _ => plan.wealth.push((at, profile.price.clamp(0, 5000))),
             }
         }
+        // Existing guns keep their own radius, regardless of which model
+        // is offered next. Charge overlapping protection only once.
+        plan.wealth
+            .retain(|(p, _)| !plan.sky.iter().any(|(q, r)| q.d(*p) <= r * r));
         // Ground without a structure. A structure can fall, a cliff stays.
         let inspect = |p: Cell| {
             if !map.atlas.inside(p) {
@@ -655,20 +668,15 @@ impl Plan {
             }
             Duty::Sky => {
                 // What it shields, less where a neighbour already does.
-                let reach = (crate::valuation::range(s, true) / 256).clamp(4, 12);
+                let reach = shield(s);
                 let bare: i32 = self
                     .wealth
                     .iter()
-                    .filter(|(p, _)| {
-                        p.d(here) <= (reach - 2) * (reach - 2)
-                            && !self
-                                .sky
-                                .iter()
-                                .any(|q| q.d(*p) <= (reach - 2) * (reach - 2))
-                    })
+                    .filter(|(p, _)| reach > 0 && p.d(here) <= reach * reach)
                     .map(|(_, v)| v / 10)
                     .sum();
-                away * 20 - bare + near(&self.sky).map_or(0, |d| (5 - d).max(0) * 80)
+                let gap = self.sky.iter().map(|(p, _)| p.d(here).isqrt()).min();
+                away * 20 - bare + gap.map_or(0, |d| (5 - d).max(0) * 80)
             }
         };
         Some(cost)
@@ -752,14 +760,29 @@ Projectile=SentryShot
 Verses=100%,100%,100%,50%,25%,25%,75%,50%,25%,100%,100%
 [SentryShot]
 AG=yes
+[AIRGUARD]
+Strength=400
+Cost=900
+Primary=Missile
+[Missile]
+Damage=70
+ROF=45
+Range=8
+Warhead=SentryWH
+Projectile=SkyOnly
+[SkyOnly]
+AG=no
+AA=yes
 [BuildingTypes]
 901=NACNST
 902=NAPOWR
 903=NAREFN
 904=NAWEAP
 905=NALASR
+906=AIRGUARD
 [WeaponTypes]
 901=SentryGun
+902=Missile
 [Warheads]
 901=SentryWH
 ";
@@ -774,6 +797,8 @@ Foundation=4x3
 Foundation=5x3
 [NALASR]
 Foundation=1x1
+[AIRGUARD]
+Foundation=1x1
 ";
 
     /// A yard on a plain of 80 by 80 cells with cliffs where `rock` says so.
@@ -781,6 +806,16 @@ Foundation=1x1
         rock: &dyn Fn(Cell) -> bool,
         foe: Option<Cell>,
         ore: Option<Cell>,
+        check: impl FnOnce(&Turn, &Plan) -> T,
+    ) -> T {
+        layout(rock, foe, ore, None, check)
+    }
+
+    fn layout<T>(
+        rock: &dyn Fn(Cell) -> bool,
+        foe: Option<Cell>,
+        ore: Option<Cell>,
+        guard: Option<Cell>,
         check: impl FnOnce(&Turn, &Plan) -> T,
     ) -> T {
         let book = crate::rules::tests::compile_art(RULES, ART);
@@ -792,11 +827,16 @@ Foundation=1x1
                 json!({"x":0,"y":y,"cells":row})
             })
             .collect();
-        let v = json!({"tick":64,"frame":1024,"rally":[40,40],"units":[],
+        let mut v = json!({"tick":64,"frame":1024,"rally":[40,40],"units":[],
             "buildings":[{"id":"y","type":"NACNST","category":"building","x":38,"y":38}],
             "enemies":[],"terrain":[],"exploredTerrain":rows,"production":[],
             "neutralBuildings":[],"actions":[],
             "economy":{"credits":2600,"powerOutput":400,"powerDrain":100}});
+        if let Some(Cell(x, y)) = guard {
+            v["buildings"].as_array_mut().unwrap().push(json!({
+                "id":"anti","type":"AIRGUARD","category":"building","x":x,"y":y,"health":100
+            }));
+        }
         let w = World::read(&v).unwrap();
         let mut map = Geography::default();
         map.update(&w);
@@ -814,6 +854,26 @@ Foundation=1x1
             policy,
         };
         check(&t, &Plan::draw(&t, &Investment::default()))
+    }
+
+    #[test]
+    fn coverage_uses_cell_range_and_excludes_assets_already_shielded() {
+        for (guard, covered) in [
+            (None, false),
+            (Some(Cell(34, 40)), true),
+            (Some(Cell(33, 40)), false),
+        ] {
+            layout(&|_| false, None, None, guard, |t, p| {
+                let at = Cell(46, 40);
+                let cost = p.cost(t, "AIRGUARD", at).unwrap() - p.traffic(t, "AIRGUARD", at);
+                assert_eq!(cost, 6 * 20 - if covered { 0 } else { 300 }, "{guard:?}");
+                let outside = Cell(47, 40);
+                let cost =
+                    p.cost(t, "AIRGUARD", outside).unwrap() - p.traffic(t, "AIRGUARD", outside);
+                assert_eq!(cost, 7 * 20);
+                assert_eq!(shield(t.book.get("NALASR", "building", 0, None)), 0);
+            });
+        }
     }
 
     #[test]

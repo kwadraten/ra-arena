@@ -23,11 +23,12 @@ mod history;
 mod pressure;
 mod regions;
 mod riposte;
+mod strike;
 mod targets;
 #[cfg(test)]
 mod tests;
-use forces::{Enemy, Sighting, against};
-pub(crate) use forces::{is_ours, power};
+use forces::{Enemy, Sighting};
+pub(crate) use forces::{against, attackers, contact_time, is_ours, power};
 use regions::{Board, Survey, View};
 pub(crate) use riposte::{home_odds, rivals};
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +118,8 @@ pub struct Directive {
     /// Own and hostile numbers, odds and survivors behind that decision.
     pub balance: Option<[i64; 4]>,
     pub sector: Option<Cell>,
+    // Quote for the proposed post, never a reservation or a final sector.
+    post_quote: Option<(Cell, i32)>,
     pub escort: Option<Cell>,
     pub required: usize,
     pub available: usize,
@@ -131,6 +134,8 @@ pub struct Directive {
     pub escort_value: i32,
     pub goal: Option<Cell>,
     pub advancing: bool,
+    /// Contact time of the last dispatched ground column at this objective.
+    pub(crate) column_eta: Option<i32>,
     pub(crate) engaged: bool,
     impact: history::Impact,
     gains: history::Gains,
@@ -149,6 +154,7 @@ pub struct Directive {
     enemy: Enemy,
     pub prediction: buro_strategy::lanchester::BattlePrediction,
     pub timing: buro_strategy::timing::TimingReport,
+    timed_strike: Option<buro_strategy::timing::Strike>,
     requirement: Requirement,
     board: Option<Rc<View>>,
     points: Vec<Cell>,
@@ -179,6 +185,7 @@ struct Front<'a> {
     fields: Option<targets::Districts>,
     recruits: usize,
     need: usize,
+    gate_cap: usize,
     launched: usize,
     rapid: bool,
     prospective: bool,
@@ -218,11 +225,35 @@ impl Directive {
     /// Price the same column before and after allocation. An escort that
     /// is already on its way was counted in the escort reserve.
     pub(crate) fn can_spare_column(&self) -> bool {
-        let busy = self.committed.saturating_sub(self.escort_count);
         !self.halted()
             && self.ready
             && self.required > 0
-            && self.after_reserves().saturating_sub(busy) >= self.required
+            && self.uncommitted().min(self.projectable()) >= self.required
+    }
+    fn projectable(&self) -> usize {
+        if self.enemy.stranded_power == 0 {
+            return self.available;
+        }
+        self.available
+            .min(self.enemy.in_reach(self.army, self.unit_price()))
+    }
+    fn uncommitted(&self) -> usize {
+        let busy = self.committed.saturating_sub(self.escort_count);
+        self.after_reserves().saturating_sub(busy)
+    }
+    /// Only the current campaign estimate may time this objective.
+    pub(crate) fn contact_at(&self, at: Cell) -> Option<i32> {
+        (self.goal == Some(at)
+            && self.enemy.goal == self.goal
+            && !self.halted()
+            && self.uncommitted() > 0
+            && self.army > self.enemy.stranded_power)
+            .then_some(self.enemy.input.travel)
+    }
+    pub(crate) fn post_time(&self, at: Cell) -> Option<i32> {
+        self.post_quote
+            .filter(|&(target, _)| target == at && !self.halted() && self.uncommitted() > 0)
+            .map(|(_, frames)| frames)
     }
     /// First cover the requested home and escort strengths. The same
     /// unallocated amount feeds strategic pricing and tactical assembly.
@@ -233,6 +264,7 @@ impl Directive {
     }
     pub(crate) fn attack_feasible(&self) -> bool {
         !self.halted()
+            && (self.enemy.stranded_power == 0 || self.projectable() >= self.required)
             && (self.required == 0
                 || self.stageable && (self.ready || self.after_reserves() >= self.required))
     }
@@ -344,6 +376,9 @@ impl Directive {
             "owner":self.enemy.owner,"known":self.enemy.count,
             "preferred":site(self.enemy.capital),"preferredNeed":self.enemy.capital_requirement,"otherBases":self.enemy.alternatives,
             "fortification":b.fixed,"mobile":b.mobile,"unseen":b.hidden,"work":b.work,
+            "objectiveWork":self.enemy.objective_work,
+            "stranded":self.enemy.stranded_power,"projectable":self.projectable(),
+            "strike":self.timed_strike.map(|q| json!({"approach":q.approach_frames,"effect":q.effect_frames})),
             "output900":b.output900,"travel":b.travel,"reinforcements":self.requirement.reinforcements,
             "siege":self.requirement.siege,"gate":self.requirement.cost,"retryMin":b.retry_min,
             "samples":self.enemy.coverage,"persistence":self.enemy.persistence,"engaged":self.engaged,
@@ -375,6 +410,12 @@ impl Directive {
             "districts":self.board.as_ref().map(|v|v.diagnostic()),"choices":choices
         });
         out["guardCount"] = self.guard_count.into();
+        if let Some(eta) = self.column_eta {
+            out["columnArrival"] = eta.into();
+        }
+        out["contactFrames"] = self.goal.and_then(|p| self.contact_at(p)).into();
+        out["postQuote"] = self.post_quote.map_or(Value::Null, |(at, delay)|
+            json!({"cell":[at.0,at.1],"frames":delay,"available":self.post_time(at).is_some()}));
         out["guardChanges"] = self.guard_changes.into();
         out["escortCount"] = self.escort_count.into();
         out["gateFinal"] = self.gate_final.into();
@@ -397,6 +438,36 @@ impl Directive {
         Some(out)
     }
 }
+// A lightly defended target can waive the local strength check. Count
+// that force as cover only when it actually marches at the main objective.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColumnLeg {
+    Main,
+    Direct(Cell),
+}
+impl ColumnLeg {
+    fn toward(from: Cell, step: Cell, goal: Cell) -> bool {
+        let (x, y) = (step.0 - from.0, step.1 - from.1);
+        let (a, b) = (goal.0 - from.0, goal.1 - from.1);
+        // Advance at least as far along the axis as across it.
+        step.d(goal) < from.d(goal) && (x * b - y * a).abs() <= x * a + y * b
+    }
+
+    fn confirmed(self, t: &Turn, u: Object, goal: Cell) -> bool {
+        let Self::Direct(site) = self else {
+            return true;
+        };
+        site == goal
+            && t.ids.elapsed == 16
+            && t.ids
+                .previous
+                .get(&t.ids.id(u))
+                .is_some_and(|&(from, _, _)| Self::toward(from, u.pos, goal))
+            && u.destination()
+                .is_some_and(|p| Self::toward(u.pos, p, goal))
+    }
+}
+
 #[derive(Default)]
 pub struct Commander {
     board: Board,
@@ -419,6 +490,8 @@ pub struct Commander {
     ready_latched: bool,
     ready_streak: u8,
     accepted_last: bool,
+    // Actor receipts only. Do not turn a tactical proposal into a departure.
+    marching: std::collections::BTreeMap<buro_tasks::Actor, ColumnLeg>,
     window_open: Option<u32>,
     launch_delay: Option<u32>,
     launches: u32,
@@ -518,6 +591,10 @@ fn foreign(t: &Turn, a: &Activity, id: buro_tasks::Actor) -> bool {
 impl Commander {
     pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &crate::execute::Dispatch) {
         self.cover = None;
+        let previous = std::mem::take(&mut self.marching);
+        let flying = t.policy.knobs.on("campaign-follow")
+            && t.policy.knobs.on("siege-shift")
+            && t.w.count(crate::knowledge::AIR_RAID_CODES) > 0;
         self.pressure.submitted(t, a, orders);
         let d = &t.intel.directive.operation;
         let Some(tank) = d.tank else {
@@ -550,6 +627,30 @@ impl Commander {
                     Some(cmd) if cmd.advances(u.pos, job.goal, foreign(t, a, id)) => sent += 1,
                     None if d.advancing => {}
                     _ => continue,
+                }
+                // All main lanes share the same objective. Silence can
+                // continue a dispatched advance, never add new passengers.
+                if flying && !job.hard_trade {
+                    let leg = if job.bypass {
+                        ColumnLeg::Direct(job.goal)
+                    } else {
+                        ColumnLeg::Main
+                    };
+                    let issued = match orders.get(&id) {
+                        None => previous.get(&id) == Some(&leg) && leg.confirmed(t, u, job.goal),
+                        Some(_) if !job.bypass => true,
+                        Some(crate::execute::Issued::March(step, _)) => {
+                            a.authors.get(&id) == Some(&"fronts")
+                                && ColumnLeg::toward(u.pos, *step, job.goal)
+                        }
+                        _ => false,
+                    };
+                    if issued
+                        && (!job.bypass
+                            || d.funded_goal() == Some(job.goal) && job.focus == Some(job.goal))
+                    {
+                        self.marching.insert(id, leg);
+                    }
                 }
                 primary += k;
                 line.note(t, u, k, job.goal);
@@ -611,6 +712,9 @@ impl Commander {
         if self.last.is_some_and(|f| now <= f || now - f > 192) {
             *self = Self::default();
         }
+        if self.last.is_none_or(|at| now.saturating_sub(at) > 64) {
+            self.marching.clear();
+        }
         self.last = Some(now);
         if !t.policy.knobs.on("campaign-search") || !t.policy.knobs.on("fronts") {
             return Assessment::default();
@@ -655,7 +759,7 @@ impl Commander {
         let survey = self.board.survey(t, &foes, tank);
 
         let mut army = 0;
-        let mut positions = Vec::new();
+        let mut participants = Vec::new();
         for &u in w
             .units
             .iter()
@@ -665,21 +769,31 @@ impl Commander {
             })
             .take(384)
         {
-            let value = power(u, activity.unit_profile(t, t.ids.id(u), u), tank);
+            let profile = activity.unit_profile(t, t.ids.id(u), u);
+            let value = power(u, profile, tank);
             if value == 0 {
                 continue;
             }
             army += value;
-            positions.push(u.pos);
+            participants.push((u, profile));
         }
         let available = (army / unit) as usize;
         let (mut enemy, nearest, blocked) = approach::Approach {
             tank,
-            army: &positions,
+            army: &participants,
             survey: survey.as_ref(),
             foes: &foes,
         }
-        .choose(t, available, self.history.focus());
+        .choose(t, army, self.history.focus());
+        let projectable = enemy.in_reach(army, unit);
+        let post_quote = b.proposed_post(m.next_field).and_then(|at| {
+            approach::post_time(
+                &participants,
+                survey.as_ref().filter(|_| t.map.has_terrain()),
+                at,
+            )
+            .map(|frames| (at, frames))
+        });
         let race = activity.field_escort().filter(|_| {
             m.field_reachable(t, blocked, |from, to| {
                 survey.as_ref().is_none_or(|s| s.view.connected(from, to))
@@ -690,6 +804,13 @@ impl Commander {
         if race.is_some() && enemy.goal.is_none() {
             enemy.input.reference = unit;
         }
+        // The historical defence floor can include the very units now seen
+        // elsewhere. It still protects the muster, but cannot locate them.
+        let return_time = t
+            .policy
+            .knobs
+            .on("timing-windows")
+            .then(|| enemy.return_time(t, &foes, tank, survey.as_ref()));
         self.history.stabilize(now, &mut enemy);
         let retry = self
             .history
@@ -796,17 +917,13 @@ impl Commander {
         } else {
             required
         };
-        // Exposed outposts buy only a brief window until the capital's
-        // defenders arrive. Reserve enough *spare* vehicles to try reducing
-        // it within 16 decisions. Never postpone an otherwise viable attack
-        // to wait for this extra force or displace the home / MCV guard.
-        let timing = if t.policy.knobs.on("timing-windows") {
-            let pro = t
-                .intel
-                .knowledge
-                .enemies
-                .get(&enemy.owner)
-                .or_else(|| t.intel.knowledge.primary());
+        let mut timed_strike = None;
+        let timing = if let Some(enemy_return) = return_time {
+            let pro = if enemy.owner.is_empty() {
+                t.intel.knowledge.primary()
+            } else {
+                t.intel.knowledge.enemies.get(&enemy.owner)
+            };
             let travel = enemy
                 .goal
                 .map(|p| {
@@ -815,16 +932,6 @@ impl Commander {
                     .clamp(60, 2400) as u32
                 })
                 .unwrap_or(600);
-            let enemy_return = foes
-                .iter()
-                .filter(|e| !e.fixed && e.owner == enemy.owner)
-                .map(|e| {
-                    enemy.goal.map_or(0, |g| {
-                        (e.pos.d(g).isqrt() * SCALE / e.stats.speed.max(1)).clamp(0, 2400) as u32
-                    })
-                })
-                .max()
-                .unwrap_or(0);
             let own_spike = w
                 .units
                 .iter()
@@ -833,18 +940,24 @@ impl Commander {
                 })
                 .map(|u| i64::from(t.book.profile(*u).price))
                 .sum::<i64>();
-            let enemy_outage = t
-                .intel
-                .knowledge
-                .enemies
-                .get(&enemy.owner)
-                .is_some_and(|e| e.strategy == crate::memory::Strategy::Unknown && e.pressure == 0)
-                && t.intel.targets.iter().any(|x| x.enemy && x.outage);
-            let enemy_relocating = t
-                .intel
-                .targets
-                .iter()
-                .any(|x| x.enemy && t.book.yard_for(x.object.code).is_some());
+            let spare = available
+                .saturating_sub(guard)
+                .saturating_sub(escort_need)
+                .min(projectable);
+            let quote = enemy.strike(spare).filter(|_| !blocked && !recall);
+            let outage = quote.is_some() && enemy.guns_offline(t);
+            let moving = quote.is_some() && enemy.relocating(t, &foes);
+            if let Some(quote) = quote
+                && (enemy_return > 0 || outage || moving)
+            {
+                timed_strike = enemy.timed_strike(
+                    quote,
+                    &foes,
+                    &participants,
+                    survey.as_ref().filter(|_| t.map.has_terrain()),
+                    spare,
+                );
+            }
             let own_income900 = b.income.max(0) / 4;
             let enemy_income900 = pro.map_or(0, |p| p.income900_estimate());
             let enemy_capacity900 = pro.map_or(0, |p| p.capacity900_estimate());
@@ -857,6 +970,7 @@ impl Commander {
             buro_strategy::timing::analyze(&buro_strategy::timing::TimingInput {
                 frame: w.frame,
                 travel_frames: travel,
+                strike: timed_strike,
                 own_field: i64::from(army),
                 own_income900,
                 own_capacity900: b.queue_limit.max(0) / 4,
@@ -869,13 +983,39 @@ impl Commander {
                 enemy_tech_invested: pro.map_or(0, |p| p.invested_tech),
                 enemy_workers: pro.map_or(0, |p| p.workers),
                 enemy_return_frames: enemy_return,
-                enemy_power_outage: enemy_outage,
-                enemy_relocating,
+                enemy_power_outage: outage,
+                enemy_relocating: moving,
                 enemy_has_counter_tech: pro.is_some_and(|p| p.observed_labs > 0),
             })
         } else {
             Default::default()
         };
+        // A scout, a withdrawn wing or an order rejected at the cap is
+        // not cover for a crossing. Measure all remaining lanes together.
+        let column_eta = enemy
+            .goal
+            .filter(|_| retry.accepted && self.marching.len() >= 2)
+            .and_then(|goal| {
+                let times = participants
+                    .iter()
+                    .filter(|(u, s)| {
+                        !s.air
+                            && !s.aircraft
+                            && self
+                                .marching
+                                .get(&t.ids.id(*u))
+                                .is_some_and(|leg| leg.confirmed(t, *u, goal))
+                            && approach::can_engage(t, survey.as_ref(), u.pos, s, goal)
+                    })
+                    .map(|(u, s)| contact_time(u.pos, goal, s))
+                    .collect::<Vec<_>>();
+                if times.len() >= 2 {
+                    approach::majority(times)
+                } else {
+                    None
+                }
+            });
+        let positions = participants.into_iter().map(|(u, _)| u.pos).collect();
         let mut timing = timing;
         timing.gate_discount_bps = gate_discount_bps(&t.policy, &timing);
         let deadline = timing
@@ -890,10 +1030,18 @@ impl Commander {
             required = (required * departure_pct as usize / 100).max(2);
             need = (need * departure_pct as usize / 100).max(2);
         }
-        // Timing can reduce a muster. Only the allocator can launch it,
-        // after connectivity, recall and pause have all been checked.
-        let stageable =
-            enemy.open && !blocked && !recall && (requirement.sufficient || urgent_window);
+        // A cap limits the size of a bid. It cannot waive the field force
+        // minimum or reduce a column below two. Check these before strategy
+        // sees the bid, including when the current window is urgent.
+        let minimum = t.policy.knobs.get(P::OperationsMinimumUnits).max(0) as usize;
+        let gate_cap =
+            (t.policy.knobs.get(P::OperationsGateMax).max(0) as usize).min(Resources::MAX_REQUIRED);
+        let stageable = gate_cap >= 2
+            && projectable >= minimum
+            && enemy.open
+            && !blocked
+            && !recall
+            && (requirement.sufficient || urgent_window);
         let authorized = stageable && !retry.pause;
         let rapid = authorized && nearest <= 20 && enemy.goal != enemy.capital;
         if !timing.windows.is_empty() && !retry.accepted {
@@ -916,7 +1064,7 @@ impl Commander {
             .clamp(50, 100) as usize;
         let ready = ready_state(
             requirement.sufficient || deadline.is_some(),
-            available,
+            projectable,
             required,
             streak_need,
             release_pct,
@@ -952,6 +1100,7 @@ impl Commander {
             // Ownership is a current observation. Strategy can price an
             // already held district before any allocation is selected.
             board: survey.as_ref().map(|s| s.view.clone()),
+            post_quote,
             riposte: self.riposte,
             balance: self.balance,
             escort,
@@ -965,6 +1114,7 @@ impl Commander {
             escort_value: near,
             goal: enemy.goal,
             advancing: retry.accepted,
+            column_eta,
             engaged: retry.entered,
             impact: retry.impact,
             gains: retry.gains,
@@ -980,6 +1130,7 @@ impl Commander {
             prediction: enemy.prediction,
             enemy,
             timing,
+            timed_strike,
             requirement,
             event: self.history.event,
             guard_count: guard,
@@ -1003,6 +1154,7 @@ impl Commander {
                 fields,
                 recruits,
                 need,
+                gate_cap,
                 launched: retry.launched,
                 rapid,
                 prospective,
@@ -1022,6 +1174,7 @@ impl Commander {
             fields,
             recruits,
             need,
+            gate_cap,
             launched,
             rapid,
             prospective,
@@ -1038,7 +1191,8 @@ impl Commander {
         let guard = op.guard_count;
         let escort_need = op.escort_count;
         let escort = op.escort;
-        let free = op.after_reserves();
+        let projectable = op.projectable();
+        let free = op.after_reserves().min(projectable);
         let phase = t.intel.directive.phase;
         let allowed = phase.permits_assault(decision.goal);
         if op.advancing && (!allowed || op.blocked) {
@@ -1055,7 +1209,7 @@ impl Commander {
                 // detachment until the producer actually falls or the effort
                 // is preempted; otherwise a half-dead refinery frees two
                 // patrol slots just as its repairs start to matter.
-                need.max(work.max(launched).min(free).min(128))
+                need.max(work.max(launched).min(free).min(Resources::MAX_REQUIRED))
             } else {
                 scale_muster_gate(need, t, &op.timing, &op.prediction, &decision.pomcp)
             };
@@ -1083,7 +1237,7 @@ impl Commander {
                     e.enemy
                         && e.center() == p
                         && matches!(t.book.kind(e.object.code), Kind::Lab | Kind::Superweapon)
-                        && t.book.permitted(e.object.code)
+                        && t.book.level_access(e.object.code) == Some(true)
                         && (e.value > crate::strategic::price(e.stats) || e.technology > 0)
                         && t.intel.knowledge.tech_threat(
                             text(e.object.raw, "owner"),
@@ -1107,16 +1261,9 @@ impl Commander {
             } else {
                 scaled
             };
-            let minimum = t.policy.knobs.get(P::OperationsMinimumUnits).max(0) as usize;
-            let final_gate = if available < minimum {
-                available.saturating_add(1).max(scaled)
-            } else {
-                scaled
-            };
-            final_gate.clamp(
-                2,
-                t.policy.knobs.get(P::OperationsGateMax).clamp(1, 512) as usize,
-            )
+            // A closed bid still needs a valid allocation for guards and
+            // escorts. A cap below two already withdrew the attack permit.
+            scaled.clamp(2, gate_cap.max(2))
         };
         op.gate_final = preferred;
         let params = Resources {
@@ -1128,7 +1275,7 @@ impl Commander {
             prospective: prospective && authorized && available == guard + preferred,
             recruits,
             target: enemy.value.min(12000),
-            permit: authorized,
+            permit: authorized && (enemy.stranded_power == 0 || projectable >= preferred),
             fighting: op.advancing,
         };
         let Some(report) = params.assign(
@@ -1178,8 +1325,11 @@ impl Commander {
         let points = fields.map_or_else(Vec::new, |s| s.points);
         let sector = split.sector.and_then(|i| points.get(i).copied());
         let clear = sector.is_some_and(|p| op.ownership(p).is_some_and(|(ours, _)| ours));
-        let prepared =
-            split.assault || (allowed && op.stageable && op.pause && split.primary >= op.required);
+        let prepared = split.assault
+            || (allowed
+                && op.stageable
+                && op.pause
+                && split.primary.min(projectable) >= op.required);
         let previous = self.stage.filter(|_| {
             self.stage_goal
                 .zip(enemy.goal)
@@ -1190,7 +1340,7 @@ impl Commander {
         let hold = !prepared
             && allowed
             && op.stageable
-            && split.primary * 3 >= op.required * 2
+            && split.primary.min(projectable) * 3 >= op.required * 2
             && previous.is_some()
             && self
                 .stage_ready
@@ -1261,7 +1411,7 @@ fn scale_muster_gate(
         if prediction.outcome == Outcome::Win && prediction.win_prob_bps >= 7_000 {
             gated = (gated * 85 / 100).max(2);
         } else if prediction.outcome == Outcome::Loss && prediction.win_prob_bps <= 3_000 {
-            gated = (gated * 125 / 100).min(128);
+            gated = (gated * 125 / 100).min(Resources::MAX_REQUIRED);
         }
     }
     if t.policy.knobs.on("strategic-pomcp")
@@ -1271,7 +1421,7 @@ fn scale_muster_gate(
         use buro_strategy::{director::StrategicPosture, pomcp::EventTrigger};
         match pomcp.best_root {
             StrategicPosture::Attack if trigger != EventTrigger::None && pomcp.root_value > 0 => {
-                gated = (gated * 90 / 100).clamp(2, 128);
+                gated = (gated * 90 / 100).clamp(2, Resources::MAX_REQUIRED);
             }
             StrategicPosture::Defend | StrategicPosture::Wait
                 if matches!(
@@ -1281,7 +1431,7 @@ fn scale_muster_gate(
                         | EventTrigger::NewEnemyTech
                 ) =>
             {
-                gated = (gated * 115 / 100).clamp(2, 128);
+                gated = (gated * 115 / 100).clamp(2, Resources::MAX_REQUIRED);
             }
             _ => {}
         }

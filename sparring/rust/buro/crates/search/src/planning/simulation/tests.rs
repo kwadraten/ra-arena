@@ -6,6 +6,50 @@ use crate::planning::{
 };
 
 #[test]
+fn crush_rows_match_the_validated_matrix_through_the_last_actor() {
+    let n = MAX_ACTORS;
+    let c = Context::default();
+    let mut b = battle(2, n - 2);
+    let mut sparse = vec![false; n * n];
+    // Even true input entries on the diagonal or the same side are inert.
+    for index in [0, 1, n - 1, (n - 1) * n + 1] {
+        sparse[index] = true;
+    }
+    for table in [Vec::new(), vec![false; n * n], sparse] {
+        b.crush = table;
+        let e = Evidence::new(&b, &c).unwrap();
+        for i in 0..n {
+            for j in 0..n {
+                assert_eq!(e.crush[i] & bit(j) != 0, b.can_crush(i, j));
+            }
+        }
+    }
+    b.crush.pop();
+    assert!(matches!(Evidence::new(&b, &c), Err("shape")));
+    assert!(matches!(Evidence::new(&battle(2, n - 1), &c), Err("shape")));
+}
+
+#[test]
+fn crush_contact_keeps_ties_and_rechecks_control_and_status() {
+    let mut b = battle(2, 1);
+    b.actors[2].pos = Point(11 * SCALE, 10 * SCALE);
+    b.actors[2].speed = 64;
+    b.actors[2].mobile = true;
+    b.crush = vec![true; 9];
+    let c = Context::default();
+    let e = Evidence::new(&b, &c).unwrap();
+    let mut s = Sim::new(&e, Reply::Nearest);
+    assert_eq!(s.crush_contact(&e, 2), Some(0));
+    s.handoff(&e, 0);
+    assert_eq!(s.crush_contact(&e, 2), Some(1));
+    s.aloft = bit(1);
+    assert_eq!(s.crush_contact(&e, 2), None);
+    s.aloft = 0;
+    s.handoff(&e, 0);
+    assert_eq!(s.crush_contact(&e, 2), Some(0));
+}
+
+#[test]
 fn enemy_omni_crusher_contact_kills_adjacent_tank() {
     let mut b = battle(1, 1);
     b.actors[0].speed = 0;

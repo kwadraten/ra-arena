@@ -192,7 +192,7 @@ impl Investment {
             || self.field_staging()
             || self.field_depot().is_some()
             || self.escort_goal(t.w.frame).is_some()
-            || a.reserve
+            || a.reserve.pending()
             || a.extension.request.is_some()
             || a.extension.prefer_chain
             || a.colony.need.is_some()

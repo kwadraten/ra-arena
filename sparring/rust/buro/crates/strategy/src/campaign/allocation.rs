@@ -114,10 +114,13 @@ pub struct Distribution {
 pub type Allocator = fn(Resources, &[District]) -> Option<Distribution>;
 
 impl Resources {
+    /// Solver limit for a single column, independent of the total field force.
+    pub const MAX_REQUIRED: usize = 128;
+
     fn valid(self, districts: &[District]) -> bool {
         (100..=50000).contains(&self.reference)
             && self.force <= 512
-            && (1..=128).contains(&self.required)
+            && (1..=Self::MAX_REQUIRED).contains(&self.required)
             && self.guard <= 32
             && self.escort <= 16
             && self.recruits <= 32

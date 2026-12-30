@@ -223,7 +223,9 @@ mod tests {
         };
         let mut activity = Activity::default();
         let mut orders = vec![];
-        state.landing.plan(&t, &mut activity, &mut orders);
+        state
+            .landing
+            .plan(&t, &mut activity, &mut orders, &Default::default(), 0);
     }
 
     #[test]

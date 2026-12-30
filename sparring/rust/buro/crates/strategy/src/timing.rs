@@ -22,10 +22,31 @@ pub struct TimingWindow {
     pub gate_discount_bps: u32,
 }
 
+/// Both terms refer to the same deployable column. The trip of future
+/// reinforcements belongs to the longer economic windows below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Strike {
+    pub approach_frames: u32,
+    pub effect_frames: u32,
+}
+
+impl Strike {
+    /// The defending force arrives at now + ttl. Pay for movement once
+    /// and retain at least the existing engagement allowance on site.
+    fn deadlines(self, now: u32, ttl: u32) -> Option<(u32, u32)> {
+        const EXCHANGE: u32 = 160;
+        let slack = ttl
+            .checked_sub(self.approach_frames)?
+            .checked_sub(self.effect_frames.max(EXCHANGE))?;
+        Some((now.checked_add(ttl)?, now.checked_add(slack)?))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TimingInput {
     pub frame: u32,
     pub travel_frames: u32,
+    pub strike: Option<Strike>,
     pub own_field: i64,
     pub own_income900: i64,
     pub own_capacity900: i64,
@@ -90,10 +111,11 @@ pub fn analyze(input: &TimingInput) -> TimingReport {
     }
 
     // 3. Positional misalignment: enemy main force needs longer to return than we need to strike.
-    if input.enemy_return_frames > travel.saturating_add(160) && input.own_field >= 1_800 {
-        let margin = input.enemy_return_frames - travel;
-        let closes = input.frame.saturating_add(margin);
-        let latest = closes.saturating_sub(travel / 2);
+    if input.own_field >= 1_800
+        && let Some((closes, latest)) = input
+            .strike
+            .and_then(|s| s.deadlines(input.frame, input.enemy_return_frames))
+    {
         windows.push(TimingWindow {
             kind: WindowKind::PositionalMisalignment,
             closes_at_frame: closes,
@@ -123,13 +145,21 @@ pub fn analyze(input: &TimingInput) -> TimingReport {
     }
 
     // 5. Power outage / base relocation window.
-    if input.enemy_power_outage || input.enemy_relocating {
-        let duration = if input.enemy_power_outage { 480 } else { 720 };
-        let closes = input.frame.saturating_add(duration);
+    let disruption = if input.enemy_power_outage {
+        480
+    } else if input.enemy_relocating {
+        720
+    } else {
+        0
+    };
+    if let Some((closes, latest)) = input
+        .strike
+        .and_then(|s| s.deadlines(input.frame, disruption))
+    {
         windows.push(TimingWindow {
             kind: WindowKind::PowerOrRelocation,
             closes_at_frame: closes,
-            latest_departure_frame: closes.saturating_sub(travel.min(duration)),
+            latest_departure_frame: latest,
             wait_cost_per_900: 1_800,
             urgency_bps: 8_800,
             gate_discount_bps: 2_500,
@@ -224,10 +254,99 @@ mod tests {
             enemy_field: 4000,
             enemy_return_frames: 900,
             enemy_power_outage: true,
+            strike: Some(Strike {
+                approach_frames: 300,
+                effect_frames: 100,
+            }),
             ..Default::default()
         });
         assert!(r.windows.len() >= 2);
         assert_eq!(r.windows[0].kind, WindowKind::PowerOrRelocation);
         assert!(r.gate_discount_bps >= 2200);
+    }
+
+    #[test]
+    fn return_is_an_absolute_deadline_and_the_column_pays_for_one_approach() {
+        let window = |now, travel, response| {
+            analyze(&TimingInput {
+                frame: now,
+                travel_frames: 900,
+                own_field: 4000,
+                strike: Some(Strike {
+                    approach_frames: travel,
+                    effect_frames: 120,
+                }),
+                enemy_return_frames: response,
+                ..Default::default()
+            })
+            .windows
+            .into_iter()
+            .find(|w| w.kind == WindowKind::PositionalMisalignment)
+        };
+        // Contact after 600 frames, 160 frames for a useful exchange. At
+        // 800 there are 40 frames to spare, not an overdue departure.
+        let w = window(1200, 600, 800).unwrap();
+        assert_eq!(w.closes_at_frame, 2000);
+        assert_eq!(w.latest_departure_frame, 1240);
+        assert_eq!(window(1216, 600, 784).unwrap().latest_departure_frame, 1240);
+        assert!(window(1248, 600, 752).is_none());
+        assert_eq!(window(1264, 200, 704).unwrap().latest_departure_frame, 1608);
+    }
+
+    #[test]
+    fn an_expired_outage_or_move_cannot_waive_the_muster() {
+        for (power, ttl) in [(true, 480), (false, 720)] {
+            let window = |travel_frames| {
+                analyze(&TimingInput {
+                    frame: 700,
+                    travel_frames: 1200,
+                    enemy_power_outage: power,
+                    strike: Some(Strike {
+                        approach_frames: travel_frames,
+                        effect_frames: 150,
+                    }),
+                    enemy_relocating: !power,
+                    ..Default::default()
+                })
+            };
+            let feasible = window(ttl - 161);
+            assert_eq!(feasible.windows[0].latest_departure_frame, 701, "{power}");
+            assert_eq!(feasible.earliest_close_frame, Some(700 + ttl));
+            for delay in [ttl - 159, ttl, ttl + 1] {
+                let missed = window(delay);
+                assert!(missed.windows.is_empty(), "{power} {delay}");
+                assert_eq!(missed.gate_discount_bps, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn deployment_and_siege_must_both_fit_before_reinforcement() {
+        let field = |frame, strike| {
+            analyze(&TimingInput {
+                frame,
+                strike,
+                own_field: 3000,
+                travel_frames: 10,
+                enemy_return_frames: 600,
+                ..Default::default()
+            })
+        };
+        let heavy = |effect_frames| {
+            Some(Strike {
+                approach_frames: 200,
+                effect_frames,
+            })
+        };
+        assert_eq!(field(0, heavy(400)).windows[0].latest_departure_frame, 0);
+        assert_eq!(field(96, heavy(350)).windows[0].latest_departure_frame, 146);
+        for (name, frame, force) in [
+            ("unfunded", 0, None),
+            ("late", 0, heavy(401)),
+            ("too costly", 0, heavy(u32::MAX)),
+            ("clock wrap", u32::MAX - 5, heavy(200)),
+        ] {
+            assert!(field(frame, force).windows.is_empty(), "{name}");
+        }
     }
 }

@@ -5,7 +5,7 @@
 //! unloaded any more. A refinery at thirty percent and a tank that cannot hurt
 //! him held the money, and the rule for tank columns took the car off the belt.
 use super::*;
-use crate::fronts::hounds;
+use crate::combat::screening;
 
 /// Cells from an own house within which he is as good as here. He walks as
 /// far while the car is built.
@@ -14,13 +14,16 @@ const NEAR: i32 = 45;
 const MOST: usize = 3;
 /// The light vehicle of each factory.
 const CARS: [(&str, &str); 3] = [("GAWEAP", "FV"), ("NAWEAP", "HTK"), ("YAWEAP", "YTNK")];
+pub(super) fn cars() -> impl Iterator<Item = &'static str> {
+    CARS.into_iter().map(|(_, code)| code)
+}
 /// Work that is thrown away for a car, in credits. The refund is full.
 pub(super) const SUNK: i32 = 600;
 
 /// The weapon of the desolators and launchers that are near, and their number.
 fn prey(t: &Turn, immediate: bool) -> Option<(crate::rules::Stats, usize)> {
     let mut near = (t.intel.targets.iter()).filter(|e| {
-        hounds::preys(t, e).is_some_and(|reach| {
+        screening::reach(e, &t.policy.knobs).is_some_and(|reach| {
             let cells = if immediate { reach } else { NEAR };
             t.w.bases
                 .iter()
@@ -32,7 +35,7 @@ fn prey(t: &Turn, immediate: bool) -> Option<(crate::rules::Stats, usize)> {
 }
 
 /// The weapon of those who are near, if there are too few cars against them.
-fn gap(t: &Turn) -> Option<crate::rules::Stats> {
+fn gap(t: &Turn, alert: &field::Alert) -> Option<crate::rules::Stats> {
     let on = |x| t.policy.knobs.on(x);
     if !on("kennel") || !on("hounds") || t.policy.maritime() {
         return None;
@@ -48,19 +51,30 @@ fn gap(t: &Turn) -> Option<crate::rules::Stats> {
         && on("armor-screen")
         && crate::campaign::land_duel(t.w, t.policy)
         && armor::close(t)
-        && !belt(t).any(|code| fits(t, code, &foe));
+        && !belt(t).any(|code| fits(t, alert, code, &foe));
     let (foe, limit) = if pressed {
         (prey(t, true)?.0, 1)
     } else {
         (foe, quota(count, frugal::column(t)))
     };
     let cars = (t.w.units.iter())
-        .filter(|u| u.category == "vehicle" && fits(t, u.code, &foe))
+        .filter(|u| {
+            u.category == "vehicle"
+                && !(alert.enabled && u.code == crate::knowledge::DRONE_CODE)
+                && fits(t, alert, u.code, &foe)
+        })
         .count();
+    // A queued drone is a commitment. An existing one has to be able to
+    // intervene and free of any conflicting assignment as well.
+    let drones = if alert.drones > 0 && fits(t, alert, crate::knowledge::DRONE_CODE, &foe) {
+        alert.drones
+    } else {
+        0
+    };
     // The reserve car must not cancel the only tank in production while
     // the enemy armor outnumbers us. Keep the first pair, and add a third
     // only against three actual threats.
-    (cars < limit).then_some(foe)
+    (cars + drones < limit).then_some(foe)
 }
 
 fn quota(count: usize, armor: bool) -> usize {
@@ -68,10 +82,17 @@ fn quota(count: usize, armor: bool) -> usize {
     escorts.min(MOST)
 }
 
-fn fits(t: &Turn, code: &str, foe: &crate::rules::Stats) -> bool {
+fn fits(t: &Turn, alert: &field::Alert, code: &str, foe: &crate::rules::Stats) -> bool {
+    let own = t.book.get(code, "vehicle", 0, None);
+    // Protect a committed interceptor for as long as its local task exists.
+    // The new-order menu below still nominates the ordinary car. A different
+    // answer can replace that claim only through production search.
+    if code == crate::knowledge::DRONE_CODE && alert.enabled {
+        return screening::intercepts(&own, foe) && alert.target(t).is_some();
+    }
     !t.book.has_role(code, Role::Miner)
         && !t.book.has_role(code, Role::Mcv)
-        && hounds::fits(&t.book.get(code, "vehicle", 0, None), foe)
+        && screening::fits(&own, foe)
 }
 
 fn belt<'a>(t: &Turn<'_, 'a>) -> impl Iterator<Item = &'a str> {
@@ -94,43 +115,69 @@ fn can_wait(t: &Turn, workers: usize, code: &str) -> bool {
     !t.book.has_role(code, Role::Mcv) && (workers > 0 || !t.book.has_role(code, Role::Miner))
 }
 
-/// The car to order now, or the one on the belt that must be finished.
-pub(super) fn wanted<'a>(t: &Turn<'_, 'a>) -> Option<&'a str> {
-    let foe = gap(t)?;
-    belt(t).find(|code| fits(t, code, &foe)).or_else(|| {
-        offers(t)
-            .filter(|code| fits(t, code, &foe))
-            .min_by_key(|code| (t.book.get(code, "vehicle", 0, None).price, *code))
-    })
+/// One observation's shortage, expressed only as a type and the ability
+/// to replace a queue head. Workers and the actual order remain live inputs.
+#[derive(Default)]
+pub(super) struct Escort {
+    wanted: Option<String>,
+    replace: bool,
 }
 
-/// Whether this one leaves the belt for a car. A full belt offers nothing, so
-/// the car of this side stands for it. A harvester at eighteen percent once
-/// held the belt for 6,600 frames while three desolators stood in the yard.
-pub(super) fn yields(t: &Turn, workers: usize, code: &str) -> bool {
-    if !can_wait(t, workers, code) {
-        return false;
+impl Assessment {
+    pub(super) fn escort(&self, t: &Turn) -> &Escort {
+        self.escort.get_or_init(|| Escort::assess(t, self.field(t)))
     }
-    let Some(foe) = gap(t).filter(|foe| !belt(t).any(|c| fits(t, c, foe))) else {
-        return false;
-    };
-    // A nonempty public menu supersedes the factory fallback. Without
-    // a replacement the next decision could only buy the same item.
-    if offers(t).next().is_some() {
-        return offers(t).any(|c| fits(t, c, &foe));
-    }
-    (t.w.bases.iter())
-        .filter_map(|b| CARS.iter().find(|c| c.0 == b.code))
-        .any(|c| fits(t, c.1, &foe))
 }
 
-/// Whether this can wait until the car is there: another dock or worker that
-/// he would keep from working anyway.
-pub(super) fn premature(t: &Turn, workers: usize, code: &str) -> bool {
-    let dock = t.book.kind(code) == Kind::Refinery && count_kind(t.w, t.book, Kind::Refinery) > 0;
-    (dock || t.book.has_role(code, Role::Miner))
-        && can_wait(t, workers, code)
-        && wanted(t).is_some()
+impl Escort {
+    fn assess(t: &Turn, alert: &field::Alert) -> Self {
+        let Some(foe) = gap(t, alert) else {
+            return Self::default();
+        };
+        if let Some(code) = belt(t).find(|code| fits(t, alert, code, &foe)) {
+            return Self {
+                wanted: Some(code.to_owned()),
+                replace: false,
+            };
+        }
+        let mut menu = offers(t).peekable();
+        if menu.peek().is_some() {
+            // Even a menu without a suitable car supersedes the fallback.
+            let wanted = menu
+                .filter(|code| *code != crate::knowledge::DRONE_CODE)
+                .filter(|code| fits(t, alert, code, &foe))
+                .min_by_key(|code| (t.book.get(code, "vehicle", 0, None).price, *code));
+            return Self {
+                wanted: wanted.map(str::to_owned),
+                replace: wanted.is_some(),
+            };
+        }
+        // A full belt may hide the whole menu. A known factory can justify
+        // a cancellation, but cannot grant a new order.
+        let replace = (t.w.bases.iter())
+            .filter_map(|b| CARS.iter().find(|c| c.0 == b.code))
+            .any(|c| fits(t, alert, c.1, &foe));
+        Self {
+            wanted: None,
+            replace,
+        }
+    }
+
+    pub(super) fn wanted(&self) -> Option<&str> {
+        self.wanted.as_deref()
+    }
+
+    pub(super) fn yields(&self, t: &Turn, workers: usize, code: &str) -> bool {
+        self.replace && can_wait(t, workers, code)
+    }
+
+    pub(super) fn premature(&self, t: &Turn, workers: usize, code: &str) -> bool {
+        let dock =
+            t.book.kind(code) == Kind::Refinery && count_kind(t.w, t.book, Kind::Refinery) > 0;
+        (dock || t.book.has_role(code, Role::Miner))
+            && can_wait(t, workers, code)
+            && self.wanted.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -150,6 +197,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn one_escort_quote_is_shared_but_a_fresh_decision_reads_the_new_menu() {
+        let (book, mut row) = scene(("DESO", "infantry"), 50, 0, "CMIN");
+        for (case, menu, expected, clear) in [
+            ("offered", row["actions"].clone(), Some("FV"), true),
+            ("full belt", json!([]), None, true),
+            (
+                "no substitute",
+                json!([{"id":"again","kind":"produce","type":"CMIN","category":"vehicle"}]),
+                None,
+                false,
+            ),
+        ] {
+            let first = Assessment::default();
+            row["actions"] = menu;
+            at(&book, &row, &[], |t| {
+                assert!(first.escort.get().is_none(), "{case}");
+                let current = first.escort(t);
+                assert_eq!(current.wanted(), expected, "{case}");
+                assert_eq!(current.yields(t, 1, "CMIN"), clear, "{case}");
+                assert!(!current.yields(t, 0, "CMIN"), "{case}");
+                assert_eq!(
+                    current.premature(t, 1, "GAREFN"),
+                    expected.is_some(),
+                    "{case}"
+                );
+                assert!(std::ptr::eq(current, first.escort(t)), "{case}");
+            });
+        }
+    }
+
     fn order(x: i32, cars: usize, belt: &str, options: &[&str]) -> (Option<String>, [bool; 2]) {
         against(("DESO", "infantry"), x, cars, belt, options)
     }
@@ -165,9 +243,11 @@ mod tests {
     ) -> (Option<String>, [bool; 2]) {
         let (book, v) = scene(foe, x, cars, belt);
         at(&book, &v, options, |t| {
+            let report = Assessment::default();
+            let escort = report.escort(t);
             (
-                wanted(t).map(str::to_owned),
-                [premature(t, 1, "GAREFN"), yields(t, 1, belt)],
+                escort.wanted().map(str::to_owned),
+                [escort.premature(t, 1, "GAREFN"), escort.yields(t, 1, belt)],
             )
         })
     }
@@ -287,7 +367,7 @@ mod tests {
                 // The early worker bid outranks the hunter. Both still go
                 // through the live quotation and the regular queue solver.
                 let mut requests = vec![Request::from_pair((251, "CMIN"))];
-                if let Some(car) = wanted(t) {
+                if let Some(car) = tasks.assessment.escort(t).wanted() {
                     requests.push(Request::from_pair((246, car)));
                 }
                 let _ = schedule::Offers::read(t.w, EconomyPolicy::read(&t.policy.knobs), &p)
@@ -366,8 +446,9 @@ mod tests {
                 map: &g,
                 policy: p,
             };
-            assert_eq!(wanted(&t), wants.then_some("HTK"), "{case}");
-            assert_eq!(yields(&t, 0, queue), clear, "{case}");
+            let report = Assessment::default();
+            assert_eq!(report.escort(&t).wanted(), wants.then_some("HTK"), "{case}");
+            assert_eq!(report.escort(&t).yields(&t, 0, queue), clear, "{case}");
         }
     }
 

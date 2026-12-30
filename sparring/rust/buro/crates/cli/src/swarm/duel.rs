@@ -130,6 +130,82 @@ pub(super) fn sweep(g: &Geography, from: Cell, seat: Cell, now: u32) -> Option<C
 pub(crate) struct Volley {
     pub(super) halls: usize,
     pub(crate) wave: WaveGoal,
+    /// Set only on the final, restricted order from the director.
+    pub(crate) hold: Option<Cell>,
+}
+
+/// An in-place shot requires a current lock. An attack offer alone could
+/// send the soldier walking, and a stale target can survive an interrupted order.
+pub(super) fn firing(u: Object, stats: &crate::rules::Stats, gun: &Target) -> bool {
+    matches!(u.code, "E2" | "INIT")
+        && u.hp.is_some_and(|hp| hp >= 30)
+        && u.raw["moving"] != true
+        && u.pursues(gun.object.id)
+        && u.raw["targetInRange"] != false
+        && (u.raw["canFireAtTarget"] == true || u.raw["targetInRange"] == true)
+        && !(u.raw["canFireAtTarget"] == false && u.raw["weaponReady"] == true)
+        && stats.body_known
+        && stats.hit(&gun.stats).damage > 0
+        && gun.stats.hit(stats).damage > 0
+}
+
+/// Damage history for the director's one fixed firing line. Never retain
+/// a unit or target alias. A change of house or type starts a fresh sample.
+pub(crate) struct Sentry {
+    owner: String,
+    code: String,
+    hp: i32,
+    falls: u8,
+}
+
+impl Sentry {
+    pub(crate) fn observe(
+        at: Cell,
+        book: &crate::rules::Book,
+        intel: &crate::strategic::Intel,
+        own: &[(Object, crate::rules::Stats)],
+        previous: Option<&Self>,
+    ) -> Option<Self> {
+        let mut sites = intel
+            .targets
+            .iter()
+            .filter(|e| e.stats.building && e.center() == at);
+        let gun = sites.next()?;
+        let obj = gun.object;
+        let owner = text(obj.raw, "owner");
+        let hp = obj.hp?;
+        if sites.next().is_some()
+            || !gun.enemy
+            || !gun.stats.body_known
+            || !gun.acceptable_blast()
+            || book.kind(obj.code) != Kind::Defense
+            || hp == 0
+            || obj.raw["underConstruction"] == true
+            || owner.is_empty()
+            || owner.len() > 96
+            || own
+                .iter()
+                .filter(|(u, s)| firing(*u, s, gun))
+                .take(REST)
+                .count()
+                < REST
+        {
+            return None;
+        }
+        let falls = previous
+            .filter(|p| p.code == obj.code && p.owner == owner && hp < p.hp)
+            .map_or(0, |p| p.falls.saturating_add(1));
+        Some(Self {
+            owner: owner.to_owned(),
+            code: obj.code.to_owned(),
+            hp,
+            falls,
+        })
+    }
+
+    pub(crate) fn finishing(&self, elapsed: u32) -> bool {
+        self.hp <= 50 && self.falls >= 2 && elapsed <= SALVO
+    }
 }
 
 impl Volley {
@@ -147,31 +223,36 @@ impl Volley {
         })
     }
 
+    /// A probe can keep an existing shot but cannot delay a regroup.
+    pub(crate) fn holds_after_losses(self) -> bool {
+        self.wave.launch >= 2 * REST
+    }
+
     /// A loss of one third normally calls for regrouping. A wave already
     /// fighting among visible buildings has no safe march back. Keep the
     /// window only for a coherent body with a close firing line. Current
     /// observations suffice, with no credit for a proposed shot or march.
-    pub(crate) fn in_contact(
+    pub(crate) fn contact_at(
         self,
         w: &World,
         i: &crate::strategic::Intel,
         own: &[(Object, crate::rules::Stats)],
         objective: Option<Cell>,
-    ) -> bool {
-        let Some(goal) = objective else { return false };
-        if w.frame >= GO.1 || self.wave.launch < 2 * REST {
-            return false;
+        previous: Option<Cell>,
+    ) -> Option<Cell> {
+        let goal = objective?;
+        if w.frame >= GO.1 {
+            return None;
         }
-        let Some(front) = i
+        let front = i
             .targets
             .iter()
             .filter(|e| e.enemy && e.stats.building && w.enemy(e.object.id))
             .map(|e| e.center())
             .filter(|&p| !near(p, w.home, BASE) && near(p, goal, BASE))
-            .min_by_key(|&p| (p.d(w.home), p))
-        else {
-            return false;
-        };
+            // An additional sentry can draw close fire without ending
+            // contact with the still visible building behind it.
+            .min_by_key(|&p| (Some(p) != previous, p.d(w.home), p))?;
         let (mut support, mut close, mut engaged) = (0, 0, false);
         for (u, _) in own {
             if BASIC_INFANTRY_CODES.contains(&u.code)
@@ -183,7 +264,7 @@ impl Volley {
                 engaged |= near(u.pos, front, 6);
             }
         }
-        support >= self.wave.launch.div_ceil(2) && close >= REST && engaged
+        (support >= self.wave.launch.div_ceil(2) && close >= REST && engaged).then_some(front)
     }
 
     /// Propose before the campaign counts uncommitted troops. Any strategic
@@ -217,6 +298,7 @@ impl Volley {
         };
         let bid = Volley {
             halls,
+            hold: None,
             wave: WaveGoal {
                 train: if w.frame < until { train } else { 0 },
                 launch,
@@ -234,6 +316,8 @@ impl Volley {
 
 #[cfg(test)]
 mod tests {
+    mod bridge;
+    mod sentry;
     use super::*;
     use crate::{
         campaign::{Director, Phase},
@@ -341,6 +425,98 @@ mod tests {
                 ),
                 "{knob}"
             );
+        }
+    }
+
+    #[test]
+    fn one_early_scout_needs_a_useful_lead_and_a_funded_wave() {
+        use crate::fronts::ScoutBid;
+        for (country, dog, basic) in [
+            (Country::Cuba, "DOG", "E2"),
+            (Country::America, "ADOG", "E1"),
+        ] {
+            let mut b = compile(&format!(
+                "[General]\nBuildSpeed=.7\nMultipleFactory=.8\n[InfantryTypes]\n1={dog}\n2={basic}\n\
+                [{dog}]\nCost=200\nSpeed=8\nSight=9\nStrength=100\nDetectDisguise=yes\n\
+                [{basic}]\nCost=100\nSpeed=4\nStrength=125\nPrimary=Rifle\n\
+                [Rifle]\nDamage=25\nRange=5\nROF=30\n[BuildingTypes]\n1=NACNST\n2=NAHAND\n3=NAPOWR\n4=NAREFN\n\
+                [NACNST]\nConstructionYard=yes\nFactory=BuildingType\n[NAHAND]\nFactory=InfantryType\n[NAPOWR]\nPower=150\n[NAREFN]\nDockUnload=yes"
+            ));
+            b.build_speed = 700;
+            b.multi = 800;
+            for case in [
+                "first", "short", "busy", "known", "recall", "imminent", "poor", "fielded",
+                "no bid", "disabled",
+            ] {
+                let mut v = scenario(800, 0);
+                v["actions"][0]["type"] = basic.into();
+                if case != "no bid" {
+                    v["actions"].as_array_mut().unwrap().push(
+                        json!({"id":"look","kind":"produce","type":dog,"category":"infantry"}),
+                    );
+                }
+                v["economy"]["powerOutput"] = 150.into();
+                v["economy"]["powerDrain"] = 50.into();
+                let mut p = policy();
+                let g = board(if case == "short" { 12 } else { 70 });
+                match case {
+                    "busy" => {
+                        v["production"] = json!([{"type":basic,"category":"infantry","state":"building","progress":16}])
+                    }
+                    "known" => {
+                        v["enemies"] = json!([{"id":"foe","owner":"P2","type":basic,"category":"infantry","x":40,"y":30,"health":100}])
+                    }
+                    "poor" => v["economy"]["credits"] = 850.into(),
+                    "fielded" => {
+                        v["units"] = json!([{"type":basic,"id":"soldier","x":27,"y":32,"category":"infantry","health":100}])
+                    }
+                    "disabled" => {
+                        p.knobs = Options::parse(["--ablate", "first-look"].map(Into::into))
+                            .unwrap()
+                            .policy
+                            .knobs
+                    }
+                    _ => {}
+                }
+                let w = World::read(&v).unwrap();
+                let ids = Registry::default().advance(&w, &b);
+                let mut intel = Intel::read(&w, &b, p);
+                intel.directive.country = country;
+                intel.directive.volley = Volley::offer(&w, &g, p, country);
+                intel.directive.operation.recall = case == "recall";
+                let t = Turn {
+                    w: &w,
+                    book: &b,
+                    ids: &ids,
+                    map: &g,
+                    intel: &intel,
+                    policy: p,
+                };
+                assert!(active(&t));
+                let mut a = Activity::default();
+                let production = Default::default();
+                let advance = crate::fronts::request(&t, &a, &production, case == "imminent")
+                    .is_some_and(|r| r.kind == ScoutBid::Advance && r.bid.1 == dog);
+                assert_eq!(advance, case == "first", "{country:?} {case}");
+                if matches!(case, "first" | "short" | "disabled" | "no bid") {
+                    let mut out = vec![];
+                    crate::economy::plan(
+                        &t,
+                        &Default::default(),
+                        &production,
+                        Default::default(),
+                        &Default::default(),
+                        &mut a,
+                        &mut out,
+                    );
+                    let ids = crate::execute::resolve(&w, out);
+                    assert_eq!(
+                        ids,
+                        [if advance { "look" } else { "recruit" }],
+                        "{country:?} {case}"
+                    );
+                }
+            }
         }
     }
 

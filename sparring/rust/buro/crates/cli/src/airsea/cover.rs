@@ -3,6 +3,58 @@
 use super::*;
 use crate::strategic::building;
 
+mod exposure;
+
+/// An empty contact list permits reconnaissance. A denied sortie does not.
+pub(super) enum Flight<'w, 'a> {
+    Unassigned,
+    Denied,
+    Open {
+        target: &'w Target<'a>,
+        destination: Cell,
+        diverted: bool,
+    },
+}
+
+/// Keep the caller's mission and objective ranking. Test a few distinct
+/// approaches before standing down. Several buildings in the same flak
+/// pocket cannot spend the whole route budget.
+pub(super) fn select<'w, 'a: 'w, K: Ord>(
+    candidates: impl Iterator<Item = (K, &'w Target<'a>)>,
+    destination: impl Fn(&Target<'a>) -> Option<Cell>,
+    blocked: impl Fn(Cell) -> bool,
+) -> Flight<'w, 'a> {
+    let mut ranked = candidates.collect::<Vec<_>>();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut rejected = [Cell(0, 0); 4];
+    let mut n = 0;
+    for (_, target) in ranked {
+        let Some(p) = destination(target) else {
+            continue;
+        };
+        if rejected[..n].iter().any(|q| p.d(*q) <= 6 * 6) {
+            continue;
+        }
+        if !blocked(p) {
+            return Flight::Open {
+                target,
+                destination: p,
+                diverted: n > 0,
+            };
+        }
+        rejected[n] = p;
+        n += 1;
+        if n == rejected.len() {
+            break;
+        }
+    }
+    if n == 0 {
+        Flight::Unassigned
+    } else {
+        Flight::Denied
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cover {
     zones: BTreeMap<(Cell, String, String), Zone>,
@@ -19,7 +71,179 @@ fn fixed(x: Target) -> bool {
     building(x.object) || x.stats.building
 }
 
+impl Zone {
+    fn fresh(fixed: bool, seen: u32, now: u32) -> bool {
+        now.saturating_sub(seen) < if fixed { 320 } else { 64 }
+    }
+    fn recent(&self, t: &Turn, p: Cell) -> bool {
+        Self::fresh(self.fixed, self.seen, t.w.frame)
+            && !t.map.visible(p)
+            && !t.w.bases.iter().any(|b| b.pos == p)
+            && !t
+                .w
+                .targets
+                .values()
+                .any(|o| o.pos == p && (building(*o) || !self.fixed))
+    }
+    fn crosses(&self, p: Cell, from: Cell, to: Cell) -> bool {
+        distance_to_path(p, from, to, self.radius + if self.fixed { 0 } else { 2 })
+    }
+}
+
+/// Last credible positions of anti-air guns, subject to the same limited
+/// lifetime and vacancy checks for procurement and actual interception.
+fn remembered<'a>(t: &'a Turn<'_, '_>) -> impl Iterator<Item = (Cell, Zone, Stats)> + 'a {
+    t.intel.knowledge.contacts.iter().filter_map(move |c| {
+        if c.seen >= t.w.frame
+            || c.health <= 0
+            || c.quality <= 0
+            || !Zone::fresh(c.fixed, c.seen, t.w.frame)
+        {
+            return None;
+        }
+        let s = t.book.get(&c.code, &c.category, 0, None);
+        let zone = Zone {
+            radius: air_defence(s),
+            fixed: c.fixed,
+            seen: c.seen,
+        };
+        (zone.radius > 0 && zone.recent(t, c.cell)).then_some((c.cell, zone, s))
+    })
+}
+
+pub(super) fn screened(t: &Turn, flyer: &Stats) -> bool {
+    let damages = |s: Stats| s.hit(flyer).damage > 0;
+    t.intel
+        .targets
+        .iter()
+        .any(|e| e.enemy && e.object.hp != Some(0) && air_defence(e.stats) > 0 && damages(e.stats))
+        || remembered(t).any(|(_, _, s)| damages(s))
+}
+
+/// A conservative estimate for a single airframe, shared by procurement and
+/// sortie planning. No credit for escorts, hypothetical power cuts or other
+/// aircraft drawing fire. A remembered gun can veto but never authorize fire.
+pub(crate) fn hazardous_air_route(
+    t: &Turn,
+    from: Cell,
+    to: Cell,
+    flyer: &Stats,
+    durability: i32,
+) -> bool {
+    if !t.policy.knobs.on("air-cover") || !flyer.air {
+        return false;
+    }
+    if lethal(t, from, to, flyer, durability) {
+        return true;
+    }
+    remembered(t).any(|(at, zone, _)| zone.crosses(at, from, to))
+}
+
+/// Only visible guns with a defined weapon, armour and flight speed can
+/// support a damage estimate. A missing Strength defaults to one in Book.
+pub(super) fn lethal(t: &Turn, from: Cell, to: Cell, flyer: &Stats, durability: i32) -> bool {
+    if !t.policy.knobs.on("air-cover") || !flyer.air || !flyer.body_known || flyer.speed <= 0 {
+        return false;
+    }
+    let path = exposure::Leg::new(from, to);
+    let mut loss = 0i64;
+    for e in t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.object.hp != Some(0))
+    {
+        loss += path.round_trip(t.book, e.object.code, e.center(), &e.stats, flyer);
+        if loss >= i64::from(durability.max(1)) {
+            return true;
+        }
+    }
+    false
+}
+
 impl Cover {
+    /// A rejected route may already be inside the screen. A safe exit
+    /// then outranks waiting under fire. Otherwise answer an in-range gun
+    /// or stop an earlier approach. True denotes a suppressive shot.
+    pub(super) fn hold<'a>(&self, t: &Turn<'_, 'a>, u: Object<'a>, out: &mut Plan<'a>) -> bool {
+        let flyer = t.book.profile(u);
+        let home = t.w.home;
+        if HEAVY_AIR.contains(&u.code)
+            && t.policy.knobs.on("air-cover")
+            && u.can("march")
+            && u.pos.d(home) > 81
+            && t.w.view["exploredTerrain"].is_array()
+            && t.map.in_playfield(home)
+            && crate::operations::is_ours(t, u)
+            && t.intel.targets.iter().any(|e| {
+                let r = air_defence(e.stats);
+                e.enemy
+                    && e.object.hp != Some(0)
+                    && r > 0
+                    && e.center().d(u.pos) <= r * r
+                    && e.stats.hit(&flyer).damage > 0
+            })
+            && self.homeward(t, u.pos, home)
+            && !threatened(t, home, home)
+            && !remembered(t).any(|(p, z, _)| z.crosses(p, u.pos, home))
+        {
+            if !u.moving_to(home) {
+                out.push((194, Intent::Route(u, home, false)));
+            }
+            return false;
+        }
+        let counter = t
+            .intel
+            .targets
+            .iter()
+            .filter(|&&e| {
+                e.enemy
+                    && e.object.hp != Some(0)
+                    && e.acceptable_blast()
+                    && air_target(u, flyer, e)
+                    && e.stats.hit(&flyer).damage > 0
+                    && flyer.hit(&e.stats).damage > 0
+                    && flyer
+                        .selected(&e.stats)
+                        .is_some_and(|gun| bombard::in_range(u, e.center(), gun))
+            })
+            .min_by_key(|e| (u.pos.d(e.center()), e.center()));
+        if counter.is_some_and(|e| bombard::attack(t, u, e, out)) {
+            return true;
+        }
+        let target = text(u.raw, "target");
+        if u.can("stop")
+            && !u.moving_to(t.w.home)
+            && (u.raw["moving"] == true
+                || !target.is_empty() && u.pursues(target) && u.raw["targetInRange"] != true)
+        {
+            out.push((194, Intent::Stance(u, "stop")));
+        }
+        false
+    }
+
+    /// A direct route out of the current battery is allowed only if the
+    /// distance to it never decreases. New and remembered screens still veto.
+    pub(super) fn homeward(&self, t: &Turn, from: Cell, to: Cell) -> bool {
+        !self.memory(t, from, to)
+            && !t.intel.targets.iter().filter(|e| e.enemy).any(|e| {
+                let p = e.center();
+                let r = air_defence(e.stats);
+                r > 0
+                    && distance_to_path(p, from, to, r)
+                    && (p.d(from) > r * r || p.d(to) < p.d(from) + from.d(to))
+            })
+    }
+
+    pub(super) fn local_defence(&self, t: &Turn, u: Object, e: Target) -> bool {
+        e.enemy
+            && !e.stats.building
+            && e.object.hp != Some(0)
+            && (crate::combat::screening::local_field(t, e)
+                || crate::memory::in_striking_distance(t.w.home, e.center(), e.stats))
+            && self.homeward(t, u.pos, e.center())
+    }
+
     pub(super) fn refresh(
         &mut self,
         t: &Turn,
@@ -32,16 +256,7 @@ impl Cover {
         }
         let w = t.w;
         let now = w.frame;
-        self.zones.retain(|(p, _, _), z| {
-            let limit = if z.fixed { 320 } else { 64 };
-            now.saturating_sub(z.seen) < limit
-                && !t.map.visible(*p)
-                && !w.bases.iter().any(|b| b.pos == *p)
-                && !w
-                    .targets
-                    .values()
-                    .any(|o| o.pos == *p && (building(*o) || !z.fixed))
-        });
+        self.zones.retain(|(p, _, _), z| z.recent(t, *p));
         for q in t.intel.targets.iter().copied().filter(|q| q.enemy) {
             let radius = air_defence(q.stats);
             if radius <= 0 {
@@ -75,10 +290,9 @@ impl Cover {
         self.planes = planes;
     }
     pub(super) fn memory(&self, t: &Turn, from: Cell, to: Cell) -> bool {
-        self.zones.iter().any(|((p, _, _), z)| {
-            z.seen != t.w.frame
-                && distance_to_path(*p, from, to, z.radius + if z.fixed { 0 } else { 2 })
-        })
+        self.zones
+            .iter()
+            .any(|((p, _, _), z)| z.seen != t.w.frame && z.crosses(*p, from, to))
     }
     pub(super) fn restrict(&self, t: &Turn, u: Object) -> bool {
         t.policy.knobs.on("air-cover")
@@ -220,7 +434,7 @@ impl Cover {
             plants.push((x, bound));
         }
         for (x, bound) in plants {
-            if !x.outage || supply - bound >= load {
+            if !x.would_cut_power || supply - bound >= load {
                 continue;
             }
             if !t.book.known(x.object.code)

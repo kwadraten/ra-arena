@@ -339,8 +339,111 @@ fn no_progress_decays_and_retreat_or_a_new_axis_can_reset_it() {
     }
 }
 
+#[test]
+fn only_continuous_pressure_can_exhaust_the_advance_clock() {
+    use Goal::{Attack, Contain, Secure};
+    let mut v = view();
+    let mut planner = Planner::default();
+    // The incoming goal owned the interval ending at this observation.
+    // A switch between the two kinds of pressure is not a new attempt.
+    for (frame, previous, x, expected) in [
+        (6400, Secure, 70, false),
+        (7360, Secure, 70, false),
+        (7376, Attack, 70, false),
+        (8304, Contain, 70, false),
+        (8320, Attack, 70, true),
+        (8336, Contain, 70, true),
+        (8352, Secure, 70, false),
+        (8368, Contain, 70, false),
+        (9312, Attack, 70, true),
+        (9328, Attack, 78, true),
+        (9344, Attack, 79, false),
+        (10304, Attack, 79, true),
+    ] {
+        v["frame"] = json!(frame);
+        planner.active = Some(previous);
+        fixture(&v, Policy::default(), |t| {
+            assert_eq!(
+                planner.stalled(t, Some(Cell(x, 10))),
+                expected,
+                "{frame} {previous:?} toward {x}"
+            )
+        });
+    }
+}
+
+#[test]
+fn a_safety_veto_or_a_trade_breaks_the_advance_clock_before_resuming() {
+    use crate::campaign::Phase;
+    let mut v = view();
+    let axis = Some(Cell(70, 10));
+    for case in ["recall", "blocked", "pause", "recover", "trade"] {
+        let mut planner = Planner {
+            active: Some(Goal::Attack),
+            focus: axis,
+            progress: 5440,
+            distance: 58,
+            ..Default::default()
+        };
+        v["frame"] = json!(6400);
+        fixture(&v, Policy::default(), |t| {
+            let mut intel = Intel::read(t.w, t.book, t.policy);
+            let d = &mut intel.directive;
+            d.phase = Phase::Advance;
+            d.operation.goal = axis;
+            match case {
+                "recall" => d.operation.recall = true,
+                "blocked" => d.operation.blocked = true,
+                "pause" => d.operation.pause = true,
+                "recover" => d.phase = Phase::Recover,
+                "trade" => {
+                    d.trade.choice = buro_strategy::race::Choice::Race;
+                    d.trade.goal = axis;
+                }
+                _ => unreachable!(),
+            }
+            let turn = Turn {
+                intel: &intel,
+                ..*t
+            };
+            let mut prod = Production::default();
+            prod.observe(&turn);
+            let decision = planner.choose(
+                &turn,
+                &Investment::default(),
+                &Outlook::default(),
+                &prod,
+                &intel.directive.operation,
+            );
+            assert!(!decision.stalled, "{case}");
+            assert_ne!(decision.goal, Some(Goal::Attack), "{case}");
+            assert_eq!(planner.focus, None, "{case}");
+            if case == "trade" {
+                assert_eq!(planner.active, Some(Goal::Attack));
+            }
+        });
+        planner.active = Some(Goal::Attack);
+        for (frame, expected) in [(6416, false), (7360, false), (7376, true)] {
+            v["frame"] = json!(frame);
+            fixture(&v, Policy::default(), |t| {
+                assert_eq!(planner.stalled(t, axis), expected, "{case} {frame}")
+            });
+        }
+    }
+}
+
 fn radar_project(age: u32, offer: bool, power: i32, ablate: bool) -> Option<Project> {
-    let book = compile(
+    radar_with(age, offer, power, ablate, |_, _| {})
+}
+
+fn radar_with(
+    age: u32,
+    offer: bool,
+    power: i32,
+    ablate: bool,
+    edit: impl FnOnce(&mut crate::rules::Book, &mut Value),
+) -> Option<Project> {
+    let mut book = compile(
         "[General]\nPrerequisiteRadar=NARADR,GAAIRC\nPrerequisiteTech=NATECH\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=NARADR\n7=NATECH\n[NACNST]\nCost=3000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nFactory=UnitType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\n[NARADR]\nRadar=yes\nCost=1000\nPower=-50\n[NATECH]\nCost=2000\nPower=-100\nPrerequisite=NAWEAP,RADAR,NACNST\n[APOC]\nPrerequisite=NAWEAP,TECH\n[HARV]\nHarvester=yes\nDock=NAREFN\nStrength=790\nCost=1400\nArmor=heavy",
     );
     let policy = if ablate {
@@ -357,6 +460,11 @@ fn radar_project(age: u32, offer: bool, power: i32, ablate: bool) -> Option<Proj
     }
     v["economy"]["powerOutput"] = (60 + power).into();
     v["enemies"] = json!([{"id":"h","type":"HARV","x":36,"y":16,"health":100,"category":"vehicle","owner":"p2"}]);
+    for b in v["buildings"].as_array_mut().unwrap() {
+        b["underConstruction"] = false.into();
+        b["online"] = true.into();
+    }
+    edit(&mut book, &mut v);
     let g = Geography::default();
     let mut mem = crate::memory::Memory::default();
     if age > 0 {
@@ -407,6 +515,38 @@ fn radar_to_lab_charges_both_steps_and_discounts_a_recent_hidden_target() {
     assert!(radar_project(0, false, 150, false).is_none());
     assert!(radar_project(0, true, 150, true).is_none());
     assert!(radar_project(0, true, 150, false).is_some());
+}
+
+#[test]
+fn an_offered_radar_cannot_borrow_the_value_of_a_blocked_follow_up() {
+    for code in ["NATECH", "APOC"] {
+        let project = radar_with(0, true, 150, false, |b, _| {
+            b.tech.insert(code, &json!({"access":"banned"})).unwrap();
+        });
+        assert!(project.is_none(), "banned {code}");
+    }
+    let project = radar_with(0, true, 150, false, |b, _| {
+        b.tech
+            .options(&json!({"currentOptions":{"techLevel":6}}))
+            .unwrap();
+        b.tech
+            .insert("APOC", &json!({"access":"allowed","techLevel":7}))
+            .unwrap();
+    });
+    assert!(project.is_none(), "counter above the room cap");
+    let project = radar_with(0, true, 150, false, |_, v| {
+        v["production"] =
+            json!([{"type":"NATECH","category":"building","state":"queued","queued":1}]);
+    });
+    assert!(project.is_none(), "lab already queued");
+    let project = radar_with(0, true, 150, false, |_, v| {
+        v["buildings"][1]["online"] = false.into();
+    });
+    assert!(project.is_none(), "inoperative producer");
+    assert!(
+        radar_project(0, true, 150, false).is_some(),
+        "path restored"
+    );
 }
 
 #[test]

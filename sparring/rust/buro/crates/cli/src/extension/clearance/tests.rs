@@ -90,6 +90,74 @@ fn plan(m: &mut Manager, t: &Turn, a: &mut Activity) -> Vec<String> {
     );
     execute::resolve(t.w, out)
 }
+
+#[test]
+fn a_previous_defense_pick_cannot_bypass_a_new_exclusion() {
+    use crate::takeover::Reserve;
+    let mut q = Example::default();
+    let mut v = sample();
+    q.start(&mut v);
+    v["actions"] = json!([
+        {"id":"danger","kind":"place","category":"defense","type":"NALASR","x":11,"y":7},
+        {"id":"safe","kind":"place","category":"defense","type":"NALASR","x":26,"y":7},
+        {"id":"house","kind":"place","category":"building","type":"NAPOWR","x":25,"y":7}
+    ]);
+    v["terrain"] = json!([]);
+    for now in [32, 48, 64, 80] {
+        q.tick(&mut v, now, true, |m, t, a| {
+            let pick = |id: &str| *t.w.offers.iter().find(|v| v["id"] == id).unwrap();
+            let mut out = vec![(252, Intent::Offered(pick("danger")))];
+            a.reserve = Reserve::Intercept(Cell(11, 7));
+            m.plan(
+                t,
+                &Investment::default(),
+                &Production::default(),
+                a,
+                &mut out,
+            );
+            let blocked = now < 80;
+            assert_eq!(a.extension.exclusion.is_some(), blocked, "at {now}");
+            assert_eq!(a.reserve.pending(), !blocked, "at {now}");
+            assert_eq!(a.events.contains(&"reserve_withdrawn"), blocked);
+            if blocked {
+                assert!(a.extension.accepts(t, pick("safe")));
+                out.push((250, Intent::Offered(pick("safe"))));
+            }
+            let ids = execute::resolve(t.w, out);
+            assert_eq!(ids.contains(&"danger".to_owned()), !blocked);
+            assert_eq!(ids.contains(&"safe".to_owned()), blocked);
+            m.submitted(t, &ids, a);
+        });
+    }
+}
+
+#[test]
+fn a_deferred_building_leaves_the_other_lane_and_its_reservation_alone() {
+    use crate::takeover::Reserve;
+    let mut v = sample();
+    v["actions"] = json!([
+        {"id":"a","kind":"place","category":"building","type":"NAPOWR","x":21,"y":7},
+        {"id":"b","kind":"place","category":"defense","type":"NALASR","x":27,"y":7}
+    ]);
+    for state in [
+        Reserve::Open,
+        Reserve::Waiting,
+        Reserve::Intercept(Cell(27, 7)),
+    ] {
+        Example::default().tick(&mut v, 32, true, |_, t, a| {
+            a.reserve = state;
+            a.extension.defer = Some("NAPOWR");
+            let mut out: Plan =
+                t.w.offers
+                    .iter()
+                    .map(|&v| (242, Intent::Offered(v)))
+                    .collect();
+            recheck(t, a, &mut out);
+            assert_eq!(a.reserve, state);
+            assert_eq!(execute::resolve(t.w, out), ["b"]);
+        });
+    }
+}
 #[test]
 fn clear_stop_expire_then_place_never_infers_success_from_an_order() {
     let mut q = Example::default();
@@ -235,6 +303,148 @@ fn interruption_requires_current_alias_and_fog_never_confirms_ore_removal() {
     });
 }
 
+#[test]
+fn a_missing_sample_stops_fire_but_only_the_exact_offer_can_confirm_land() {
+    let mut v = sample();
+    let mut q = Example::default();
+    q.start(&mut v);
+    v["terrain"] = json!([]);
+    v["actions"] =
+        json!([{"id":"p","kind":"place","type":"NAPOWR","category":"building","x":10,"y":7}]);
+    q.tick(&mut v, 32, true, |m, t, a| {
+        assert!(t.map.visible(AT));
+        let commands = plan(m, t, a);
+        assert_eq!(commands, ["r:2:stop:u"]);
+        assert!(m.job.unwrap().seen.is_none());
+        m.submitted(t, &commands, a);
+    });
+    v["actions"][0]["x"] = 11.into();
+    for now in [48, 64, 80] {
+        q.tick(&mut v, now, true, |m, t, a| {
+            assert!(plan(m, t, a).is_empty());
+            assert_eq!(m.job.unwrap().seen, Some(48));
+            assert_eq!(a.extension.accepts(t, &t.w.view["actions"][0]), now == 80);
+            assert_eq!(a.events.contains(&"clearance_place_available"), now == 80);
+            assert_eq!(a.verified, 0);
+        });
+    }
+}
+
+fn stopped_gun() -> (Example, Value) {
+    let mut q = Example::default();
+    let mut v = sample();
+    q.start(&mut v);
+    v["terrain"] = json!([{"x":11,"y":7,"kind":0}]);
+    v["actions"] =
+        json!([{"id":"p","kind":"place","type":"NAPOWR","category":"building","x":11,"y":7}]);
+    v["units"][0]["mission"] = "Attack".into();
+    v["units"][0]["targetX"] = 11.into();
+    v["units"][0]["targetY"] = 7.into();
+    q.tick(&mut v, 32, true, |m, t, a| {
+        let commands = plan(m, t, a);
+        assert_eq!(commands, ["r:2:stop:u"]);
+        m.submitted(t, &commands, a);
+        assert_eq!(m.job.unwrap().clear_since, Some(32));
+    });
+    (q, v)
+}
+
+#[test]
+fn an_attack_after_stop_cancels_the_wait_until_a_new_dispatch() {
+    let (mut q, mut v) = stopped_gun();
+    v["units"][0]["id"] = "fresh".into();
+    q.tick(&mut v, 48, true, |m, t, a| {
+        assert_eq!(plan(m, t, a), ["r:3:stop:fresh"]);
+        assert!(a.events.contains(&"clearance_still_firing"));
+        m.submitted(t, &[], a);
+        assert_eq!(m.job.unwrap().stopped, Some(32));
+        assert!(m.job.unwrap().clear_since.is_none());
+    });
+    v["units"][0]["capabilities"] = json!(["guard"]);
+    v["units"][0]["targetX"] = Value::Null;
+    v["units"][0]["targetY"] = Value::Null;
+    q.tick(&mut v, 80, true, |m, t, a| {
+        let orders = plan(m, t, a);
+        assert_eq!(orders, ["r:5:guard:fresh"]);
+        assert!(!a.extension.accepts(t, &t.w.view["actions"][0]));
+        m.submitted(t, &orders, a);
+        assert_eq!(m.job.unwrap().stopped, Some(80));
+    });
+    v["units"][0]["mission"] = "Area_Guard".into();
+    for now in [96, 112, 128] {
+        q.tick(&mut v, now, true, |m, t, a| {
+            assert!(plan(m, t, a).is_empty());
+            assert_eq!(a.extension.accepts(t, &t.w.view["actions"][0]), now == 128);
+        });
+    }
+}
+
+#[test]
+fn a_recalled_shooter_keeps_its_orders_but_reopens_the_site_only_after_observed_recovery() {
+    let (mut q, mut v) = stopped_gun();
+    for now in [80, 96, 112, 144, 160] {
+        if now == 96 {
+            v["units"][0]["mission"] = "Unknown".into();
+        }
+        if now == 112 {
+            v["units"][0]["mission"] = "Guard".into();
+        }
+        q.tick(&mut v, now, true, |m, t, a| {
+            if now == 80 {
+                a.breaking.insert(m.job.unwrap().actor);
+            }
+            assert!(plan(m, t, a).is_empty());
+            assert!(a.occupied.is_empty());
+            assert_eq!(m.job.unwrap().clear_since, (now >= 112).then_some(112));
+            assert_eq!(a.extension.accepts(t, &t.w.view["actions"][0]), now == 160);
+        });
+    }
+}
+
+#[test]
+fn a_new_combat_target_does_not_inherit_the_old_stop() {
+    for object in [true, false] {
+        let (mut q, mut v) = stopped_gun();
+        if object {
+            v["units"][0]["target"] = "enemy".into();
+            v["units"][0]["targetX"] = Value::Null;
+            v["units"][0]["targetY"] = Value::Null;
+        } else {
+            v["units"][0]["targetX"] = 14.into();
+        }
+        for now in [48, 80] {
+            q.tick(&mut v, now, true, |m, t, a| {
+                assert!(plan(m, t, a).is_empty());
+                assert!(a.occupied.is_empty());
+                assert_eq!(m.job.unwrap().clear_since, Some(32));
+                assert_eq!(a.extension.accepts(t, &t.w.view["actions"][0]), now == 80);
+            });
+        }
+    }
+}
+
+#[test]
+fn losing_identity_after_dispatch_does_not_release_a_plausible_active_gun() {
+    let (mut q, mut v) = stopped_gun();
+    let unit = v["units"][0].clone();
+    v["units"] = json!([unit, unit]);
+    v["units"][0]["id"] = "left".into();
+    v["units"][0]["y"] = 6.into();
+    v["units"][1]["id"] = "right".into();
+    v["units"][1]["y"] = 8.into();
+    for now in [48, 80, 96, 128, 144] {
+        if now == 96 {
+            v["units"] = json!([]);
+        }
+        q.tick(&mut v, now, true, |m, t, a| {
+            assert!(plan(m, t, a).is_empty());
+            assert_eq!(a.extension.exclusion.is_some(), now < 144);
+            assert_eq!(m.job.is_none(), now == 144);
+            assert_eq!(a.verified, 0);
+        });
+    }
+}
+
 const ORE: Cell = Cell(18, 7);
 const AT: Cell = Cell(11, 7);
 const OTHER: Cell = Cell(12, 7);
@@ -289,6 +499,94 @@ fn scheduled(m: &mut Manager, t: &Turn, a: &mut Activity, goal: Option<Cell>) ->
     let mut out = vec![];
     m.plan(t, &inv, &Production::default(), a, &mut out);
     execute::resolve(t.w, out)
+}
+
+fn first_cell(v: &mut Value) -> Example {
+    let mut q = Example::default();
+    q.tick(v, 64, true, |m, t, a| {
+        let sent = scheduled(m, t, a, Some(ORE));
+        assert_eq!(sent, ["one"]);
+        m.submitted(t, &sent, a);
+    });
+    q
+}
+
+#[test]
+fn an_explored_cell_or_an_old_clear_sample_never_advances_the_worker() {
+    let mut v = mine();
+    let mut q = first_cell(&mut v);
+    for now in [80, 96, 112, 128] {
+        v["terrain"] = json!([{"x":12,"y":7,"kind":5}]);
+        let fresh = now == 96 || now == 128;
+        if fresh {
+            v["terrain"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"x":11,"y":7,"kind":0,"ore":0}));
+        }
+        q.tick(&mut v, now, true, |m, t, a| {
+            assert!(t.map.visible(AT));
+            let orders = scheduled(m, t, a, Some(ORE));
+            assert_eq!(orders, if fresh { vec!["two"] } else { vec![] }, "{now}");
+            assert_eq!(a.events.contains(&"clearance_observed"), now == 96);
+            assert_eq!(a.occupied.is_empty(), !fresh);
+            assert!(a.extension.defer.is_none());
+            m.submitted(t, if now == 128 { &orders } else { &[] }, a);
+            assert_eq!(
+                m.job.unwrap().site.cell,
+                if now == 128 { OTHER } else { AT }
+            );
+        });
+    }
+}
+
+#[test]
+fn an_unobserved_or_conflicting_cell_cannot_renew_a_worker_lease() {
+    let mut v = mine();
+    let mut q = first_cell(&mut v);
+    v["terrain"] = json!([{"x":12,"y":7,"kind":5},{"x":11,"y":7,"kind":0,"ore":25},
+        {"x":11,"y":7,"kind":0,"ore":0}]);
+    for now in [80, 720] {
+        q.tick(&mut v, now, true, |m, t, a| {
+            assert!(scheduled(m, t, a, Some(ORE)).is_empty());
+            assert!(!a.events.contains(&"clearance_observed"));
+            assert!(a.occupied.is_empty());
+            assert_eq!(m.job.is_none(), now == 720);
+            assert_eq!(a.extension.reserved_site.is_none(), now == 720);
+        });
+    }
+}
+
+#[test]
+fn losing_the_provider_releases_work_even_while_the_dock_is_paid() {
+    for retiring in [false, true] {
+        let mut v = mine();
+        let mut q = first_cell(&mut v);
+        v["production"] =
+            json!([{"type":"NAREFN","category":"building","state":"building","progress":9}]);
+        v["buildings"].as_array_mut().unwrap().push(json!({
+            "id":"power","type":"NAPOWR","category":"building","x":9,"y":7,"health":100
+        }));
+        v["terrain"][0]["kind"] = 0.into();
+        q.tick(&mut v, 80, true, |m, t, a| {
+            assert_eq!(scheduled(m, t, a, Some(ORE)), ["two"]);
+            m.submitted(t, &[], a);
+            assert!(m.job.unwrap().seen.is_some());
+        });
+        if !retiring {
+            v["buildings"].as_array_mut().unwrap().pop();
+        }
+        q.tick(&mut v, 96, true, |m, t, a| {
+            if retiring {
+                a.retiring.insert(Cell(9, 7));
+            }
+            assert!(scheduled(m, t, a, Some(ORE)).is_empty());
+            assert!(m.job.is_none());
+            assert!(a.extension.reserved_site.is_none());
+            assert!(a.occupied.is_empty());
+            assert!(a.events.contains(&"clearance_released"));
+        });
+    }
 }
 
 #[test]
@@ -468,6 +766,7 @@ fn a_ready_dock_moves_only_an_idle_bystander_and_releases_after_a_short_wait() {
         "claimed",
         "under attack",
         "wrong cell",
+        "missing sample",
         "unready",
         "no provider",
     ] {
@@ -494,6 +793,9 @@ fn a_ready_dock_moves_only_an_idle_bystander_and_releases_after_a_short_wait() {
             "worker" => v["units"][0]["type"] = "HARV".into(),
             "moving" => v["units"][0]["moving"] = true.into(),
             "wrong cell" => v["units"][0]["x"] = 10.into(),
+            "missing sample" => {
+                v["terrain"].as_array_mut().unwrap().remove(0);
+            }
             "unready" => v["production"][0]["state"] = "building".into(),
             _ => {}
         }

@@ -318,8 +318,8 @@ impl Default for Context {
     }
 }
 
-/// Node counts are candidate schedules, responses are branches actually
-/// simulated. Event counts are model projections and never confirm an order.
+/// Nodes count candidate schedules and responses count scored branches, even
+/// when two replies share a rollout. Projected events never confirm an order.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Stats {
     pub cap: usize,

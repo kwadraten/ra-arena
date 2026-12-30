@@ -3,6 +3,8 @@
 //! median across the whole army.
 use super::*;
 use crate::params::P;
+#[cfg(test)]
+mod tests;
 
 #[derive(Default)]
 pub(super) struct Wave {
@@ -27,14 +29,10 @@ pub(super) struct Force {
 }
 
 pub(super) fn contact(m: &Member, goal: Cell) -> i32 {
-    let reach = m.s.primary.range.max(m.s.secondary.range);
-    (point(m.u.pos).distance(point(goal)) - reach).max(0) / m.s.speed.max(1)
-}
-fn armed(m: &Member) -> bool {
-    m.s.primary.ground && m.s.primary.base > 0 || m.s.secondary.ground && m.s.secondary.base > 0
+    crate::operations::contact_time(m.u.pos, goal, &m.s)
 }
 fn rear(m: &Member) -> bool {
-    !m.core() && !m.s.demolition && (m.s.speed < 14 || !armed(m))
+    !m.core() && !m.s.demolition && (m.s.speed < 14 || !m.s.armed_on_ground())
 }
 
 pub(super) fn count_for(core: usize, capacity: usize) -> usize {
@@ -61,21 +59,10 @@ pub(super) fn lanchester_can_win(t: &Turn, group: &[Member], target: Cell, radiu
         return true;
     }
     use buro_strategy::lanchester::{EngagementContext, ForceEntry, evaluate};
-    let mut own_entries = Vec::new();
-    for m in group.iter().take(48) {
-        if !m.s.body_known {
-            continue;
-        }
-        let dist = m.u.pos.d(target).isqrt();
-        let arrival = (dist * SCALE / m.s.speed.max(1)).clamp(0, 1200) as u32;
-        own_entries.push(ForceEntry {
-            profile: m.s.lanchester_profile(0),
-            count_hundredths: 100,
-            arrival_frame: arrival,
-            opening_delay: 0,
-            hp_pct: m.u.hp.unwrap_or(100).clamp(1, 100),
-        });
-    }
+    // The defenders are on the field now. Preserve the separation between
+    // the first wing to reach them and any distant followers.
+    let own_entries =
+        crate::operations::attackers(group.iter().map(|m| (m.u, &m.s)), target, 0, 1200);
     if own_entries.is_empty() {
         return true;
     }
@@ -85,13 +72,10 @@ pub(super) fn lanchester_can_win(t: &Turn, group: &[Member], target: Cell, radiu
         .intel
         .targets
         .iter()
-        .filter(|e| e.enemy)
+        .filter(|e| e.enemy && e.stats.body_known && e.center().d(target) <= r2)
         .take(48)
         .enumerate()
     {
-        if !e.stats.body_known || e.center().d(target) > r2 {
-            continue;
-        }
         enemy_entries.push(ForceEntry {
             profile: e.stats.lanchester_profile((idx + 1) as u16),
             count_hundredths: 100,
@@ -235,7 +219,7 @@ fn resistance(t: &Turn, goal: Cell, tank: Stats, eta: i32, uncertain: i32) -> i3
 pub(super) fn assess(group: &[Member], goal: Cell, formation: bool) -> Force {
     let core = group
         .iter()
-        .filter(|m| m.core() && armed(m))
+        .filter(|m| m.core() && m.s.armed_on_ground())
         .copied()
         .collect::<Vec<_>>();
     let front = if core.is_empty() { group } else { &core };
@@ -248,7 +232,7 @@ pub(super) fn assess(group: &[Member], goal: Cell, formation: bool) -> Force {
     let (fit, spread, shots) = formation::fit(front, goal);
     let value = group
         .iter()
-        .filter(|m| armed(m))
+        .filter(|m| m.s.armed_on_ground())
         .map(|m| {
             if contact(m, goal) <= eta + 112 {
                 m.strength()
@@ -353,7 +337,149 @@ pub(super) fn divide<'a>(
     wings
 }
 
+fn pressure_tank(t: &Turn, a: &Activity, m: &Member) -> bool {
+    a.free_for_front(m.id)
+        && m.u.category == "vehicle"
+        && m.u.hp.is_some_and(|p| p >= 60)
+        && m.u.can("march")
+        && !m.s.naval
+        && !m.s.primary.spawner
+        && !m.s.secondary.spawner
+        && t.book.has_role(m.u.code, UnitRole::Tank)
+        && crate::valuation::line(m.s, m.u.category)
+        && crate::operations::is_ours(t, m.u)
+}
+
+fn committed(a: &Activity) -> usize {
+    a.assignments
+        .values()
+        .filter(|o| matches!(o.detachment, Some(Detachment::Flank)) || o.role == Role::Raid)
+        .count()
+}
+
 impl Commander {
+    /// A funded sector patrol may harass one worker in its own area while
+    /// the column attacks. Keep the patrol's route, roster and pursuit leash.
+    pub(super) fn patrol_focus(
+        &self,
+        t: &Turn,
+        a: &Activity,
+        squad: &[Member],
+        site: Cell,
+    ) -> Option<(Actor, Cell)> {
+        let d = &t.intel.directive;
+        let op = &d.operation;
+        if !op.has_column()
+            || op.clear
+            || d.raid_limit() <= committed(a)
+            || d.local_pressure > 0
+            || a.rear_alarm.is_some()
+            || self.stats.threats > 0
+            || !t.policy.knobs.on("campaign-pressure")
+            || !t
+                .intel
+                .targets
+                .iter()
+                .any(|e| e.enemy && e.miner && site.d(e.center()) <= 36)
+        {
+            return None;
+        }
+        for &e in swipes(t, site, Sortie::Pressure)
+            .filter(|e| e.miner && site.d(e.center()) <= 36)
+            .take(4)
+        {
+            let goal = lead(t, e);
+            if site.d(goal) > 36 {
+                continue;
+            }
+            if let Some(m) = squad
+                .iter()
+                .filter(|m| m.u.pos.d(site) <= 16 * 16 && pressure_tank(t, a, m))
+                .filter(|m| {
+                    let hit = m.s.hit(&e.stats);
+                    hit.damage > 0
+                        && hit.reload > 0
+                        && point(m.u.pos).distance(point(e.center())) <= hit.range + 5 * SCALE
+                        && can_press(t, m, e, goal)
+                })
+                .min_by_key(|m| (m.u.pos.d(e.center()), m.id))
+            {
+                return Some((m.id, e.center()));
+            }
+        }
+        None
+    }
+
+    /// Both deployment paths consume the same optional budget. The free
+    /// pool already excludes guards, escorts, scouts and relief parties.
+    pub(super) fn press_supply(
+        &self,
+        t: &Turn,
+        a: &mut Activity,
+        free: &mut Vec<Member>,
+        objective: Cell,
+    ) -> bool {
+        let d = &t.intel.directive;
+        let limit = d.miner_limit(t.policy);
+        if limit == 0
+            || free.len() < 3
+            || a.rear_alarm.is_some()
+            || self.stats.threats > 0
+            || self.wave == wave::Wave::March
+            || !t
+                .intel
+                .targets
+                .iter()
+                .any(|e| e.enemy && e.miner || d.raid_limit() > 0 && e.denial_value(t.book) > 0)
+        {
+            return false;
+        }
+        let used = committed(a);
+        let budget = limit.saturating_sub(used);
+        if budget == 0 {
+            return false;
+        }
+        let tanks = free
+            .iter()
+            .filter(|m| pressure_tank(t, a, m))
+            .copied()
+            .collect::<Vec<_>>();
+        let budget = budget.min(tanks.len().saturating_sub(2));
+        if budget == 0 {
+            return false;
+        }
+        for &e in swipes(t, objective, Sortie::Pressure)
+            .filter(|e| e.miner || d.raid_limit() > used)
+            .take(4)
+        {
+            // A demonstrable, quick production or tech kill can outrank
+            // disruption. It cannot spend the worker-only allowance.
+            let count = if e.miner {
+                if e.stats.hp(e.object) > 350 { 2 } else { 1 }
+            } else {
+                1
+            };
+            if send(
+                t,
+                &tanks,
+                &mut a.assignments,
+                Sortie::Pressure,
+                e,
+                count.min(budget),
+                &self.routes,
+            ) {
+                free.retain(|m| !a.assignments.contains_key(&m.id));
+                a.events.push(if e.miner {
+                    "raid_miner"
+                } else {
+                    "raid_industry"
+                });
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn deploy_columns(
         &mut self,
         t: &Turn,
@@ -454,19 +580,23 @@ impl Commander {
                 .saturating_sub(assigned)
                 .min(core.saturating_sub(4))
         };
-        if raiders > 0
-            && let Some(e) = swipe(t, objective, cleanup)
+        let pressing =
+            !cleanup && !refill && !emergency && self.press_supply(t, a, &mut free, objective);
+        let sortie = if cleanup {
+            Sortie::Pursuit
+        } else {
+            Sortie::Raid
+        };
+        if !pressing
+            && raiders > 0
+            && let Some(&e) = swipes(t, objective, sortie).next()
         {
             let count = if e.stats.hp(e.object) > 350 { 2 } else { 1 };
             send(
                 t,
                 &free,
                 &mut a.assignments,
-                if cleanup {
-                    Sortie::Pursuit
-                } else {
-                    Sortie::Raid
-                },
+                sortie,
                 e,
                 count.min(raiders),
                 &self.routes,
@@ -493,7 +623,7 @@ impl Commander {
         let use_formation = t.policy.knobs.on("formation");
         let leader = free
             .iter()
-            .filter(|m| m.core() && armed(m))
+            .filter(|m| m.core() && m.s.armed_on_ground())
             .max_by_key(|m| m.strength())
             .unwrap_or(&free[0])
             .s;

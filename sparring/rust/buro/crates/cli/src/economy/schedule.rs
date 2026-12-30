@@ -5,6 +5,7 @@ use crate::{combat::Activity, production::Production};
 use buro_strategy::production::{self, Item, LANES, Ledger, Terms};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
+mod response;
 const CATEGORIES: [&str; LANES] = [
     "building", "vehicle", "infantry", "defense", "aircraft", "naval",
 ];
@@ -34,6 +35,7 @@ pub(super) fn repair_reserve(turn: &Turn) -> i32 {
 pub(super) struct Offers<'a, 'p> {
     actions: std::collections::BTreeMap<&'a str, &'a Value>,
     production: &'p Production,
+    response: response::Routes,
     pub(super) policy: EconomyPolicy,
 }
 impl<'a, 'p> Offers<'a, 'p> {
@@ -48,7 +50,11 @@ impl<'a, 'p> Offers<'a, 'p> {
             actions,
             policy,
             production,
+            response: response::Routes::default(),
         }
+    }
+    pub(super) fn screen(&mut self, space: &crate::airsea::Airspace) {
+        self.actions.retain(|code, _| space.admits(code));
     }
     pub(super) fn get(&self, code: &str) -> Option<&'a Value> {
         self.actions.get(code).copied()
@@ -63,6 +69,7 @@ struct Wealth {
     claim: bool,
     ferry: bool,
     income: bool,
+    first_crossing: bool,
 }
 fn wealth(
     t: &Turn,
@@ -105,10 +112,8 @@ fn wealth(
     let available = !pending && !m.selling && !m.imminent && m.recovering().is_none();
     let claim = available && jobs > staff;
     let ferry = available && transport && staff == 0;
-    let scouting = available
-        && !income
-        && !ferry
-        && staff == 0
+    let unstaffed = available && !income && !ferry && staff == 0;
+    let scouting = unstaffed
         && w.frame < 3000
         && w.count(SCOUT) > 0
         && t.map.has_terrain()
@@ -143,6 +148,15 @@ fn wealth(
         claim,
         ferry,
         income,
+        // The boat can still be in the yard after the opening scout's
+        // deadline. An idle transport must not lock a wage indefinitely.
+        first_crossing: unstaffed
+            && (w.frame < 3000
+                || count_kind(w, book, Kind::Dock) > 0 && w.count(crate::airsea::TRANSPORT) == 0)
+            && !claim
+            && !relay.staging
+            && count_kind(w, book, Kind::Barracks) > 0
+            && w.surplus.is_some_and(|n| n >= 0),
     }
 }
 
@@ -153,6 +167,147 @@ fn recovery(t: &Turn, m: &Investment, code: &str) -> bool {
 }
 
 impl<'a, 'p> Offers<'a, 'p> {
+    /// Give the existing shore scout a bounded chance to reveal the dock.
+    /// A menu entry alone guarantees neither water nor a placeable yard.
+    fn surveying(&self, t: &Turn, choices: &[(u8, &Value)], cash: i32, wage: i32) -> bool {
+        let w = t.w;
+        let b = t.book;
+        if !t.policy.knobs.on("runtime-island")
+            || t.map.has_terrain()
+            || t.map.frontier(w.home, w.rally).is_none()
+            || crate::airsea::has_coast(t)
+        {
+            return false;
+        }
+        let can_scout = |code: &str| {
+            let s = b.get(code, "infantry", 0, None);
+            !s.engineer && !s.air && !s.naval && s.speed > 0
+        };
+        let exploring = w
+            .units
+            .iter()
+            .any(|u| u.category == "infantry" && u.can("march") && can_scout(u.code))
+            || list(w.view, "production").iter().any(|q| {
+                q["category"] == "infantry"
+                    && q["state"] == "building"
+                    && can_scout(text(q, "type"))
+            })
+            || choices
+                .iter()
+                .any(|(_, q)| q["category"] == "infantry" && can_scout(text(q, "type")));
+        if !exploring {
+            return false;
+        }
+        let cycle = |code: &str| {
+            self.production
+                .period(t, code, "building", 0)
+                .saturating_mul(54)
+        };
+        let factory = choices
+            .iter()
+            .map(|(_, a)| text(a, "type"))
+            .filter(|c| b.kind(c) == Kind::Factory)
+            .map(cycle)
+            .min()
+            .unwrap_or_default();
+        factory > 0
+            && b.codes_of_kind(Kind::Dock).iter().any(|code| {
+                let s = b.get(code, "building", 0, None);
+                let dock = cycle(code);
+                self.get(code).is_some()
+                    && dock > 0
+                    && w.frame < factory.saturating_add(dock)
+                    && w.surplus.is_some_and(|n| n.saturating_add(s.power) >= 0)
+                    && self
+                        .production
+                        .quote(t, code, "building")
+                        .is_some_and(|cost| cost > 0 && cost.saturating_add(wage) <= cash)
+            })
+    }
+
+    /// Inspect the admitted, priced choices. A speculative dock cannot
+    /// preempt the factory that unlocks it. A hull bid is not a paid boat.
+    fn first_crossing(
+        &self,
+        t: &Turn,
+        a: &Activity,
+        out: &Plan,
+        f: &mut Wealth,
+        choices: &mut Vec<(u8, &'a Value)>,
+        items: &mut Vec<Item>,
+    ) {
+        use crate::airsea::{AIR_TRANSPORT, TRANSPORT, outing};
+        let w = t.w;
+        let book = t.book;
+        if !f.first_crossing
+            || w.count(AIR_TRANSPORT) > 0
+            || AIR_TRANSPORT.iter().any(|c| self.production.requested(c))
+            || choices
+                .iter()
+                .any(|(_, action)| flak::urgent(t, text(action, "type")))
+            || !outing::awaiting_crew(t, a, out)
+        {
+            return;
+        }
+        let dock = count_kind(w, book, Kind::Dock) > 0;
+        let sailing = dock
+            && (w.count(TRANSPORT) > 0
+                || list(w.view, "production").iter().any(|q| {
+                    let code = text(q, "type");
+                    q["category"] == "naval"
+                        && q["state"] == "building"
+                        && TRANSPORT.contains(&code)
+                        && self.production.ready_in(t, code, "naval").is_some()
+                }));
+        let Some(wage) = book
+            .codes_of_role(Role::Engineer)
+            .iter()
+            .filter(|c| self.get(c).is_some())
+            .filter_map(|c| self.production.quote(t, c, "infantry"))
+            .filter(|&n| n > 0 && n <= f.cash)
+            .min()
+        else {
+            return;
+        };
+        if sailing {
+            f.held = f.held.max(wage);
+            return;
+        }
+        let bid = choices
+            .iter()
+            .zip(items.iter())
+            .filter(|((_, action), _)| {
+                let code = text(action, "type");
+                if dock {
+                    TRANSPORT.contains(&code)
+                } else {
+                    book.kind(code) == Kind::Dock
+                }
+            })
+            .map(|(_, item)| item.cost)
+            .min();
+        if bid.is_none() && (dock || !self.surveying(t, choices, f.cash, wage)) {
+            return;
+        }
+        // Protect the passenger in the same solve as the hull, before
+        // simultaneous vehicle and infantry starts can spend the last wage.
+        let trip = bid.unwrap_or_default().saturating_add(wage);
+        if dock && f.cash >= trip {
+            f.held = f.held.max(wage);
+        }
+        for i in (0..choices.len()).rev() {
+            // Radar can otherwise displace an admitted dock even after a
+            // factory is built, and may itself force an extra generator.
+            let kind = book.kind(text(choices[i].1, "type"));
+            if (kind == Kind::Factory || bid.is_some() && matches!(kind, Kind::Lab | Kind::Radar))
+                && (!dock || f.cash - items[i].cost < trip)
+            {
+                choices.remove(i);
+                items.remove(i);
+            }
+        }
+    }
+
     fn price(
         &self,
         t: &Turn,
@@ -246,7 +401,7 @@ impl<'a, 'p> Offers<'a, 'p> {
             if m.active > 0 && m.active < m.desired && !m.imminent {
                 let budget = &a.outlook;
                 let active = m.active.clamp(1, 64) as i64;
-                let observed = i64::from(p.forecast(t, 1200).income);
+                let observed = i64::from(p.receipt_estimate(1200));
                 let local = (budget.income - budget.oils).max(0) / 3;
                 if budget.known && local > 0 && observed > 0 && budget.local > local {
                     income = (local.min(observed) / active).min(1500) as i32;
@@ -285,6 +440,19 @@ impl<'a, 'p> Offers<'a, 'p> {
     }
 
     pub(super) fn suggest(
+        &self,
+        t: &Turn<'_, 'a>,
+        m: &Investment,
+        a: &Activity,
+        relay: &crate::relay::Requests,
+        requests: &mut [Request],
+        out: &mut Plan<'a>,
+    ) -> Option<Value> {
+        let plan = self.solve(t, m, a, relay, requests, out);
+        self.response.record(plan)
+    }
+
+    fn solve(
         &self,
         t: &Turn<'_, 'a>,
         m: &Investment,
@@ -335,16 +503,18 @@ impl<'a, 'p> Offers<'a, 'p> {
             }
             let reject = if mobile_mines.is_some_and(|needs| !needs.keeps(code)) {
                 "yuri"
-            } else if armor::premature(t, code)
-                || kennel::premature(t, m.active, code)
-                || frugal::defers(t, m, code)
+            } else if armor::premature(t, &a.assessment, code)
+                || a.assessment.escort(t).premature(t, m.active, code)
+                || frugal::defers(t, m, r)
             {
                 "opening"
             } else if !colony && harbour && !harbour::keeps(t, m, &a.assessment, code) {
                 "harbour"
             } else if !colony && liquidating && !liquidate::keeps(t, code) {
                 "liquidate"
-            } else if crate::raiders::defers(t, code) || crate::swarm::defers(t, code) {
+            } else if crate::raiders::defers(t, code)
+                || r.scout != crate::fronts::ScoutBid::Advance && crate::swarm::defers(t, code)
+            {
                 "raid"
             } else if t.policy.knobs.on("no-airstrike") && calls_planes(book, code) {
                 "airstrike"
@@ -424,7 +594,18 @@ impl<'a, 'p> Offers<'a, 'p> {
             items.push(item);
             choices.push((r.priority, action));
         }
+        if let Some(f) = &mut funds {
+            self.first_crossing(t, a, out, f, &mut choices, &mut items);
+        }
+        // Preserve expansion policy tracing even when every bid was filtered.
         let protect = funds.is_none() && m.protect_expansion(t);
+        let no_plan = || {
+            (t.policy.record_economy && !rejected.is_empty())
+                .then(|| json!({"rejected":rejected,"offers":[],"picks":[]}))
+        };
+        if items.is_empty() {
+            return no_plan();
+        }
         let ledger = if let Some(f) = funds {
             Ledger {
                 cash: [f.cash; production::DATES.len()],
@@ -448,9 +629,12 @@ impl<'a, 'p> Offers<'a, 'p> {
                 },
             }
         };
-        let Some(plan) = ledger.solve(t.policy.algorithms.production, &items) else {
-            return (t.policy.record_economy && !rejected.is_empty())
-                .then(|| json!({"rejected":rejected,"offers":[],"picks":[]}));
+        let pricing = self
+            .response
+            .price(t, &a.assessment, &mut choices, &mut items);
+        let Some(plan) = ledger.solve_with(t.policy.algorithms.production, &items, &pricing.paths)
+        else {
+            return no_plan();
         };
         for pick in &plan.actions {
             if pick.start == 0 {
@@ -490,11 +674,13 @@ impl<'a, 'p> Offers<'a, 'p> {
                 ])
             })
             .collect::<Vec<_>>();
-        Some(
-            json!({"terms":format!("{:?}",ledger.terms),"dates":production::DATES,"base":ledger.cash,"protectMCV":protect,"reserve":ledger.reserve,"repair":repair,
+        let mut record = json!({"terms":format!("{:?}",ledger.terms),"dates":production::DATES,"base":ledger.cash,"protectMCV":protect,"reserve":ledger.reserve,"repair":repair,
         "net":plan.net,"score":plan.value,"evaluations":plan.evaluations,"pruned":plan.pruned,
-        "offers":offers,"picks":picks,"rejected":rejected}),
-        )
+        "offers":offers,"picks":picks,"rejected":rejected});
+        if !pricing.paths.is_empty() {
+            record["response"] = pricing.record(&choices, plan.delivery);
+        }
+        Some(record)
     }
 }
 #[cfg(test)]

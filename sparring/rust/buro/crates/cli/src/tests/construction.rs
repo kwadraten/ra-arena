@@ -45,7 +45,7 @@ fn only_a_real_move_delays_yard_repositioning() {
                 policy: bot.policy,
             };
             bot.construction
-                .submitted(&t, &execute::dispatched(&t, &commands));
+                .submitted(&t, &execute::dispatched(&t, &commands), &commands);
         }
         advance(&mut v, 6);
         v["units"][0]["id"] = json!("new");

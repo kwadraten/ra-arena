@@ -9,7 +9,7 @@ pub(super) const ESCORT: usize = crate::navigation::corridors::TASK_ROUTE;
 pub(super) const CONTROL: usize = ESCORT + 1;
 pub(super) const MAIN: usize = ESCORT + 2;
 const PRESSURE: usize = ESCORT + 3;
-const ARRIVAL_WINDOW: i32 = 144;
+pub(crate) const ARRIVAL_WINDOW: i32 = 144;
 impl Assignment {
     // The proximity fallback below sends stragglers home even while
     // building up. Actual recalls and breaks are checked by the caller.
@@ -72,6 +72,39 @@ fn rendezvous(
         })
         .min_by_key(|&p| (Some(p) != previous, p.d(middle), p))
 }
+const BATTLE: i32 = 24;
+
+/// An ordinary home muster considers the same radius as the engagement
+/// estimate. Alarms and field operations keep their wider warning area.
+fn merge_threat<'a>(t: &Turn<'_, 'a>, goal: Cell, muster: Option<Cell>) -> Option<Target<'a>> {
+    let sites = muster.map(|p| [t.w.home, goal, p]);
+    // Use observed closing distance. Index the same current associations
+    // as lead() once, before choosing the nearest threat, so a static
+    // screen cannot hide a second column.
+    let mut inbound = std::collections::BTreeSet::new();
+    if let Some(sites) = sites {
+        for c in &t.intel.knowledge.contacts {
+            if !c.fixed
+                && c.seen == t.w.frame
+                && let Some(last) = c.previous
+                && sites.iter().any(|&q| c.cell.d(q) < last.d(q))
+            {
+                inbound.insert((c.cell, c.code.as_str(), c.owner.as_str()));
+            }
+        }
+    }
+    t.intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && !e.stats.building && e.center().d(t.w.home) <= 65 * 65)
+        .filter(|e| {
+            sites.is_none_or(|s| s.iter().any(|&q| e.center().d(q) <= BATTLE * BATTLE))
+                || inbound.contains(&(e.center(), e.object.code, text(e.object.raw, "owner")))
+        })
+        .min_by_key(|e| e.center().d(t.w.home))
+        .copied()
+}
+
 pub(super) fn weight(m: &Member, op: &Directive) -> i32 {
     op.tank.map_or(0, |x| power(m.u, m.s, x))
 }
@@ -90,7 +123,7 @@ fn support(t: &Turn, p: Cell, hubs: &[response::Hub]) -> Cell {
 }
 
 fn air_range(s: Stats) -> i32 {
-    crate::valuation::range(s, true).clamp(0, 32)
+    crate::valuation::range_cells(s, true).clamp(0, 32)
 }
 fn near_yard(t: &Turn, site: Cell, target: Cell) -> Cell {
     let dx = (target.0 - site.0).signum();
@@ -397,6 +430,14 @@ impl Commander {
             goal
         };
         let wait = wide && !escort && op.risk > 200 && meet.d(goal) > 144;
+        let pressure = if lane == CONTROL && !wait {
+            self.patrol_focus(t, a, &squad, goal)
+        } else {
+            None
+        };
+        if pressure.is_some() {
+            a.events.push("campaign_disrupt_mine");
+        }
         for (i, m) in squad.iter().enumerate() {
             let dest = if wait && t.map.walk(meet) {
                 meet
@@ -405,7 +446,9 @@ impl Commander {
             };
             let mut order =
                 Assignment::new(if wait { Role::Rally } else { Role::Patrol }, dest, i, lane);
-            order.focus = field.and_then(|r| r.focus);
+            order.focus = field
+                .and_then(|r| r.focus)
+                .or_else(|| pressure.filter(|(id, _)| *id == m.id).map(|(_, p)| p));
             a.assignments.insert(m.id, order);
         }
         free.retain(|m| !a.assignments.contains_key(&m.id));
@@ -536,10 +579,9 @@ impl Commander {
             return false;
         }
         for (i, m) in line.iter().enumerate() {
-            a.assignments.insert(
-                m.id,
-                Assignment::new(Role::Blockade, post.step, i, PRESSURE),
-            );
+            let mut order = Assignment::new(Role::Blockade, post.step, i, PRESSURE);
+            order.focus = post.fire_target();
+            a.assignments.insert(m.id, order);
         }
         let mut wave = wings::assess(&line, post.step, t.policy.knobs.on("formation"));
         wave.joint = joint;
@@ -755,6 +797,7 @@ impl Commander {
                 },
             );
         }
+        self.press_supply(t, a, &mut free, objective);
         let power = free.iter().map(|m| weight(m, op)).sum::<i32>();
         let costs = op.gate();
         self.stats.gate = costs;
@@ -1072,12 +1115,21 @@ impl Commander {
         }
         let free_core = free.iter().filter(|m| m.core()).count();
         let choke_limit = wings::group_count(free.len(), free_core, chokes.len());
-        let incoming = t
-            .intel
-            .targets
-            .iter()
-            .filter(|e| e.enemy && !e.stats.building && e.center().d(t.w.home) <= 65 * 65)
-            .min_by_key(|e| e.center().d(t.w.home));
+        // A home muster can alternate between its staging post and a rear
+        // merge as the estimated odds against a distant garrison fluctuate.
+        // Require contact with the battle area or evidence of an approach.
+        let rush = crate::campaign::rushing(t);
+        let quiet = !rush
+            && !op.halted()
+            && !op.has_column()
+            && !op.advancing
+            && self.stats.threats == 0
+            && a.rear_alarm.is_none()
+            && t.w.home.d(goal) <= BATTLE * BATTLE;
+        let body = (quiet && !t.intel.targets.is_empty())
+            .then(|| wings::merge_centroid(t, &free))
+            .flatten();
+        let incoming = merge_threat(t, goal, body);
         let bunker_post =
             t.w.bases
                 .iter()
@@ -1087,20 +1139,20 @@ impl Commander {
                 })
                 .min_by_key(|b| b.pos.d(objective))
                 .map(|b| b.pos);
-        let rush_bunker = (crate::campaign::rushing(t) || incoming.is_some())
+        let rush_bunker = (rush || incoming.is_some())
             .then_some(bunker_post)
             .flatten();
-        let can_crush_incoming = incoming.is_some_and(|threat| {
-            free.len() >= 2 && wings::lanchester_can_win(t, &free, threat.center(), 24)
-        });
-        let regroup_merge = (rush_bunker.is_some() && !can_crush_incoming)
-            || incoming.is_some_and(|threat| {
-                free.len() >= 2 && !wings::lanchester_can_win(t, &free, threat.center(), 24)
+        let regroup_merge = incoming
+            .filter(|_| free.len() >= 2)
+            .map_or(rush_bunker.is_some(), |threat| {
+                !wings::lanchester_can_win(t, &free, threat.center(), BATTLE)
             });
         let merge_center = if let Some(bpos) = rush_bunker {
             bpos
         } else if regroup_merge {
-            let c = wings::merge_centroid(t, &free).unwrap_or(goal);
+            let c = body
+                .or_else(|| wings::merge_centroid(t, &free))
+                .unwrap_or(goal);
             if let Some(threat) = incoming
                 && c.d(threat.center()) < t.w.home.d(threat.center())
             {
@@ -1126,7 +1178,7 @@ impl Commander {
                 continue;
             }
             if !chokes.is_empty()
-                && (!crate::campaign::rushing(t) || free.len() >= 6)
+                && (!rush || free.len() >= 6)
                 && let Some(j) = chokes[..choke_limit]
                     .iter()
                     .enumerate()

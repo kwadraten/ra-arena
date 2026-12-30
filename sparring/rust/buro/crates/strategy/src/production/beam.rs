@@ -21,12 +21,19 @@ pub fn beam(problem: &Problem<'_>) -> Option<Plan> {
                 children.push(*s);
             }
             for &number in &lanes[lane] {
-                if forced.is_some_and(|i| i != number) {
+                if !problem.admits(forced, number) {
                     continue;
                 }
                 for &start in starts {
                     out.evaluations += 1;
-                    if let Some(child) = s.add(ledger, Pick { number, start }, items[number]) {
+                    if let Some(mut child) = s.add(ledger, Pick { number, start }, items[number]) {
+                        // No bonus is accumulated in the ledger. Reprice the
+                        // same opportunity after any competing queue starts.
+                        if !problem.paths.is_empty()
+                            && let Some(d) = problem.confirm(&mut child)
+                        {
+                            child.score += d.value;
+                        }
                         children.push(child);
                     } else {
                         out.pruned += 1;
@@ -35,6 +42,9 @@ pub fn beam(problem: &Problem<'_>) -> Option<Plan> {
             }
         }
         children.sort_by_key(rank);
+        if !problem.paths.is_empty() {
+            children.dedup_by_key(|s| s.action);
+        }
         out.pruned += children.len().saturating_sub(WIDTH);
         children.truncate(WIDTH);
         beam = children;

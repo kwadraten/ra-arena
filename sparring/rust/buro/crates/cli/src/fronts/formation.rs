@@ -3,6 +3,122 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Column(Role, Cell, usize, Option<u32>, Option<Detachment>);
+impl Column {
+    pub(super) fn of(o: Assignment) -> Self {
+        Self(o.role, o.goal, o.lane, o.group, o.detachment)
+    }
+}
+
+/// A pace stop is optional. Leave exits, bridges and narrow crossings
+/// available, and never interrupt a bend chosen by the router.
+fn can_pause_screen(t: &Turn, a: &Activity, id: Actor, u: Object, route: Option<&Route>) -> bool {
+    if u.category != "vehicle"
+        || u.hp.is_none_or(|hp| hp < 55)
+        || !text(u.raw, "target").is_empty()
+        || t.ids.slot_only(id)
+        || a.breaking.contains(&id)
+        || a.paths.iter().any(|path| path.threatens(u.pos))
+        || t.intel.directive.operation.halted()
+    {
+        return false;
+    }
+    if let Some(r) = route
+        && (t.w.frame.saturating_sub(r.progress) >= 96
+            || r.mission.focus.is_some()
+            || r.mission.hard_trade
+            || r.mission.bypass
+            || r.next != Some(slot(t, r.mission))
+            || !r
+                .next
+                .is_some_and(|p| u.moving_to(p) && p.d(r.mission.goal) < u.pos.d(r.mission.goal)))
+    {
+        return false;
+    }
+    let p = u.pos;
+    [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .all(|(x, y)| {
+            let q = Cell(p.0 + x, p.1 + y);
+            t.map.elevation(q) == t.map.elevation(p)
+                && !t.map.surface(q).is_some_and(|(f, _, _)| f & 8 != 0)
+                && !t.map.obstruction(q)
+                && crate::navigation::track_toll(t.map, p, q).is_some()
+        })
+}
+
+/// Pace only the deployed cohort. A quarter may trail on the wrong side
+/// of a ramp without vetoing the attack. Separate detachments do not wait
+/// for each other merely because the same building is in sight.
+pub(super) fn ahead(t: &Turn, a: &Activity, routes: &BTreeMap<Actor, Route>) -> BTreeSet<Actor> {
+    let depth = t.policy.knobs.get(crate::params::P::FrontsPaceCells);
+    let mut ahead = BTreeSet::new();
+    if depth <= 0 {
+        return ahead;
+    }
+    let mut columns = BTreeMap::<Column, Vec<_>>::new();
+    for (&id, &o) in &a.assignments {
+        if o.rear_step
+            && matches!(o.role, Role::Blockade | Role::Patrol)
+            && !o.bypass
+            && !o.hard_trade
+            && !a.occupied.contains(&id)
+            && let Some(u) = t.ids.get(id)
+            && can_pause_screen(t, a, id, u, routes.get(&id))
+        {
+            ahead.insert(id);
+            continue;
+        }
+        if o.role != Role::Advance
+            || o.bypass
+            || o.hard_trade
+            || a.occupied.contains(&id)
+            || routes.get(&id).is_some_and(|r| {
+                Column::of(r.mission) == Column::of(o) && t.w.frame.saturating_sub(r.progress) >= 96
+            })
+        {
+            continue;
+        }
+        let Some(u) = t.ids.get(id) else { continue };
+        let s = t.book.profile(u);
+        if s.speed <= 0 {
+            continue;
+        }
+        let eta = crate::operations::contact_time(u.pos, o.goal, &s);
+        columns
+            .entry(Column::of(o))
+            .or_default()
+            .push((eta, u.pos.d(o.goal).isqrt(), id));
+    }
+    for mut rows in columns.into_values() {
+        if rows.len() < 2 {
+            continue;
+        }
+        let lead = rows.iter().map(|r| r.1).min().unwrap();
+        rows.retain(|r| r.1 <= lead + depth);
+        rows.sort_unstable();
+        let (eta, away, _) = rows[rows.len() - 1 - rows.len() / 4];
+        for (arrival, gap, id) in rows {
+            if gap + 8 < away && arrival.saturating_add(ARRIVAL_WINDOW) < eta {
+                ahead.insert(id);
+            }
+        }
+    }
+    ahead
+}
+
+pub(super) fn safe_to_wait(t: &Turn, id: Actor, u: Object) -> bool {
+    u.raw["targetInRange"] != true
+        && t.intel.ground_cost(u.pos) == Some(0)
+        && t.intel.pressure(u.pos) == 0
+        && !t
+            .ids
+            .previous
+            .get(&id)
+            .is_some_and(|(_, hp, _)| hp.zip(u.hp).is_some_and(|(old, now)| now < old))
+}
+
 pub(super) fn center(members: &[Member]) -> Cell {
     let mut x = members.iter().map(|m| m.u.pos.0).collect::<Vec<_>>();
     let mut y = members.iter().map(|m| m.u.pos.1).collect::<Vec<_>>();
@@ -25,8 +141,8 @@ pub(super) fn fit(members: &[Member], target: Cell) -> (usize, i32, usize) {
         if distance <= 64 {
             ready += 1
         }
-        let reach = m.s.primary.range.max(m.s.secondary.range);
-        if reach > 0 && point(m.u.pos).distance(point(target)) <= reach + 48 * m.s.speed {
+        let d = point(m.u.pos).distance(point(target));
+        if crate::ballistics::ground_opening(m.u, &m.s, d).is_some_and(|f| f <= 48) {
             soon += 1
         }
     }
@@ -149,9 +265,18 @@ pub(super) fn place(
         return;
     }
     let mut groups: BTreeMap<_, Vec<Member>> = BTreeMap::new();
+    let mut reserved = None;
     for &m in members {
-        if let Some(o) = orders.get(&m.id)
-            && o.station.is_none()
+        let Some(o) = orders.get_mut(&m.id) else {
+            continue;
+        };
+        if o.rear_step {
+            // Share the footprint and factory-exit pass with normal slots.
+            o.rear_step = !reserved
+                .get_or_insert_with(|| occupied(t))
+                .contains(&m.u.pos);
+        }
+        if o.station.is_none()
             && (o.lane == super::line::LINE
                 || o.group.is_some() && o.role == Role::Intercept
                 || matches!(
@@ -193,7 +318,7 @@ pub(super) fn place(
     if groups.is_empty() {
         return;
     }
-    let mut taken = occupied(t);
+    let mut taken = reserved.unwrap_or_else(|| occupied(t));
     let mut assigned = 0;
     for ((_, role, center, _), mut group) in groups {
         let line = orders[&group[0].id].lane == super::line::LINE;
@@ -255,15 +380,28 @@ pub(super) fn place(
                 } else {
                     offset(center, direction, x, depth)
                 };
-                let ideal_height = t.map.elevation(ideal).map(i32::from).unwrap_or(0);
+                // A walkable plateau may be cut off from the vehicle below.
+                // Only a complete survey can disprove the connection; a
+                // missing strip of explored ground says nothing about it.
+                let track = m.u.category == "vehicle" && !m.s.amphibious && !m.s.air && !m.s.naval;
+                let rooted = track && t.map.has_terrain() && t.map.land_reachable(m.u.pos);
+                let reachable = |p| !rooted || t.map.land_reachable(p);
+                let open = |p| {
+                    t.map.atlas.inside(p)
+                        && t.map.in_playfield(p)
+                        && t.map.walk(p)
+                        && !t.map.wall(p)
+                        && !t.map.obstruction(p)
+                        && reachable(p)
+                        && (!track || crate::navigation::track_toll(t.map, p, p).is_some())
+                        && t.intel.ground_cost(p).is_some()
+                };
+                let ideal_height = t.map.elevation(ideal).filter(|_| reachable(ideal));
                 if keep
                     && let Some((p, reason)) = incumbent(t, c, m, orders[&m.id], ideal)
                     && !taken.contains(&p)
-                    && t.map.atlas.inside(p)
-                    && t.map.walk(p)
-                    && !t.map.obstruction(p)
+                    && open(p)
                     && !t.map.surface(p).is_some_and(|(f, _, _)| f & 8 != 0)
-                    && !t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
                     && (role != Role::Blockade || p.d(threat) >= 100)
                 {
                     taken.insert(p);
@@ -278,15 +416,12 @@ pub(super) fn place(
                         let p = Cell(ideal.0 + dx, ideal.1 + dy);
                         if taken.contains(&p)
                             || line
-                                && (t.map.obstruction(p)
-                                    || p.d(center) > 25
+                                && (p.d(center) > 25
                                     || t.map.surface(p).is_some_and(|(f, _, _)| f & 8 != 0))
-                            || !t.map.atlas.inside(p)
-                            || !t.map.walk(p)
-                            || t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
+                            || !open(p)
                             || (role == Role::Blockade && p.d(threat) < 100)
-                            || t.map.elevation(p).is_some_and(|z| {
-                                (i32::from(z) - ideal_height).abs() > dx.abs().max(dy.abs())
+                            || t.map.elevation(p).zip(ideal_height).is_some_and(|(z, h)| {
+                                i32::from(z.abs_diff(h)) > dx.abs().max(dy.abs())
                             })
                         {
                             continue;

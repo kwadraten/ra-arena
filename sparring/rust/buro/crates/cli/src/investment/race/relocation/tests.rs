@@ -44,22 +44,34 @@ fn allocate(
                 .knobs;
         }
         let t = Turn { policy, ..*base };
-        let mut p = Production::default();
-        p.observe(&t);
-        let mut nav = Navigation::default();
-        nav.update(&t);
-        let mut a = Activity::default();
-        let mut out = Vec::new();
-        i.prepare(&t, &mut a, &mut out, &p, &mut nav);
-        let mut intel = Intel::read(t.w, t.book, t.policy);
-        Memory::default().observe(t.w, t.map, t.book, &mut intel, t.policy);
-        intel.directive.operation = crate::operations::Commander::default().plan(&t, i, &a);
-        amend(&mut intel.directive.operation);
-        let t = Turn { intel: &intel, ..t };
-        i.plan(&t, &mut a, &mut out, &p, &mut nav);
-        crate::fronts::Commander::default().plan(&t, &mut a);
-        test(&t, i, &mut a);
+        authorize(&t, i, amend, test);
     });
+}
+
+fn authorize(
+    t: &Turn,
+    i: &mut Investment,
+    amend: impl FnOnce(&mut crate::operations::Directive),
+    test: impl FnOnce(&Turn, &mut Investment, &mut Activity),
+) {
+    let mut p = Production::default();
+    p.observe(t);
+    let mut nav = Navigation::default();
+    nav.update(t);
+    let mut a = Activity::default();
+    let mut out = Vec::new();
+    i.prepare(t, &mut a, &mut out, &p, &mut nav);
+    let mut intel = Intel::read(t.w, t.book, t.policy);
+    Memory::default().observe(t.w, t.map, t.book, &mut intel, t.policy);
+    intel.directive.operation = crate::operations::Commander::default().plan(t, i, &a);
+    amend(&mut intel.directive.operation);
+    let t = Turn {
+        intel: &intel,
+        ..*t
+    };
+    i.plan(&t, &mut a, &mut out, &p, &mut nav);
+    crate::fronts::Commander::default().plan(&t, &mut a);
+    test(&t, i, &mut a);
 }
 
 #[test]
@@ -424,3 +436,5 @@ fn a_rendezvous_without_todays_budget_does_not_compete_with_a_building_chain() {
         );
     }
 }
+
+mod observed;

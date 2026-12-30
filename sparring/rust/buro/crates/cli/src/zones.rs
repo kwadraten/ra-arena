@@ -244,7 +244,7 @@ fn assets(t: &Turn, z: &Zone, well: Stats) -> Assets {
         let hit = z.wells.iter().map(|&p| blast(t, well, p, b.code, b.pos));
         a.burns = a.burns.saturating_add(hit.max().unwrap_or(0));
         if ground_gun(t, b.code) && b.hp != Some(0) {
-            let reach = crate::valuation::range(t.book.profile(*b), false) / 256;
+            let reach = crate::valuation::range_cells(t.book.profile(*b), false);
             a.guns += usize::from(z.wells.iter().any(|&p| near(p, b.pos, reach)));
         }
     }
@@ -298,7 +298,7 @@ impl Advice {
             && let Some((wells, front)) = &self.spot
         {
             let s = t.book.get(code, "building", 0, None);
-            let reach = crate::valuation::range(s, false) / 256;
+            let reach = crate::valuation::range_cells(s, false);
             score += pull(wells, *front, at, reach);
         }
         let docks = crate::knowledge::PORT_CODES;
@@ -404,6 +404,44 @@ mod tests {
         assert!(good < pull(&wells, f, Cell(66, 56), 5), "one well only");
         assert!(good < -3_200, "stronger than the pull of the home front");
         assert_eq!(pull(&wells, f, FAR, 5), 0);
+    }
+
+    #[test]
+    fn an_installed_gun_and_a_candidate_cover_the_same_six_cell_ring() {
+        use crate::{
+            geography::Geography, options::Policy, rules::tests::compile, strategic::Intel,
+            tracking::Registry, world::World,
+        };
+        let book = compile(
+            "[BuildingTypes]\n9=TOWER\n10=PUMP\n[TOWER]\nCost=500\nStrength=400\nPrimary=Gun\n[PUMP]\nCapturable=yes\nProduceCashAmount=20\nProduceCashDelay=100\n",
+        );
+        let v = json!({"tick":100,"frame":1600,"rally":[10,10],"units":[],
+            "buildings":[{"id":"well","type":"PUMP","category":"building","x":68,"y":55},
+              {"id":"gun","type":"TOWER","category":"building","x":74,"y":55,"health":100},
+              {"id":"far","type":"TOWER","category":"building","x":68,"y":62,"health":100}],
+            "production":[], "actions":[], "enemies":[], "terrain":[], "neutralBuildings":[],
+            "economy":{"credits":1400,"powerOutput":400,"powerDrain":100}});
+        let w = World::read(&v).unwrap();
+        let ids = Registry::default().advance(&w, &book);
+        let policy = Policy::default();
+        let intel = Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            book: &book,
+            ids: &ids,
+            policy,
+            intel: &intel,
+            map: &Geography::default(),
+        };
+        let mut zones = Zones::default();
+        let mut advice = zones.plan(&t, &mut Vec::new());
+        assert_eq!(advice.report[0]["guns"], 1);
+        advice.need = Some("TOWER".to_owned());
+        advice.spot = Some((set(&[A]), front(A, FAR)));
+        // Isolate reach from the separate expected blast penalty.
+        advice.risks.clear();
+        assert!(advice.bias(&t, "TOWER", Cell(74, 55)) < -3200);
+        assert_eq!(advice.bias(&t, "TOWER", Cell(68, 62)), 0);
     }
 
     #[test]

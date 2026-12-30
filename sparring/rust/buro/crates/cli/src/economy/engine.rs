@@ -410,6 +410,23 @@ mod tests {
                     "long walk under fog"
                 );
             }
+            if step == 4 && !legacy && watch {
+                // Identical scouting can justify training a column only
+                // when the column can walk to its objective.
+                let land = Turn {
+                    policy: crate::options::Policy {
+                        mode: crate::options::MatchMode::Standard,
+                        sealed: false,
+                        ..policy
+                    },
+                    ..t
+                };
+                assert_eq!(
+                    crate::combat::Activity::default().gathering(&land),
+                    if growth == 0 { 42 } else { 0 },
+                    "land {human} {country} {growth}"
+                );
+            }
             response = Some(Response {
                 rate: intel.knowledge.enemies["foe"].recruits,
                 save_for_industry: super::growth(&t),
@@ -427,7 +444,7 @@ mod tests {
             rate: Some(0),
             save_for_industry: true,
             early_crossing: true,
-            gather: 42,
+            gather: 0,
             opposition: Some(20),
         };
         let growing = Response {

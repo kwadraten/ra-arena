@@ -528,3 +528,99 @@ fn armor_clears_an_economic_radiation_field_before_deploy_and_can_cancel() {
         assert!(hazards.is_empty());
     }
 }
+
+fn injuries(case: &str) -> Option<Value> {
+    let extra = match case {
+        "immune" => "\n[E1]\nImmuneToRadiation=yes",
+        "no field" => "\n[Zone]\nRadLevel=0",
+        "no rule" => "\n[Radiation]\nRadSiteWarhead=Missing",
+        _ => "",
+    };
+    let book = book(&format!("{RAD_RULES}\n[E1]\nArmor=none{extra}"));
+    let scene = |i| {
+        let mut view = v("E1", i, true);
+        let mut peer = enemy("E1", "infantry", if case == "outside" { 2 } else { 6 });
+        peer["id"] = json!(format!("other{i}"));
+        view["units"].as_array_mut().unwrap().push(peer);
+        view["enemies"] = json!([enemy("DESO", "infantry", 14)]);
+        view
+    };
+    let before = scene(0);
+    let mut now = scene(if case == "skipped" { 2 } else { 1 });
+    now["units"][0]["health"] = json!(70);
+    now["units"][1]["health"] = json!(85);
+    match case {
+        "ordinary gun" => now["enemies"] = json!([enemy("E1", "infantry", 14)]),
+        "lost" => now["enemies"] = json!([]),
+        "one" => now["units"][1]["health"] = json!(100),
+        "missing" => now["units"][1]["health"] = Value::Null,
+        "off" => now["enemies"][0]["deployed"] = json!(false),
+        "on" => now["enemies"][0]["deployed"] = json!(true),
+        "quiet" => now["enemyProjectiles"] = json!([]),
+        "shell" => now["enemyProjectiles"] = json!([{"x":2560,"y":2560,"z":0}]),
+        _ => {}
+    }
+    let mut reg = Registry::default();
+    reg.advance(&World::read(&before).unwrap(), &book);
+    let w = World::read(&now).unwrap();
+    let ids = reg.advance(&w, &book);
+    let mut map = Geography::default();
+    map.update(&w);
+    let intel = Intel::read(&w, &book, Default::default());
+    let t = Turn {
+        w: &w,
+        ids: &ids,
+        intel: &intel,
+        book: &book,
+        map: &map,
+        policy: Default::default(),
+    };
+    let mut tasks = Activity::default();
+    let first = t.ids.id(w.units[0]);
+    tasks.occupied.insert(first);
+    tasks.authors.insert(first, "combat");
+    let orders = Dispatch::from([(first, Issued::Guard)]);
+    let report = field_audit(&t, &tasks, &orders);
+    assert!(tasks.occupied.contains(&first) && orders[&first] == Issued::Guard);
+    assert!(tasks.events.is_empty() && intel.knowledge.hazards.is_empty());
+    report
+}
+
+#[test]
+fn field_audit_reports_coincident_injuries_without_claiming_a_source_or_actor() {
+    for (case, bit) in [
+        ("absent", Value::Null),
+        ("off", json!(false)),
+        ("on", json!(true)),
+        ("shell", Value::Null),
+        ("quiet", Value::Null),
+    ] {
+        let report = injuries(case).unwrap_or_else(|| panic!("{case}"));
+        assert_eq!(report["deployed"], bit, "{case}");
+        let rows = report["injuries"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{case}");
+        assert_eq!(rows[0]["hp"], json!([100, 70]), "{case}");
+        assert_eq!(rows[0]["orderOwner"], "combat", "{case}");
+        assert_eq!(rows[0]["issued"], "Guard", "{case}");
+        assert_eq!(rows[0]["low"], false, "{case}");
+        let nearby = match case {
+            "shell" => json!(1),
+            "quiet" => json!(0),
+            _ => Value::Null,
+        };
+        assert_eq!(rows[0]["projectiles"], nearby, "{case}");
+    }
+    for case in [
+        "ordinary gun",
+        "one",
+        "missing",
+        "lost",
+        "outside",
+        "immune",
+        "no field",
+        "no rule",
+        "skipped",
+    ] {
+        assert!(injuries(case).is_none(), "{case}");
+    }
+}

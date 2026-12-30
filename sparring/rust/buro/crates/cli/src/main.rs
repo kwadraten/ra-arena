@@ -541,6 +541,7 @@ impl Bot {
             ledger.note(&plan, "tactics");
         }
         mark("income");
+        tasks.assess_drones(&turn, |u, e| self.tactics.drone_free_for(&turn, u, e));
         let capacity = economy::plan(
             &turn,
             &self.investment,
@@ -637,7 +638,8 @@ impl Bot {
             ledger.note(&plan, "fronts");
             self.fronts.trample(&turn, &mut tasks, &mut plan);
             ledger.note(&plan, "fronts");
-            self.fronts.march(&turn, &tasks, &mut plan);
+            self.fronts
+                .march(&turn, &tasks, &mut self.navigation, &mut plan);
             ledger.note(&plan, "fronts");
         } else {
             self.tactics.march(&turn, &tasks, &mut plan);
@@ -657,7 +659,14 @@ impl Bot {
         self.watch.routed(&turn, &plan);
         self.intercept.routed(&turn, &plan);
         mark("routes");
-        let mut orders = r.resolve(&w, plan);
+        // Removing an incomplete pair can admit a different sale or site.
+        // Only the final pass owns costs and reports conflicts.
+        let mut delivery = extension::Delivery::default();
+        let mut orders = r.resolve_by(&w, plan, |trial| {
+            delivery = extension::Delivery::begin(&tasks.deploying.departures);
+            execute::resolve_if(&w, trial, |i| delivery.admit(&turn, i))
+        });
+        tasks.events.extend(delivery.conflicts);
         let verdict = ledger.settle(&w, &orders);
         tasks.authors = ledger.authors(&turn, &verdict);
         let paths = candidates.apply(&turn, &mut orders);
@@ -702,7 +711,7 @@ impl Bot {
             .submitted(&turn, &self.investment, &orders, &mut tasks);
         self.investment
             .submitted(&turn, &tasks, &orders, &dispatched);
-        self.construction.submitted(&turn, &dispatched);
+        self.construction.submitted(&turn, &dispatched, &orders);
         self.salvage.submitted(&turn, &orders);
         self.tactics.submitted(&turn, &orders, &dispatched);
         self.spies.submitted(&turn, &orders, &dispatched);
@@ -725,6 +734,9 @@ impl Bot {
                 data["deployment"] =
                     fronts::Commander::deployment(&turn, &tasks, &dispatched, &verdict);
                 data["proposals"] = serde_json::json!(ledger.census(&verdict));
+                if let Some(report) = posture::field_audit(&turn, &tasks, &dispatched) {
+                    data["fieldAudit"] = report;
+                }
                 data["continuity"] =
                     self.fronts
                         .journey_report(&turn, orders.len(), &dispatched, &paths);
@@ -927,7 +939,7 @@ impl Bot {
                             t.enemy,
                             t.value,
                             t.chain,
-                            t.outage
+                            t.would_cut_power
                         ))
                         .collect::<Vec<_>>()
                 );

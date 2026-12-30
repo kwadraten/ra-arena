@@ -41,7 +41,7 @@ fn a_transfer_must_let_the_yard_turn_before_retrying() {
             if !ready {
                 assert!(orders.is_empty(), "f{frame}: {orders:?}");
             }
-            construction.submitted(t, &crate::execute::dispatched(t, &orders));
+            construction.submitted(t, &crate::execute::dispatched(t, &orders), &orders);
         });
     }
 }
@@ -129,7 +129,8 @@ fn limited_trip(
         old["tick"] = json!(frame / 16);
         old["units"][0]["x"] = json!(x);
         scenario(&old, 100, true, None, |t, _, _, _| {
-            construction.submitted(t, &crate::execute::dispatched(t, &["unpack".into()]));
+            let sent = ["unpack".into()];
+            construction.submitted(t, &crate::execute::dispatched(t, &sent), &sent);
         });
     }
     let mut orders = Vec::new();
@@ -184,7 +185,7 @@ fn limited_trip(
             assert_eq!(a.deploying.reserved(id), before || orders == ["unpack"]);
         }
         let mut later = Activity::default();
-        construction.submitted(t, &crate::execute::dispatched(t, &orders));
+        construction.submitted(t, &crate::execute::dispatched(t, &orders), &orders);
         construction.observe(t, &mut later);
         assert_eq!(later.deploying.turning(id), before || orders == ["unpack"]);
     });
@@ -355,7 +356,7 @@ fn a_finished_gun_waits_for_an_enemy_but_not_where_a_yard_has_just_landed() {
         scenario(&v, 100, true, None, |t, _, a, _| {
             a.landing = landing;
             crate::takeover::Manager::default().plan(t, a, &mut Vec::new());
-            kept = a.reserve;
+            kept = a.reserve.pending();
         });
         kept
     };

@@ -76,11 +76,16 @@ fn project(t: &Turn, m: &Investment, seaborne: bool, tower: Tower) -> Option<(u8
         (239, LINKS.naval)
     } else if n(LINKS.factory) == 0 && (!seaborne || dry || beach_threat(t)) {
         (241, LINKS.factory)
-    } else if n(LINKS.radar) == 0 {
+    } else if n(LINKS.radar) == 0 && in_tree(t, LINKS.radar) {
         (241, LINKS.radar)
     } else if tower == Tower::Buy {
         (251, CONTROL)
-    } else if n(LINKS.factory) > 0 && n(LINKS.lab) == 0 && !seaborne {
+    } else if n(LINKS.factory) > 0
+        && n(LINKS.lab) == 0
+        && !seaborne
+        && in_tree(t, LINKS.lab)
+        && (n(LINKS.radar) > 0 || in_tree(t, LINKS.radar))
+    {
         (growth(241), LINKS.lab)
     } else if mines < 3 && w.frame < 15_000 && cash >= 1200 {
         (growth(237), LINKS.refinery)
@@ -100,7 +105,7 @@ fn project(t: &Turn, m: &Investment, seaborne: bool, tower: Tower) -> Option<(u8
 
 /// One list for starts, permissions and queue priority. A request still
 /// needs the scheduler's legal offer, credit and available production lane.
-pub(super) fn procurement(t: &Turn, m: &Investment) -> Procurement {
+pub(super) fn procurement(t: &Turn, m: &Investment, report: &Assessment) -> Procurement {
     let mut plan = Procurement::default();
     let sea = t.policy.maritime();
     let w = t.w;
@@ -112,6 +117,8 @@ pub(super) fn procurement(t: &Turn, m: &Investment) -> Procurement {
         Tower::None
     } else if crate::takeover::ready(t) == Some(CONTROL) {
         Tower::Ready
+    } else if !in_tree(t, CONTROL) || n(LINKS.radar) == 0 && !in_tree(t, LINKS.radar) {
+        Tower::None
     } else {
         Tower::Buy
     };
@@ -189,12 +196,65 @@ pub(super) fn procurement(t: &Turn, m: &Investment) -> Procurement {
             && n("VIRUS") < 2
         {
             plan.ask("VIRUS", 248, 5);
+        } else if radar && n("VIRUS") == 0 {
+            report.shore_recruit(t, LINKS, "VIRUS", &mut plan);
         }
     } else {
         for code in armor::ranged_recruits() {
             plan.admit(code, 5);
         }
-        let hunter = kennel::wanted(t);
+        // Captured lanes can supply a different main gun.
+        for &code in TANK {
+            plan.admit(code, 5);
+        }
+        let laboratory =
+            n(LINKS.lab) > 0 || in_tree(t, LINKS.lab) && (radar || in_tree(t, LINKS.radar));
+        let air = laboratory && in_tree(t, "DISK") && report.airspace(t).admits("DISK");
+        let control = laboratory && in_tree(t, "MIND");
+        // A future lab cannot cover an exposed factory. A real tank quote
+        // keeps a ground option open while advanced units are still locked
+        // or their prerequisites have just been lost.
+        let offered = |code: &str| {
+            w.offers
+                .iter()
+                .any(|o| o["kind"] == "produce" && o["type"] == code)
+        };
+        // Support a line we have or can buy, or meet an independent
+        // threat. A car offered alone is no reason to spend the next
+        // crew's wages. A specific escort order is admitted below.
+        if w.count(TANK) > 0
+            || w.offers
+                .iter()
+                .any(|o| o["kind"] == "produce" && TANK.contains(&text(o, "type")))
+            || report.air_threat(t)
+            || counter::screening(t)
+            || Assessment::anti_air_gap(t)
+        {
+            for code in kennel::cars() {
+                plan.admit(code, 5);
+            }
+        }
+        let exposed = (column || m.imminent || crate::campaign::rushing(t))
+            && w.count(TANK) == 0
+            && offered(LINKS.tank)
+            && !(control && offered("MIND") || air && offered("DISK"));
+        let need_line = exposed
+            || if column {
+                !control || !air && n("MIND") > 0
+            } else {
+                !air
+            };
+        if n(LINKS.factory) > 0 && need_line && in_tree(t, LINKS.tank) {
+            // Counter infantry and aircraft through the normal higher
+            // priority requests. Tanks answer the enemy's armour first.
+            let priority = if exposed || column && w.count(TANK) == 0 {
+                247
+            } else {
+                229
+            };
+            plan.ask(LINKS.tank, priority, 5);
+        }
+        let hunter = report.escort(t).wanted();
         if let Some(code) = hunter {
             plan.admit(code, 5);
         }
@@ -225,9 +285,9 @@ pub(super) fn procurement(t: &Turn, m: &Investment) -> Procurement {
             // the barracks. Count captured tanks as soon as they appear.
             if column && w.count(TANK) == 0 && w.count(&["MIND", "YURI"]) > 0 {
                 plan.ask(LINKS.tank, 249, 7);
-            } else if column && n("MIND") == 0 {
+            } else if column && control && n("MIND") == 0 {
                 plan.ask("MIND", 247, 5);
-            } else if n("DISK") < 8 {
+            } else if air && n("DISK") < 8 {
                 plan.ask("DISK", 247, 5);
             }
         }
@@ -243,7 +303,11 @@ pub(super) fn procurement(t: &Turn, m: &Investment) -> Procurement {
         .iter()
         .filter(|e| e.enemy && TANK.contains(&e.object.code) && e.center().d(w.home) < 40 * 40)
         .count();
-    if radar && (tanks > 0 || column && n("DISK") >= 2) && n("YURI") < (tanks + 1).clamp(2, 7) {
+    if radar
+        && in_tree(t, "YURI")
+        && (tanks > 0 || column && n("DISK") >= 2)
+        && n("YURI") < (tanks + 1).clamp(2, 7)
+    {
         plan.ask("YURI", 248, if m.imminent { 10 } else { 5 });
     }
     if n(LINKS.factory) > 0 && local("DRON") > 0 && n("YTNK") < 3 {

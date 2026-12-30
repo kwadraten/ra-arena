@@ -1,4 +1,36 @@
 use super::*;
+#[test]
+fn a_sparse_column_needs_ammunition_and_time_to_join() {
+    let lead = Salvo {
+        arrive: 8,
+        damage: 40,
+        reload: 32,
+    };
+    let late = Salvo {
+        arrive: 85,
+        damage: 70,
+        reload: 64,
+    };
+    // The leader can hit at 8 and 40, and only two additional gun cycles or
+    // the other tank arriving at 85 could finish 150 HP.
+    let short = [(lead, 2), (late, 1)];
+    assert_eq!(first_breach(&short, 150, 0, 96), Some(96));
+    assert_eq!(first_breach(&short, 150, 0, 95), None);
+    assert_eq!(first_breach(&short, 151, 0, 2400), None);
+    assert_eq!(first_breach(&short, 150, 80, 128), Some(112));
+    assert_eq!(first_breach(&[(lead, 4)], 150, 0, 112), Some(112));
+    assert_eq!(first_breach(&[(lead, 0)], 1, 0, 2400), None);
+    assert_eq!(first_breach(&[], 1, 0, 2400), None);
+    assert_eq!(first_breach(&[(lead, 1); 49], 1, 0, 2400), None);
+    assert_eq!(first_breach(&[(lead, 1); 48], 1, 0, 16), Some(16));
+    assert_eq!(first_breach(&short, 0, 0, 2400), None);
+    assert_eq!(first_breach(&short, 1, 2400, 800), None);
+    assert_eq!(
+        first_breach(&[(Salvo { reload: 0, ..lead }, 10)], 1, 0, 32),
+        None
+    );
+    assert_eq!(first_breach(&short, 150, 0, 96), Some(96));
+}
 fn one(hp: u32, damage: u32) -> Site {
     Site {
         hp,

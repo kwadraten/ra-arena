@@ -116,13 +116,27 @@ pub(super) fn scheduled(t: &Turn, a: &Activity, goal: Cell) -> Option<Site> {
 }
 
 impl Site {
-    pub(super) fn active(self, t: &Turn, a: &Activity) -> bool {
-        if queued(t, self.code) {
+    pub(super) fn active(self, t: &Turn, a: &Activity, offered: bool) -> bool {
+        let Some((bridge, at)) = self.delivery.and_then(|d| d.via) else {
+            return queued(t, self.code);
+        };
+        if offered {
             return true;
         }
-        let Some((bridge, at)) = self.delivery.and_then(|d| d.via) else {
+        if a.retiring.contains(&at) {
             return false;
-        };
+        }
+        // A paid dock alone cannot replace a lost provider.
+        if t.w
+            .bases
+            .iter()
+            .any(|b| b.code == bridge && b.pos == at && b.hp.is_some_and(|hp| hp > 0))
+        {
+            return queued(t, self.code)
+                || a.extension
+                    .request
+                    .is_some_and(|(_, code)| code == self.code);
+        }
         if queued(t, bridge) {
             return !t
                 .w
@@ -133,10 +147,7 @@ impl Site {
                     o["kind"] == "place" && o["type"] == bridge && Cell::at(o) == Some(at)
                 });
         }
-        t.w.bases.iter().any(|b| b.code == bridge && b.pos == at)
-            && a.extension
-                .request
-                .is_some_and(|(_, code)| code == self.code)
+        false
     }
 
     pub(super) fn continues(self, id: Actor) -> bool {

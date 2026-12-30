@@ -1065,3 +1065,115 @@ fn robot_pressure_keeps_a_pair_of_torpedoes_by_the_launch_slip() {
     v["robot"] = json!(false);
     assert_eq!(orders(&v, false).len(), 4);
 }
+
+#[test]
+fn a_patrol_uses_the_other_live_offer_when_the_closest_swimmer_is_not_targetable() {
+    let mut v = scene();
+    v["units"] = json!([vessel("h", "HYD", 10)]);
+    v["enemies"] = json!([
+        {"id":"a","type":"GHOST","category":"infantry","x":12,"y":10,"health":100},
+        {"id":"b","type":"GHOST","category":"infantry","x":14,"y":10,"health":100}
+    ]);
+    let attack =
+        |id: &str| json!({"kind":"attack","unit":"h","target":id,"id":format!("hit-{id}")});
+    v["actions"] = json!([attack("b")]);
+    assert_eq!(orders(&v, false), ["hit-b"]);
+    assert!(orders(&v, true).is_empty());
+    v["actions"] = json!([attack("b"), attack("a")]);
+    assert_eq!(orders(&v, false), ["hit-a"]);
+    v["enemies"][0]["health"] = json!(0);
+    assert_eq!(orders(&v, false), ["hit-b"]);
+    v["enemies"][1]["x"] = json!(45);
+    assert!(orders(&v, false).iter().all(|o| !o.starts_with("hit-")));
+}
+
+#[test]
+fn a_home_submarine_can_fire_at_a_ferry_when_its_first_choice_is_unavailable() {
+    let mut v = scene();
+    v["units"] = json!([vessel("s", "SUB", 11)]);
+    v["enemies"] = json!([vessel("first", "SUB", 14), vessel("boat", "SAPC", 15)]);
+    let shot = |id: &str| json!({"id":format!("fire-{id}"),"kind":"attack","unit":"s","target":id});
+    v["actions"] = json!([shot("boat")]);
+    assert_eq!(orders(&v, false), ["fire-boat"]);
+    v["actions"] = json!([shot("boat"), shot("first")]);
+    assert_eq!(orders(&v, false), ["fire-first"]);
+    v["actions"] = json!([shot("boat")]);
+    for (x, occupants) in [(15, 0), (19, 2)] {
+        v["enemies"][1]["x"] = json!(x);
+        v["enemies"][1]["occupants"] = json!(occupants);
+        assert!(!orders(&v, false).iter().any(|o| o == "fire-boat"), "x={x}");
+    }
+}
+
+#[test]
+fn a_missing_sentry_offer_does_not_silence_the_home_barracks_during_a_landing() {
+    let mut v = scene();
+    v["players"][1]["country"] = json!("French");
+    v["enemies"] =
+        json!([{"id":"invader","type":"E2","category":"infantry","x":7,"y":9,"health":100}]);
+    let status = |v: &Value| {
+        check(v, &[], |t| {
+            let m = Investment::default();
+            let report = Assessment::default();
+            let jobs = report.requests(t, &m);
+            let n = jobs.iter().filter(|(_, code)| code == "E2").count();
+            (n, harbour::keeps(t, &m, &report, "E2"))
+        })
+    };
+    assert_eq!(status(&v), (0, false), "no offer");
+    v["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"train","kind":"produce","category":"infantry","type":"E2"}));
+    assert_eq!(status(&v), (1, true), "the naval patrol has no land shot");
+    assert!(!check(&v, &["--ablate", "beach-watch"], |t| {
+        super::procurement(t, 0, &Assessment::default()).keeps("E2")
+    }));
+    v["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"laser","kind":"produce","category":"defense","type":"NALASR"}));
+    assert_eq!(
+        status(&v),
+        (0, false),
+        "a working sentry request still has precedence"
+    );
+    v["actions"].as_array_mut().unwrap().pop();
+    v["production"] = json!([{"category":"infantry","state":"queued","type":"E2","queued":1}]);
+    assert_eq!(status(&v), (0, true), "the next man is already in line");
+    v["production"] = json!([]);
+    v["buildings"][3]["x"] = json!(70);
+    assert_eq!(status(&v), (0, false), "only an overseas exit");
+    v["buildings"][3]["x"] = json!(8);
+    v["enemies"][0]["x"] = json!(65);
+    assert_eq!(status(&v), (0, false), "the invader is gone");
+    v["enemies"][0]["x"] = json!(7);
+    assert_eq!(status(&v), (1, true), "another landing");
+}
+
+#[test]
+fn a_ship_reserved_before_the_patrol_cannot_be_taken_by_the_pack() {
+    use crate::fronts::{Assignment, Role};
+    let mut v = scene();
+    v["units"] = json!([vessel("s", "SUB", 12)]);
+    v["units"][0]["category"] = json!("naval");
+    v["enemies"] = json!([vessel("boat", "SAPC", 15)]);
+    v["actions"] = json!([{"id":"fire","kind":"attack","unit":"s","target":"boat"}]);
+    let run = |taken| {
+        check(&v, &[], |t| {
+            let mut a = Activity::default();
+            let id = t.ids.id(t.w.units[0]);
+            if taken {
+                a.assignments
+                    .insert(id, Assignment::new(Role::Intercept, Cell(10, 10), 0, 0));
+            }
+            let mut out = vec![];
+            AirSea::default().plan(t, &mut a, &mut out);
+            assert_eq!(a.occupied.contains(&id), !taken);
+            execute::resolve(t.w, out)
+        })
+    };
+    assert_eq!(run(false), ["fire"]);
+    assert!(run(true).is_empty());
+    assert_eq!(run(false), ["fire"]);
+}

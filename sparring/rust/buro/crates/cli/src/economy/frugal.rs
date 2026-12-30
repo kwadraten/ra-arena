@@ -84,14 +84,14 @@ pub(super) fn factory_weight(t: &Turn, m: &Investment, code: &str) -> Option<i32
     }
 }
 
-fn saves_for_factory(t: &Turn, m: &Investment, code: &str) -> bool {
+fn saves_for_factory(t: &Turn, m: &Investment, r: &Request) -> bool {
     if m.selling || m.imminent || t.w.cash.is_none_or(|c| c >= EQUIP) || !column(t) {
         return false;
     }
     let tanks = t.w.count(&["HTNK"]);
     let safe = t.intel.directive.local_pressure == 0;
-    match code {
-        "DOG" => safe && t.w.count(SCOUT) > 0,
+    match r.code.as_str() {
+        "DOG" => r.scout != crate::fronts::ScoutBid::Vacancy && safe && t.w.count(SCOUT) > 0,
         "E2" => safe && t.w.count(BASIC_INFANTRY_CODES) >= 3,
         "SHK" => crew_ready(t),
         "HARV" => m.active >= 5 && tanks < 6,
@@ -103,7 +103,7 @@ fn saves_for_factory(t: &Turn, m: &Investment, code: &str) -> bool {
                 && count_kind(t.w, t.book, Kind::Refinery) >= 2
                 && t.w.cash.is_some_and(|c| c < 3500)
         }
-        "NALASR" => safe && m.landing_gun() != Some(code) && tanks < 4,
+        code @ "NALASR" => safe && m.landing_gun() != Some(code) && tanks < 4,
         "NARADR" | "NADEPT" => {
             safe && tanks < 4
                 && t.intel
@@ -219,10 +219,11 @@ fn usual(t: &Turn) -> bool {
 }
 
 /// Purchases that wait for the news.
-pub(super) fn defers(t: &Turn, m: &Investment, code: &str) -> bool {
-    if saves_for_factory(t, m, code) {
+pub(super) fn defers(t: &Turn, m: &Investment, r: &Request) -> bool {
+    if saves_for_factory(t, m, r) {
         return true;
     }
+    let code = r.code.as_str();
     let man = BASIC_INFANTRY_CODES.contains(&code);
     let gun = t.w.offers.iter().any(|a| {
         a["kind"] == "produce" && text(a, "type") == code && text(a, "category") == "defense"
@@ -365,7 +366,11 @@ mod tests {
             };
             let mut m = Investment::default();
             m.active = 1;
-            assert_eq!(defers(&t, &m, "E1"), save, "{name} infantry");
+            assert_eq!(
+                defers(&t, &m, &Request::from_pair((220, "E1"))),
+                save,
+                "{name} infantry"
+            );
             assert_eq!(
                 worker(&t, &m, &Production::default()),
                 save,
@@ -377,10 +382,16 @@ mod tests {
                 "{name} queue"
             );
             assert_eq!(Activity::default().gathering(&t) == 0, save, "{name} wave");
-            assert!(!defers(&t, &m, "GGI"), "{name} anti-armor squad");
+            assert!(
+                !defers(&t, &m, &Request::from_pair((220, "GGI"))),
+                "{name} anti-armor squad"
+            );
             m.imminent = true;
             assert_eq!(factory_weight(&t, &m, "CMIN"), None, "{name} emergency");
-            assert!(!defers(&t, &m, "E1"), "{name} emergency");
+            assert!(
+                !defers(&t, &m, &Request::from_pair((220, "E1"))),
+                "{name} emergency"
+            );
             m.imminent = false;
             m.active = HANDS;
             assert!(!worker(&t, &m, &Production::default()), "{name} staffed");
@@ -450,7 +461,7 @@ mod tests {
             assert!(!calm(&t), "no news after the ordinary deadline");
             for code in ["DOG", "E2", "NALASR"] {
                 assert_eq!(
-                    defers(&t, &m, code),
+                    defers(&t, &m, &Request::from_pair((220, code))),
                     save,
                     "{ablate:?}, {cash}, {imminent}, {code}"
                 );
@@ -552,18 +563,28 @@ mod tests {
                 active.then_some(12),
                 "{name}"
             );
-            assert!(!defers(&t, &m, "HARV"), "{name} worker missing");
+            assert!(
+                !defers(&t, &m, &Request::from_pair((220, "HARV"))),
+                "{name} worker missing"
+            );
             m.active = 5;
             assert_eq!(factory_weight(&t, &m, "HARV"), None, "{name} staffed");
-            assert_eq!(defers(&t, &m, "HARV"), active, "{name} excess");
+            assert_eq!(
+                defers(&t, &m, &Request::from_pair((220, "HARV"))),
+                active,
+                "{name} excess"
+            );
             for imminent in [false, true, false] {
                 m.imminent = imminent;
                 assert_eq!(
-                    defers(&t, &m, "SHK"),
+                    defers(&t, &m, &Request::from_pair((220, "SHK"))),
                     active && !imminent,
                     "{name} imminent {imminent}"
                 );
-                assert!(!defers(&t, &m, "HTNK"), "{name}");
+                assert!(
+                    !defers(&t, &m, &Request::from_pair((220, "HTNK"))),
+                    "{name}"
+                );
             }
         }
     }
