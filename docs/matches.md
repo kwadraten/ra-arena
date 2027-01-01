@@ -198,6 +198,8 @@ loadSeconds + ceil(G + S × (N × botCpuMs / 1000 + botCpuBankSeconds))
 
 内置 AI 不计入 S，未启用储备时按 0 秒算。正式赛和天梯固定 `loadSeconds=45`，禁止手工覆盖 `matchSeconds`。按默认时钟，两名外部选手在 60,000 帧和 108,000 帧的整局保护上限分别为 7,439 和 13,305 秒。对局达到帧数上限会正常结算。整局墙钟耗尽则记录 `timingFault=match_wall`，该局不计排名。
 
+赛后重演验证和 `--review` 复盘另行计时，每次上限为 `max(600, 45 + ceil(2 × 实际对局帧数 / 45))` 秒。重演不调用选手程序，也不会为选手增加可用时间。需要重演验证的比赛必须通过校验才能计分，验证超时不归因于任一选手。
+
 `manifest.json` 登记有效限制、后端和指纹等；`results.jsonl` 每轮记录状态、各席、帧数、`gameTimeFrames`、`gameTimeSeconds` 及 `botWorkers`（按席的外部 bot 工作进程类型）。无效轮次不计分。`standings.json` 是本次运行的胜/和/负（3/1/0）统计，不等同[统一 Elo](evaluation.md)。超时、预算弃权和正常结束须区分；统计的提交指令次数不等于实际入队或产生效果。完整 VERA 回放可校验，提前终止可能不生成完整回放。
 
 ## 外部房间目录预检

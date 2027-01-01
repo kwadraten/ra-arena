@@ -1348,6 +1348,11 @@ internal static class SelfTest
             vera.Limits(ladder with { MaxFrames = 60001 }, clock, 2).MatchSeconds == 7440 &&
             vera.Limits(ladder with { MaxFrames = 108000 }, clock, 2).MatchSeconds == 13305,
             "allow each sequential external seat, its reserve, and the engine");
+        Require(TimingSettings.VeraReplaySeconds(4500) == 600 &&
+            TimingSettings.VeraReplaySeconds(22434) == 1043 &&
+            TimingSettings.VeraReplaySeconds(60000) == 2712 &&
+            TimingSettings.VeraReplaySeconds(108000) == 4845,
+            "review and verification have their own deadline based on played frames");
         Require(vera.Limits(ladder with { MatchSeconds = 9 }, clock, 2).MatchSeconds == 9 &&
             vera.Limits(ladder, clock with { Mode = "realtime" }, 2).MatchSeconds == 4045 &&
             vera.Limits(ladder, clock with { NoCpuLimit = true }, 2).MatchSeconds == 4045 &&

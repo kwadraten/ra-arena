@@ -164,7 +164,7 @@ internal static class Program
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
                                    ArgumentException or InvalidOperationException or JsonException or
-                                   InvalidDataException or System.ComponentModel.Win32Exception or
+                                   InvalidDataException or TimeoutException or System.ComponentModel.Win32Exception or
                                     PlatformNotSupportedException or BotFault or KeyNotFoundException or FormatException)
         {
             Console.Error.WriteLine($"Arena: {ex.Message}");

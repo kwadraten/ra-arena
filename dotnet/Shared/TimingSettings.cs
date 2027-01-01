@@ -23,6 +23,11 @@ internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuB
     // reserve a bot cannot spend the entire bank in one decision.
     internal static readonly TimingSettings Competition = Standard(800, 30, MaxStepMs);
 
+    // A verifier replays the frames actually played, with no bot workers.
+    // Do not charge this against the time left when the last seat replied.
+    internal static int VeraReplaySeconds(int playedFrames) =>
+        Math.Max(600, LoadSeconds + (int)Math.Ceiling(2.0 * playedFrames / VeraFps));
+
     // VERA waits for the external replies in sequence. A full legal budget
     // for both players must leave time to advance the engine as well.
     internal int VeraMatchSeconds(int frames, int externalSeats, int interval = IntervalFrames,

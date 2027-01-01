@@ -414,10 +414,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 if (process.ExitCode != 0 || (testHost is null && !File.Exists(replay)))
                     return result with { Result = new("invalid", null, "VERA host did not complete; see engine stderr log"),
                         NativeBrutalVerified = false, NativeAiProof = null };
+                wall.Token.ThrowIfCancellationRequested();
                 if (cfg.Defense is not null && result.Result.Decision is { } decision)
-                    await VerifyReplayAsync(config, replay, result, decision, wall.Token);
+                    await VerifyReplayAsync(config, replay, result, decision, ct);
                 if (cfg.MixedRules is not null || cfg.LandRush || cfg.UnverifiedObjective && result.Result.Status == "invalid")
-                    await VerifyReplayAsync(config, replay, result, null, wall.Token, cfg.UnverifiedObjective);
+                    await VerifyReplayAsync(config, replay, result, null, ct, cfg.UnverifiedObjective);
                 replayComplete = true;
                 return result;
             }
@@ -462,9 +463,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         string replay = Path.Combine(output, "replays", name + ".json");
         string config = Path.Combine(output, "engine", name + ".json");
         string snapshots = Path.Combine(output, "engine", name + ".snapshots.jsonl");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromMinutes(10));
-        await VerifyReplayAsync(config, replay, result, result.Result.Decision, timeout.Token, snapshots: snapshots);
+        await VerifyReplayAsync(config, replay, result, result.Result.Decision, ct, snapshots: snapshots);
         ReviewCommand.Publish(output, round, result, replay, snapshots, Path.Combine(output, "engine", name + ".orders.jsonl"));
     }
 
@@ -481,11 +480,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         }
         info.RedirectStandardError = true;
         using var verifier = Process.Start(info) ?? throw new InvalidDataException("Replay verifier did not start");
-        var errors = verifier.StandardError.ReadToEndAsync(ct);
-        var output = verifier.StandardOutput.ReadToEndAsync(ct);
+        using var verification = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        int seconds = TimingSettings.VeraReplaySeconds(result.GameTimeFrames);
+        verification.CancelAfter(TimeSpan.FromSeconds(seconds));
+        var errors = verifier.StandardError.ReadToEndAsync(verification.Token);
+        var output = verifier.StandardOutput.ReadToEndAsync(verification.Token);
         try
         {
-            await verifier.WaitForExitAsync(ct);
+            await verifier.WaitForExitAsync(verification.Token);
             if (verifier.ExitCode != 0)
                 throw new InvalidDataException($"Replay failed verification: {(await errors).Trim()}");
             string[] lines = (await output).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
@@ -505,6 +507,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 unverified && stock.Reason != result.Result.Reason ||
                 stock.Status != result.Result.Status || !stock.Winners.SequenceEqual(result.Result.WinningSeats))
                 throw new InvalidDataException("Replay and live result disagree");
+        }
+        catch (OperationCanceledException) when (verification.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"VERA replay verification exceeded {seconds} seconds");
         }
         finally { Stop(verifier); }
     }
