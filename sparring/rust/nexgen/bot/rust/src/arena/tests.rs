@@ -62,7 +62,35 @@ fn seat() -> Value {
       "exploredTerrain":[{"x":2,"y":9,"cells":"ggg"}]})
 }
 fn state<'a>(v: &'a Value, c: &Catalog, t: &mut Track) -> (GameState, view::Seen<'a>) {
-    t.frame(v, c, 9, 10000, 10).unwrap()
+    t.frame(v, &packet(v.clone()).terrain, c, 9, 10000, 10)
+        .unwrap()
+}
+#[test]
+fn visible_tile_decoder_preserves_unknowns_and_nonterrain_payloads() {
+    let mut view = seat();
+    view["matchInfo"] = json!({"map":{"sourceSha256":"0123"},"version":u64::MAX});
+    view["terrain"] = json!([
+        {"x":2,"y":3,"kind":4,"height":null,"bridgeDeck":1,"ore":null,"zones":[1,2]},
+        {"x":3,"y":3,"kind":0,"height":7,"gems":true,"passable":9,
+        "siteFlags":1048576,"obstructed":false,"ore":0}
+    ]);
+    let p: Packet = serde_json::from_str(&view.to_string()).unwrap();
+    view.as_object_mut().unwrap().remove("terrain");
+    assert_eq!(p.data, view);
+    assert_eq!(p.terrain.len(), 2);
+    let a = &p.terrain[0];
+    let b = &p.terrain[1];
+    assert_eq!((a.height, a.ore, a.obstructed), (None, None, None));
+    assert_eq!((a.x, a.y, a.kind, a.bridge_deck), (2, 3, 4, Some(1)));
+    assert_eq!(
+        (b.ore, b.obstructed, b.gems),
+        (Some(0), Some(false), Some(true))
+    );
+    assert_eq!(
+        (b.height, b.passable, b.site_flags),
+        (Some(7), Some(9), Some(1 << 20))
+    );
+    assert!(packet(view).terrain.is_empty());
 }
 #[test]
 fn visible_facts_override_static_tiles() {
@@ -76,8 +104,10 @@ fn visible_facts_override_static_tiles() {
     t.minerals.insert((20, 12), (350, true));
     t.minerals.insert((21, 12), (150, false));
     t.update(
-        &json!({"terrain":[{"x":20,"y":12,"ore":0,"kind":0,"height":1,"siteFlags":256},
+        &packet(
+            json!({"terrain":[{"x":20,"y":12,"ore":0,"kind":0,"height":1,"siteFlags":256},
         {"x":22,"y":12,"ore":0,"kind":0,"siteFlags":131328,"obstructed":true}]}),
+        ),
         &fixture(),
         &GameState::default(),
     )
@@ -172,6 +202,26 @@ fn static_terrain_cannot_authorize_a_placement() {
     assert!(!io.submit(place(6), "not ready yet"));
 }
 #[test]
+fn scout_production_sees_only_current_offers() {
+    let c = fixture();
+    let mut tr = Track::default();
+    let t = Terrain::default();
+    let mut v = seat();
+    for granted in [true, false] {
+        if !granted {
+            v["actions"] = json!([]);
+        }
+        let (s, seen) = state(&v, &c, &mut tr);
+        let ix = s.objects.iter().map(|o| (o.pointer_self, o)).collect();
+        let io = Io::new(&v, &c, &t, &ix, &seen, false);
+        assert_eq!(io.can_produce("E2"), granted);
+        assert!(!io.can_produce("HTNK"));
+        assert!(!io.can_produce("unknown"));
+        assert!(io.ids.is_empty());
+    }
+}
+
+#[test]
 fn alias_rebinding_loss_and_no_hidden_targets() {
     let mut v = seat();
     let c = fixture();
@@ -261,6 +311,41 @@ fn public_starts_are_not_a_roster() {
     a.starts.swap_remove(1);
     a.resolve_starts(&mut tr.starts, &gs, &c);
     assert_eq!(tr.starts[&2], (70, 21));
+}
+
+#[test]
+fn an_early_yard_can_correct_a_custom_draw_but_a_late_move_cannot_rewrite_history() {
+    let a = PublicMap {
+        starts: vec![(6, 5), (62, 72), (70, 21)],
+        pairs: vec![((6, 5), (70, 21))],
+        ..Default::default()
+    };
+    let mut c = fixture();
+    let mut tr = Track::default();
+    let mut v = seat();
+    v["units"][0]["x"] = json!(40);
+    v["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"m","x":6,"y":5,"type":"SMCV","health":100}));
+    let (mut gs, seen) = state(&v, &c, &mut tr);
+    a.resolve_starts(&mut tr.starts, &gs, &c);
+    assert_eq!(tr.starts[&OWN], (6, 5));
+    assert_eq!(tr.starts[&2], (70, 21));
+    assert_eq!(seen.id.len(), 2);
+    assert_eq!(gs.objects.len(), 2);
+    c.names.insert(TY, "YACNST".into());
+    let mut yard = gs.objects[0].clone();
+    yard.pointer_house = 2;
+    yard.pointer_technotypeclass = TY;
+    yard.coordinates = Some(view::loc((62, 72)));
+    gs.objects.push(yard);
+    a.resolve_starts(&mut tr.starts, &gs, &c);
+    assert_eq!(tr.starts[&2], (62, 72));
+    gs.current_frame = 8000;
+    gs.objects[2].coordinates = Some(view::loc((70, 21)));
+    a.resolve_starts(&mut tr.starts, &gs, &c);
+    assert_eq!(tr.starts[&2], (62, 72));
 }
 
 #[test]
@@ -363,6 +448,80 @@ fn known_passengers_keep_identity_but_cannot_issue_orders() {
     assert_eq!(gs.objects[1].transporter, 0);
     assert_eq!(s.id["u17"], id);
     assert_eq!(gs.objects[0].current_weapon_number, 0);
+}
+
+#[test]
+fn job_receipt_distinguishes_the_delivery_from_a_clone_and_identical_next_job() {
+    let c = fixture();
+    let mut tr = Track::default();
+    let mut v = seat();
+    v["production"] = json!([{"category":"infantry","state":"building","type":"E2","progress":12}]);
+    v["identityEvents"] = json!([{"kind":"snapshot","frame":272}]);
+    v["productionJobs"] = json!([
+        {"category":"infantry","type":"E2","state":"building","jobId":"j1","products":[]},
+        {"category":"infantry","type":"E2","state":"queued","jobId":"j2","products":[]}
+    ]);
+    let pending = state(&v, &c, &mut tr).0.factories[0].object;
+    v["identityEvents"] = json!([{"kind":"interval","frame":272}]);
+    v["tick"] = json!(18);
+    v["frame"] = json!(288);
+    v["production"][0]["progress"] = json!(5);
+    assert_eq!(state(&v, &c, &mut tr).0.factories[0].object, pending);
+    v["identityEvents"][0]["frame"] = json!(288);
+    v["tick"] = json!(19);
+    v["frame"] = json!(304);
+    v["productionJobs"][0]["state"] = json!("released");
+    v["productionJobs"][0]["products"] = json!(["u81"]);
+    v["productionJobs"][1]["state"] = json!("building");
+    v["units"] = json!([
+        {"id":"u80","type":"E2","x":6,"y":6,"health":100},
+        {"id":"u81","type":"E2","x":7,"y":6,"health":100}
+    ]);
+    let (s, seen) = state(&v, &c, &mut tr);
+    assert_eq!(seen.id["u81"], pending);
+    assert_ne!(seen.id["u80"], pending);
+    assert_ne!(s.factories[0].object, pending);
+}
+
+#[test]
+fn job_gaps_interruptions_and_missing_products_do_not_authorize_guessing() {
+    let c = fixture();
+    for scenario in [
+        "gap",
+        "skipped",
+        "cancelled",
+        "interrupted",
+        "empty",
+        "other",
+        "absent",
+    ] {
+        let mut tr = Track::default();
+        let mut v = seat();
+        v["production"] =
+            json!([{"category":"infantry","state":"building","type":"E2","progress":90}]);
+        v["identityEvents"] = json!([{"kind":"snapshot","frame":272}]);
+        v["productionJobs"] = json!([{"category":"infantry","type":"E2","state":"building","jobId":"j1","products":[]}]);
+        let pending = state(&v, &c, &mut tr).0.factories[0].object;
+        v["tick"] = json!(18);
+        v["frame"] = json!(288);
+        v["identityEvents"] = json!([{"kind":"interval","frame":272}]);
+        v["production"] = json!([]);
+        v["units"] = json!([{"id":"u80","type":"E2","x":6,"y":6,"health":100}]);
+        v["productionJobs"][0]["state"] = json!("released");
+        v["productionJobs"][0]["products"] = json!(["u80"]);
+        match scenario {
+            "gap" => v["identityEvents"][0]["kind"] = json!("gap"),
+            "skipped" => v["tick"] = json!(19),
+            "cancelled" | "interrupted" => {
+                v["productionJobs"][0]["state"] = json!(scenario);
+                v["productionJobs"][0]["products"] = json!([]);
+            }
+            "empty" => v["productionJobs"][0]["products"] = json!([]),
+            "other" => v["productionJobs"][0]["jobId"] = json!("j2"),
+            _ => v["productionJobs"] = Value::Null,
+        }
+        assert_ne!(state(&v, &c, &mut tr).1.id["u80"], pending, "{scenario}");
+    }
 }
 
 #[test]

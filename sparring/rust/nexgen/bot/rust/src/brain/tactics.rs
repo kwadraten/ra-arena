@@ -166,6 +166,14 @@ impl Brain {
         }
         p.orders.push(q);
     }
+    fn reserved_unit(&self, w: &World, f: u32, o: &Object) -> bool {
+        self.reaction.owns(o) || self.external.contains_key(&(o.pointer_self, o.unique_id))
+            || self.operations.claimed(o, f) || w.mcv(w.name(o))
+    }
+    pub(crate) fn scout_available(&self, s: &Snap, o: &Object) -> bool {
+        live(o) && !o.deployed && !fire::order_locked(s, o) && !self.exits.claimed(o)
+            && !self.reserved_unit(s.w, s.s.current_frame, o)
+    }
     pub(super) fn tactics(&mut self, v: &View, p: &mut Plan,registered:&[u32]) {
         let w = v.w;
         let cfg = &v.books.cfg.tactical;
@@ -183,10 +191,21 @@ impl Brain {
         let born=self.deliveries.emerging(v);
         self.exits.inspect_arrivals(v,p,&self.external,&self.operations,&born);
         for o in &v.own {if self.exits.claimed(o){p.cancel_moves.push(o.pointer_self);}}
-        p.reserved=v.own.iter().filter(|o|self.reaction.owns(o)||self.external.contains_key(&(o.pointer_self,o.unique_id))||self.operations.claimed(o,v.f)||
-            w.mcv(w.name(o)))
+        p.reserved=v.own.iter().filter(|o|self.reserved_unit(w,v.f,o))
             .map(|o|o.pointer_self).collect();
         p.reserved.extend(p.orders.iter().filter(|q|q.op==7).map(|q|q.actor));
+        if let Some(ScoutTask::Move {actor, serial, goal, urgent}) = v.snap.scout {
+            if let Some(&u) = v.snap.index.get(&actor).filter(|o| o.unique_id == serial
+                && o.pointer_house == v.h.self_ && self.scout_available(v.snap, o)
+                && !p.reserved.contains(&actor) && !p.legs.iter().any(|l| l.order.actor == actor)) {
+                p.reserved.insert(actor);
+                p.cancel_moves.push(actor);
+                // Keep a stationary observer reserved while the yard is placed.
+                if point(u)!=goal {
+                    self.issue(v, p, u, moving(self.id, u, goal, w), if urgent { 8 } else { 64 });
+                }
+            }
+        }
         if !p.peers.is_empty(){return}
         self.director.jobs=self.expansion.escort_jobs(v.snap,v.h.self_);
         match self.director.start(v,&[v.h.self_],&p.reserved,&self.air_goals(),&self.exits,&p.legs){

@@ -113,6 +113,16 @@ impl<'a> Io<'a> {
     fn offered(&self, ty: u32, p: Pos) -> bool {
         self.points.contains_key(&(ty, p)) || self.extra.get(&ty).is_some_and(|v| v.contains(&p))
     }
+    pub(super) fn has_site(&self, ty: u32) -> bool {
+        self.points.keys().any(|&(id, _)| id == ty)
+            || self.extra.get(&ty).is_some_and(|v| !v.is_empty())
+    }
+    pub(super) fn can_produce(&self, reg: &str) -> bool {
+        self.c
+            .models
+            .get(reg)
+            .is_some_and(|m| self.actions.contains_key(&(m.ptr, "produce", 0)))
+    }
     fn factory(&self, q: Order) -> Option<(String, String)> {
         let key = q.target;
         let type_name = self.c.name(key);

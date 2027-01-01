@@ -30,31 +30,35 @@ def damage(extra, frame):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--maps", type=Path, required=True)
+    ap.add_argument("--maps", type=Path, required=True, help="prepared PCOFDUNE.MAP and XMP32S8.MAP")
     ap.add_argument("--nexgen", type=Path, default=Path(__file__).parent / "player/nexgen-arena")
     ap.add_argument("--books", choices=["normal", "hard", "hard-legal"], default="normal")
     ap.add_argument("--game-dir", type=Path)
     args = ap.parse_args()
-    name = "PCOFDUNE.MAP"
-    atlas = args.maps / (name + ".atlas.json")
-    tiles = args.maps / (name + ".terrain.json")
-    a = load(atlas)
-    _, _, w, h = map(int, a["size"].split(","))
-    info = {"name": name, "width": w, "height": h, "theater": load(tiles)["theater"]}
-    cmd = [
-        args.nexgen.resolve(),
-        "--books",
-        args.books,
-        "--atlas",
-        atlas,
-        a["source"] + "-" + a["rules"],
-        "--terrain",
-        tiles,
-    ]
-    if args.game_dir:
-        cmd += ["--game-dir", args.game_dir.resolve()]
+    def scenario(name):
+        atlas = args.maps / (name + ".atlas.json")
+        tiles = args.maps / (name + ".terrain.json")
+        a = load(atlas)
+        _, _, w, h = map(int, a["size"].split(","))
+        info = {"name": name, "width": w, "height": h, "theater": load(tiles)["theater"]}
+        cmd = [
+            args.nexgen.resolve(),
+            "--books",
+            args.books,
+            "--atlas",
+            atlas,
+            a["source"] + "-" + a["rules"],
+            "--terrain",
+            tiles,
+        ]
+        if args.game_dir:
+            cmd += ["--game-dir", args.game_dir.resolve()]
+        return info, cmd
 
-    def run(label, frames, expect, forbid=(), country="Russians"):
+    dune = scenario("PCOFDUNE.MAP")
+
+    def run(label, frames, expect, forbid=(), country="Russians", board=dune):
+        info, cmd = board
         rows = []
         for i, frame in enumerate(frames):
             item = {
@@ -119,9 +123,77 @@ def main():
             *[id for id in emitted if any(id.startswith(p) for p in expect)][:5],
             flush=True,
         )
+        return decisions, answers
 
     yard = obj("u1", "NACNST", 56, 81)
     enemy = obj("e1", "GACNST", 82, 54, 25, owner="B")
+    if args.books == "normal":
+        dog = {"id": "buy-dog", "kind": "produce", "category": "infantry", "type": "DOG"}
+        engineer = {"id": "buy-engineer", "kind": "produce", "category": "infantry", "type": "SENGINEER"}
+        funds = {"credits": 10000, "powerOutput": 150, "powerDrain": 20}
+        # The small map's capture task owns the first barracks slot. The
+        # regular scout request must not buy a second unit outside the queue.
+        run(
+            "capture before scouting",
+            [{
+                "buildings": [yard, obj("u2", "NAPOWR", 52, 83), obj("u3", "NAHAND", 49, 82)],
+                "economy": funds,
+                "actions": [dog, engineer],
+            }],
+            ["buy-engineer"],
+            ["buy-dog"],
+        )
+        scout, _ = run(
+            "scout before tanks",
+            [{
+                "buildings": [obj("u1", "NACNST", 38, 81), obj("u2", "NAPOWR", 33, 84),
+                              obj("u3", "NAHAND", 29, 83)],
+                "economy": funds,
+                "actions": [dog, engineer],
+            }],
+            ["buy-dog"],
+            ["buy-engineer"],
+            board=scenario("XMP32S8.MAP"),
+        )
+        # For a published pairing, check the installed player before contact.
+        game = args.game_dir or args.nexgen.resolve().parent / "YURI"
+        table = load(game.parent / "data" / "duel_maps.json")
+        if [0, 6] in table.get("ice", {}).get("diagonals", []):
+            atlas = load(args.maps / "XMP32S8.MAP.atlas.json")
+            prior = {"cell": atlas["starts"]["6"], "source": "Start"}
+            check(scout[0]["opponentBase"] == prior, "missing public opening estimate")
+
+    # Take away the enemy aliases after contact. A geographic memory may
+    # survive, but the scout must turn out and continue on a fresh route.
+    def patrol(frame, x, y, enemies=(), previous=None):
+        return {
+            "frame": frame,
+            "units": [obj("dog", "DOG", x, y, caps=["march", "stop"])],
+            "enemies": enemies,
+            "orderResults": [] if previous is None else [
+                {"tick": previous, "index": 0, "status": "admitted"}
+            ],
+            "exploredTerrain": [{"x": x - 8, "y": y, "cells": "g" * 17}],
+        }
+
+    decisions, answers = run(
+        "recon after contact",
+        [
+            patrol(1600, 65, 81),
+            patrol(1760, 74, 54, [enemy, obj("e2", "GAPILL", 79, 54, owner="B")], 100),
+            patrol(1920, 70, 66, previous=101),
+        ],
+        ["r:101:march:dog:", "r:102:march:dog:"],
+        forbid=[":attack:"],
+    )
+    states = [d["scout"] for d in decisions]
+    check([d["phase"] for d in states] == ["locate", "evade", "sweep"], str(states))
+    check([d["e"] for d in decisions] == [0, 2, 0], "stale enemy in live view")
+    check(decisions[-1]["opponentBase"]["source"] == "Yard", "lost fogged location")
+    x, y = states[1]["waypoint"]
+    check((x - 79) ** 2 + (y - 54) ** 2 > 25, "steered toward the pillbox")
+    for row, decision in zip(answers, states):
+        check(len([a for a in row["actionIds"] if ":dog:" in a]) <= 1, str(decision))
     foe = [
         enemy,
         obj("e2", "GAWEAP", 78, 55, 10, owner="B"),

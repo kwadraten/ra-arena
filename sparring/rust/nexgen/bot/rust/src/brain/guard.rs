@@ -274,7 +274,8 @@ impl Watch{
             Some((key,g.id,team))
         }).min_by_key(|g|(g.0,g.1));
         self.directions=Some(if let Some((_,_,team))=nearest{team.iter().map(|u|raw(u)).collect()}else{
-            v.enemy.iter().filter(|u|u.object_type==6).min_by_key(|t|(to_base(t).to_bits(),t.pointer_self)).map(|t|raw(t)).into_iter().collect()
+            v.enemy.iter().filter(|u|u.object_type==6).min_by_key(|t|(to_base(t).to_bits(),t.pointer_self))
+                .map(|t|raw(t)).or_else(||v.snap.duel.and_then(|d|d.base).map(mid)).into_iter().collect()
         });
     }
     pub(super) fn post<'a>(&mut self,v:&View<'a>,u:&'a Object,reason:&str,returning:bool)->Action{
@@ -679,9 +680,37 @@ impl Director{
         }
         Ok(())
     }
+    // A full-information match normally has a target by the first launch.
+    // With shroud, only an otherwise idle, ready formation can search for it.
+    // The normal combat planner takes over as soon as contact is made.
+    fn scout_base(&self,v:&View,reserve:&[&Object],all:&Members,out:&mut Actions){
+        let Some(base)=v.snap.duel.filter(|d|d.full_map).and_then(|d|d.base) else{return};
+        if !v.enemy.is_empty()||!self.watch.actual.is_empty()||!self.watch.pressure.is_empty()||
+            !self.roster.squads.is_empty(){return}
+        let mut free=reserve.iter().copied().filter(|u|{
+            let p=&u.pointer_self;
+            !out.contains_key(p)&&!self.watch.defenders.contains(p)&&!self.awareness.excluded.contains(p)&&
+                !self.awareness.priority.contains(p)&&all.get(p).is_some_and(|m|m.mobile)&&
+                self.env.reach.connected(v,point(u),base)
+        }).collect::<Vec<_>>();
+        if !ready(free.iter().filter_map(|u|all.get(&u.pointer_self))){return}
+        free.sort_unstable_by_key(|u|u.pointer_self);
+        let end=withdraw::vector(mid(base));
+        let heading=withdraw::forward(withdraw::vector(mid(v.home)),end);
+        let slots=formation::rows(end,heading,free.len(),formation::width(free.len()),1.5,-2.);
+        for (u,slot) in free.into_iter().zip(slots){
+            let cell=road::cell(withdraw::coordinates(slot));
+            let goal=if march::allowed(v,cell,march::domain(v,u))&&self.env.reach.connected(v,point(u),cell){cell}else{base};
+            let step=Step::toward(u,mid(goal),0.,true,0.);
+            let mut a=Action::direct(Purpose::Advance,step,0,"T1TANK:scout base");
+            a.limits.attack_move=true;
+            out.insert(u.pointer_self,a);
+        }
+    }
     pub(super) fn guard_tanks<'a>(&mut self,v:&View<'a>,tanks:&[&'a Object],all:&Members,out:&mut Actions)->Result<()>{
         let assigned:HashSet<_>=self.roster.squads.iter().flat_map(|s|s.members.iter().copied()).collect();
         let reserve:Vec<_>=tanks.iter().copied().filter(|u|!assigned.contains(&u.pointer_self)).collect();
+        self.scout_base(v,&reserve,all,out);
         let reason=if ready(reserve.iter().filter_map(|u|all.get(&u.pointer_self))){"await sufficient field force"}else{"await minimum"};
         for &u in &reserve{
             let p=u.pointer_self;if out.contains_key(&p){continue}
@@ -697,6 +726,37 @@ impl Director{
             }
         }
     }
+}
+
+#[test]
+fn shrouded_scouting_only_uses_free_ready_tanks(){
+    let w=crate::brain::expansion::tests::fixture_world();
+    let player=|self_,array_index|House{self_,array_index,faction:"Russians".into(),type_array_index:8,..Default::default()};
+    let s=GameState{houses:vec![player(1,1),player(2,2)],objects:(1..=3).map(|id|Object{
+        pointer_self:id,unique_id:id,pointer_house:1,pointer_technotypeclass:8,object_type:1,movement_domain:1,
+        coordinates:Some(ground::xy(mid((10,id as i32+10)))),on_map:true,health:100,..Default::default()
+    }).collect(),..Default::default()};
+    let intel=Default::default();
+    let mut snap=Snap::new(&intel,&w,&s,&[],[0;4],0,vec![]);
+    snap.duel=Some(DuelGeometry{enemy:2,base:Some((180,40)),full_map:true});
+    let mut director=Director::default();
+    let mut v=View::build(&snap,&s.houses[0]);
+    director.env.reach=Connectivity::build(&fronts::Map::land(&v,false));
+    let tanks=s.objects.iter().collect::<Vec<_>>();
+    let all=tanks.iter().map(|u|(u.pointer_self,Member{uid:u.unique_id,at:raw(u),
+        cost:900,min:Minimum::Count(2),mobile:true,hover:false})).collect::<Members>();
+    let mut orders=Actions::default();
+    director.scout_base(&v,&tanks[..1],&all,&mut orders);
+    assert!(orders.is_empty());
+    director.watch.defenders.insert(1);
+    director.scout_base(&v,&tanks,&all,&mut orders);
+    assert_eq!(orders.len(),2);
+    assert!(!orders.contains_key(&1));
+    assert!(orders.values().all(|a|a.target==0&&a.limits.attack_move&&matches!(a.step,Step::Move{..})));
+    orders.clear();
+    v.enemy.push(tanks[0]);
+    director.scout_base(&v,&tanks,&all,&mut orders);
+    assert!(orders.is_empty());
 }
 
 impl Director{

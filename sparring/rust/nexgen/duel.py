@@ -23,7 +23,6 @@ ROOM = {
     "shroud": True,
     "intervalFrames": 16,
     "maxFrames": 60000,
-    "botMs": 600,
     "repeats": 1,
     "trace": "none",
 }
@@ -33,6 +32,50 @@ def write(path, obj):
     with path.open("x") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2)
         f.write("\n")
+
+
+def parse_timed_args(parser):
+    parser.add_argument(
+        "--bot-ms", type=int,
+        help="override the referee's CPU milliseconds per seat and decision (25..2000)",
+    )
+    parser.add_argument(
+        "--bank", type=int,
+        help="override the referee's per-seat reserve in seconds (0 disables on current referees)",
+    )
+    parser.add_argument(
+        "--identity", action="store_true",
+        help="request identity-v1 on referees that support own production job IDs",
+    )
+    args = parser.parse_args()
+    if ((args.bot_ms is not None and not 25 <= args.bot_ms <= 2000)
+            or (args.bank is not None and not 0 <= args.bank <= 3600)):
+        parser.error("--bot-ms must be 25..2000 and --bank must be 0..3600")
+    return args
+
+
+def judge_result(row, limit):
+    """A forfeit is a verdict, even if the engine did not finish."""
+    check(not row["timingFault"], "platform timing fault, see match/results.jsonl")
+    frames = row["frames"]
+    check(len(frames) == 2 and len(set(frames)) == 1, "incomplete seats")
+    status = row["status"]
+    if status == "forfeit":
+        faults = row["faults"] or {}
+        winner = row["winner"]
+        check(
+            winner in ("p1", "p2", None)
+            and set(faults) == ({"p1", "p2"} - {winner})
+            and all(faults.values()),
+            "ambiguous forfeit",
+        )
+    else:
+        check(
+            status in ("finished", "draw", "timeout") and not row["faults"] and row["stateHash"]
+            and (status != "timeout" or frames[0] == limit),
+            "no complete engine result, see match/results.jsonl",
+        )
+    return status
 
 
 def main():
@@ -56,16 +99,10 @@ def main():
     ap.add_argument("--roster", action="store_true", help="save public seat IDs for audit_view.py")
     ap.add_argument("--diagnostics", action="store_true", help="record NexGen action decisions")
     ap.add_argument(
-        "--bank",
-        type=int,
-        default=0,
-        help="equal extra CPU seconds for each seat over entire game, reported separately",
-    )
-    ap.add_argument(
         "--review", action="store_true", help="export offline snapshots during replay check"
     )
     ap.add_argument("--books", choices=["normal", "hard", "hard-legal"], default="normal")
-    a = ap.parse_args()
+    a = parse_timed_args(ap)
     start = time.monotonic()
     out = a.out.resolve()
     root = a.root.resolve()
@@ -79,6 +116,8 @@ def main():
         "gameMode": a.mode,
         "scenarioSeed": a.seed,
     }
+    if a.bot_ms is not None:
+        room["botMs"] = a.bot_ms
     atlas = a.maps.resolve() / (a.board.upper() + ".atlas.json")
     tiles = a.maps.resolve() / (a.board.upper() + ".terrain.json")
     bot_game = a.game_dir.resolve() if a.game_dir else a.nexgen.resolve().parent / "YURI"
@@ -96,6 +135,8 @@ def main():
     )
     shared = [] if a.no_map else ["--atlas", str(atlas), key, "--terrain", str(tiles)]
     nargv = ["--seed", str(a.seed), "--books", a.books] + shared
+    if a.identity:
+        nargv.append("--identity")
     if a.game_dir:
         nargv += ["--game-dir", str(a.game_dir.resolve())]
     if a.roster:
@@ -121,8 +162,7 @@ def main():
     path = out / "match"
     write(out / "config.json", room)
     env = dict(os.environ, RAYON_NUM_THREADS="1", DOTNET_PROCESSOR_COUNT="2")
-    check(0 <= a.bank <= 3600, "bank")
-    extra = ["--bot-cpu-bank", str(a.bank)] if a.bank else []
+    extra = ["--bot-cpu-bank", str(a.bank)] if a.bank is not None else []
     with (out / "runner.log").open("x") as log:
         p = subprocess.run(
             [
@@ -159,9 +199,7 @@ def main():
         r["timingFault"],
         flush=True,
     )
-    if r["faults"] or r["timingFault"] or r["status"] not in ("finished", "draw", "timeout"):
-        raise SystemExit("fault or abnormal game excluded, see match/results.jsonl")
-    check(len(r["frames"]) == 2 and len(set(r["frames"])) == 1, "incomplete seats")
+    status = judge_result(r, room["maxFrames"])
     eng = load(path / "engine/round-1.json")
     m = load(path / "manifest.json")
     check(
@@ -187,8 +225,9 @@ def main():
         and m["selectedMode"]["id"] == a.mode
         and m["timing"]["mode"] == "lockstep"
         and not m["timing"]["noCpuLimit"]
-        and m["timing"]["botCpuMs"] == room["botMs"]
-        and m["timing"]["botCpuBankSeconds"] == (a.bank or None)
+        and m["timing"]["botCpuMs"] == m["settings"]["botMs"]
+        and (a.bot_ms is None or m["timing"]["botCpuMs"] == a.bot_ms)
+        and (a.bank is None or m["timing"]["botCpuBankSeconds"] == (a.bank or None))
         and m["forcedOptions"]["shroud"]
         and not m["forcedOptions"]["crates"]
         and not m["forcedOptions"]["fogOfWar"]
@@ -206,19 +245,21 @@ def main():
             "lineup or build mismatch",
         )
     replay = path / "replays/round-1.json"
-    result = verify(
-        root,
-        path / "engine/round-1.json",
-        replay,
-        review=out / "review.jsonl" if a.review else None,
-        log=out / "verify.log",
-    )
-    check(
-        result["frames"] == r["frames"][0]
-        and result["hash"] == r["stateHash"].lower()
-        and result["winners"] == (r.get("winners") or ([r["winner"]] if r["winner"] else [])),
-        "VERA disagrees with the match result",
-    )
+    result = None
+    if status != "forfeit":
+        result = verify(
+            root,
+            path / "engine/round-1.json",
+            replay,
+            review=out / "review.jsonl" if a.review else None,
+            log=out / "verify.log",
+        )
+        check(
+            result["frames"] == r["frames"][0]
+            and result["hash"] == r["stateHash"].lower()
+            and result["winners"] == (r.get("winners") or ([r["winner"]] if r["winner"] else [])),
+            "VERA disagrees with the match result",
+        )
     files = (
         sorted(bot_game.glob("*.xlsx"))
         + sorted(bot_game.glob("*.ini"))
@@ -232,8 +273,10 @@ def main():
     score = {
         "books": a.books,
         "seed": a.seed,
-        "bank_seconds": a.bank,
-        "per_step_ms": room["botMs"],
+        "bank_seconds": m["timing"]["botCpuBankSeconds"] or 0,
+        "per_step_ms": m["timing"]["botCpuMs"],
+        "timing": m["timing"],
+        "identity_requested": a.identity,
         "map": a.board,
         "mode": a.mode,
         "lineup": room["lineup"],
@@ -241,13 +284,14 @@ def main():
         "static": not a.no_map,
         "duration": round(time.monotonic() - start, 2),
         "winner": r["bots"].get(r["winner"]),
-        "status": r["status"],
-        "frames": result["frames"],
-        "checked": result["checked"],
-        "hash": result["hash"],
-        "rules_hash": result["rules_hash"],
+        "status": status,
+        "faults": r["faults"],
+        "frames": r["frames"][0],
+        "checked": result["checked"] if result else 0,
+        "hash": result["hash"] if result else None,
+        "rules_hash": result["rules_hash"] if result else None,
         "policy": policy,
-        "replay_sha256": digest(replay),
+        "replay_sha256": digest(replay) if result else None,
         "builds": {k: m["bots"][k]["sha256"] for k in players},
         "inputs": {
             "atlas": digest(atlas),
@@ -258,6 +302,10 @@ def main():
         "actions": dict(zip(players, r["ordersByKind"])),
         "scores": dict(zip(players, r.get("endgameScores") or [])),
     }
+    if result is None:
+        write(out / "forfeit.json", score)
+        print(out.name, "forfeit", r["faults"], "winner", score["winner"], flush=True)
+        return
     check_score(score, result, eng, replay)
     write(out / "score.json", score)
     print(out.name, score["winner"], "verified", result["checked"], result["hash"], flush=True)

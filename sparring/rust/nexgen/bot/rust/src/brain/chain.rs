@@ -1,5 +1,5 @@
 use super::*;
-use std::{cmp::Reverse,collections::{BTreeSet,VecDeque,BinaryHeap},time::{Instant,Duration}};
+use std::{cmp::Reverse,collections::{VecDeque,BinaryHeap},time::{Instant,Duration}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,PartialOrd,Ord)]
 pub(super) struct Rect{
@@ -72,6 +72,94 @@ pub(super) struct ResultPath{
 struct Bounds{
     distances:HashMap<Rect,usize>,floor:usize,complete:bool,expanded:usize,
 }
+// All legal origins are on the public, bounded tile grid. During the
+// reverse flood each origin is removed once. Drain packed rows in ascending
+// x order to preserve the predecessor order and the original proof bounds.
+struct Origins {
+    left: i32,
+    top: i32,
+    height: usize,
+    stride: usize,
+    bits: Vec<u64>,
+}
+impl Origins {
+    fn ground(grid: &HashSet<Pos>, blocked: &HashSet<Pos>) -> Option<Self> {
+        let &(x, y) = grid.iter().next()?;
+        let (mut left, mut right, mut top, mut bottom) = (x, x, y, y);
+        for &(x, y) in grid {
+            left = left.min(x);
+            right = right.max(x);
+            top = top.min(y);
+            bottom = bottom.max(y);
+        }
+        // Skip the optional lower bound on unbounded, non-map coordinates.
+        if right.abs_diff(left) >= 512 || bottom.abs_diff(top) >= 512 {
+            return None;
+        }
+        let stride = (right - left) as usize / 64 + 1;
+        let mut free = Self {
+            left,
+            top,
+            height: (bottom - top) as usize + 1,
+            stride,
+            bits: vec![0; stride * ((bottom - top) as usize + 1)],
+        };
+        for &p in grid {
+            if !blocked.contains(&p) {
+                free.insert(p)
+            }
+        }
+        Some(free)
+    }
+    fn empty(&self) -> Self {
+        Self {
+            left: self.left,
+            top: self.top,
+            height: self.height,
+            stride: self.stride,
+            bits: vec![0; self.bits.len()],
+        }
+    }
+    fn insert(&mut self, (x, y): Pos) {
+        let x = (x - self.left) as usize;
+        self.bits[(y - self.top) as usize * self.stride + x / 64] |= 1u64 << (x % 64);
+    }
+    fn contains(&self, (x, y): Pos) -> bool {
+        let x = (x - self.left) as usize;
+        let y = (y - self.top) as usize;
+        x < self.stride * 64
+            && y < self.height
+            && self.bits[y * self.stride + x / 64] & (1u64 << (x % 64)) != 0
+    }
+    fn take(&mut self, y: i32, left: i32, right: i32, mut emit: impl FnMut(i32)) {
+        let row = (y - self.top) as usize;
+        let a = (left - self.left).max(0);
+        let b = (right - self.left).min(self.stride as i32 * 64 - 1);
+        if a > b || row >= self.height {
+            return;
+        }
+        let (a, b) = (a as usize, b as usize);
+        for word in a / 64..=b / 64 {
+            let bits = &mut self.bits[row * self.stride + word];
+            if *bits == 0 {
+                continue;
+            }
+            let mut active = *bits;
+            if word == a / 64 {
+                active &= u64::MAX << (a % 64)
+            }
+            if word == b / 64 {
+                active &= u64::MAX >> (63 - b % 64)
+            }
+            *bits ^= active;
+            while active != 0 {
+                emit(self.left + (word * 64) as i32 + active.trailing_zeros() as i32);
+                active &= active - 1;
+            }
+        }
+    }
+}
+
 struct Search<'a>{
     opt:Options<'a>,
     order:HashMap<u32,usize>,
@@ -104,20 +192,21 @@ impl<'a> Search<'a>{
         kinds.push(self.opt.current);
         kinds.sort_by_key(|key|self.order[key]);kinds.dedup();
         if self.opt.grid.len()*kinds.len()>250000{return Ok(None)}
+        let Some(free)=Origins::ground(self.opt.grid,self.opt.blocked) else{return Ok(None)};
         let mut remaining=roots.clone();
         let mut distances=HashMap::new();
         let mut queue=VecDeque::new();
-        for &g in &self.targets{distances.insert(g,0);queue.push_back(g);remaining.remove(&g);}
+        for &g in &self.targets{distances.insert(g,0);queue.push_back((g,0usize));remaining.remove(&g);}
         let mut index=Vec::new();
         for ty in kinds{
             let s=self.sizes[&ty];
-            let mut rows=HashMap::<i32,BTreeSet<i32>>::new();
+            let mut rows=free.empty();
             for &at in self.opt.grid{
                 if now()>=self.until{return Err(())}
                 let p=Rect::new(ty,s,at);
                 if !distances.contains_key(&p)&&!self.opt.forbidden.get(&(ty,at)).is_some_and(|&expiry|expiry>self.opt.frame)
-                    &&self.opt.allowed.and_then(|m|m.get(&ty)).is_none_or(|a|a.contains(&at))&&p.fits(self.opt.grid,self.opt.blocked){
-                    rows.entry(at.1).or_default().insert(at.0);
+                    &&self.opt.allowed.and_then(|m|m.get(&ty)).is_none_or(|a|a.contains(&at))&&p.cells().all(|c|free.contains(c)){
+                    rows.insert(at);
                 }
             }
             index.push((ty,s,rows));
@@ -126,20 +215,18 @@ impl<'a> Search<'a>{
         let mut floor=0;
         while !queue.is_empty() && expanded<self.opt.budget[3]&&!remaining.is_empty(){
             if now()>=self.until{return Err(())}
-            let end=queue.pop_front().unwrap();
+            let (end,depth)=queue.pop_front().unwrap();
             expanded+=1;
-            floor=distances[&end]+1;
+            floor=depth+1;
             let r=end.s.adj+1;
             for (ty,s,rows) in &mut index{
                 let left=end.at.0-s.w+1-r;
                 let right=end.right()+r;
                 for y in end.at.1-s.h+1-r..=end.bottom()+r{
-                    let Some(row)=rows.get_mut(&y) else{continue};
-                    while let Some(x)=row.range(left..=right).next().copied(){
-                        row.remove(&x);
+                    rows.take(y,left,right,|x|{
                         let p=Rect::new(*ty,*s,(x,y));
-                        distances.insert(p,floor);remaining.remove(&p);queue.push_back(p);
-                    }
+                        distances.insert(p,floor);remaining.remove(&p);queue.push_back((p,floor));
+                    });
                 }
             }
         }

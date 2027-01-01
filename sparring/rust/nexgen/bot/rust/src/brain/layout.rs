@@ -1060,6 +1060,16 @@ pub(crate) fn completed(state:&GameState,owner:u32,(ptr,uid,ty):Token)->bool{
         &&state.objects.iter().any(|o|o.pointer_self==ptr&&o.unique_id==uid&&o.pointer_technotypeclass==ty&&o.pointer_house==owner&&o.in_limbo)
 }
 impl Brain{
+    // A coastal observer may reveal a shipyard site, but can never make it
+    // legal. Use the placement owner's anchors and sea ranking for both.
+    pub(crate) fn survey_yard(&self,s:&Snap,ty:u32,water:impl Fn(Pos)->bool)->Vec<Pos>{
+        let Some(h)=s.s.houses.iter().find(|h|h.self_==self.ptr&&controlled(h))else{return vec![]};
+        let v=View::build(s,h);
+        let mut sites=self.layout.frontier(&v,ty);
+        sites.retain(|&p|water(p));
+        self.layout.naval_rank(&v,ty,&mut sites);
+        sites
+    }
     pub(crate) fn confirm_placement(&self,state:&GameState,ty:u32)->bool{
         self.layout.active.get(&ty).is_some_and(|&t|completed(state,self.ptr,t))
     }

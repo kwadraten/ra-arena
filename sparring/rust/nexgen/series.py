@@ -9,6 +9,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from duel import parse_timed_args
 from verify_result import check, digest, load
 
 # Interleave coalitions while putting both spawns of a country in the batch.
@@ -24,13 +25,12 @@ def main():
     parser.add_argument("--mode", default="yr:battle")
     parser.add_argument("--seed", type=int, default=314159)
     parser.add_argument("--jobs", type=int, default=3)
-    parser.add_argument("--bank", type=int, default=20)
     parser.add_argument("--books", choices=["normal", "hard", "hard-legal"], default="normal")
     parser.add_argument("--countries", nargs="+", type=int, choices=range(10), default=ORDER)
     parser.add_argument(
         "--roster", action="store_true", help="save public roster for selected games"
     )
-    a = parser.parse_args()
+    a = parse_timed_args(parser)
     check(len(set(a.countries)) == len(a.countries) and a.jobs > 0, "invalid countries or jobs")
     root = a.out.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -58,11 +58,15 @@ def main():
         str(a.seed),
         "--books",
         a.books,
-        "--bank",
-        str(a.bank),
         "--diagnostics",
         "--review",
     ]
+    if a.bot_ms is not None:
+        fixed.extend(["--bot-ms", str(a.bot_ms)])
+    if a.bank is not None:
+        fixed.extend(["--bank", str(a.bank)])
+    if a.identity:
+        fixed.append("--identity")
     if a.roster:
         fixed.append("--roster")
 
@@ -77,10 +81,14 @@ def main():
                 stderr=subprocess.STDOUT,
             )
         check(proc.returncode == 0, "failed or invalid duel: " + name)
-        item = load(dest / "score.json")
+        verdict = dest / "forfeit.json"
+        item = load(verdict if verdict.is_file() else dest / "score.json")
         check(
             item["builds"] == builds
             and item["books"] == a.books
+            and (a.bot_ms is None or item["per_step_ms"] == a.bot_ms)
+            and (a.bank is None or item["bank_seconds"] == a.bank)
+            and item["identity_requested"] == a.identity
             and item["map"] == a.board
             and all(s["side"] == country for s in item["lineup"])
             and item["lineup"][flip]["bot"] == "NexGen"
@@ -91,6 +99,11 @@ def main():
             k: item[k]
             for k in (
                 "status",
+                "faults",
+                "timing",
+                "identity_requested",
+                "per_step_ms",
+                "bank_seconds",
                 "winner",
                 "frames",
                 "checked",
@@ -127,8 +140,10 @@ def main():
                 print(len(done) + len(issues), "/", len(tasks), *line, flush=True)
     if done:
         sample = next(iter(done.values()))
-        for k in ("policy", "inputs", "rules_hash"):
+        for k in ("policy", "inputs", "timing"):
             check(all(x[k] == sample[k] for x in done.values()), "mixed " + k)
+        hashes = {x["rules_hash"] for x in done.values() if x["status"] != "forfeit"}
+        check(len(hashes) <= 1 and None not in hashes, "mixed or missing rules hash")
     (root / "summary.json").write_text(
         json.dumps({"builds": builds, "games": done, "errors": issues}, sort_keys=True, indent=2)
         + "\n"

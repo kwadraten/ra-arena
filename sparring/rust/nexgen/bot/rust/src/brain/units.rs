@@ -365,6 +365,8 @@ impl Snap<'_>{
             }
         }
         view.allies=self.allies.clone();
+        view.duel=self.duel;
+        view.scout=self.scout;
         view.task_sheets=self.task_sheets.clone();
         let mut g=self.troops.clone();
         g.list.retain_mut(|t|{

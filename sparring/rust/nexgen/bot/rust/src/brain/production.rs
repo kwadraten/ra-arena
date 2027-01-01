@@ -467,7 +467,11 @@ impl<'a> Inventory<'a> {
             vars.insert("CashAfterT", n);
         }
         for (&owner, _) in &hostile {
-            if let Some((x, y)) = b.mining.anchor(owner) {
+            let base = match v.snap.duel {
+                Some(duel) if duel.enemy == owner => duel.base,
+                _ => b.mining.anchor(owner),
+            };
+            if let Some((x, y)) = base {
                 anchors
                     .entry(owner)
                     .or_insert_with(|| (false, vec![(f64::from(x) * 256., f64::from(y) * 256.)]));
@@ -651,6 +655,20 @@ impl Score {
     }
 }
 impl Evaluation {
+    // The workbook limits *combat* dogs to a multiple of the tank count.
+    // One scout is useful before the first tank. Only raise that specific
+    // zero cap. A missing observation, native limit or other cap still wins.
+    fn promote_scout(&mut self, reg: &str, pending: &Counts) {
+        if n(pending, reg) != 0 || n(&self.own, reg) != 0 {
+            return;
+        }
+        if matches!(reg, "DOG" | "ADOG") && self.limits.get(reg) == Some(&Some(0)) {
+            self.limits.insert(reg.into(), Some(1));
+        }
+        let priority = self.scores.values().copied().fold(0., f64::max) + 1.;
+        self.scores.insert(reg.into(), priority);
+    }
+
     fn refresh(input: &Inventory, nation: &str, all: bool) -> Self {
         let w = input.w;
         let x = &input.facts;
@@ -1139,8 +1157,15 @@ impl Brain {
             None
         };
         let all = all_tech(v);
-        let ev = Evaluation::refresh(&inputs, &v.h.faction, all);
+        let mut ev = Evaluation::refresh(&inputs, &v.h.faction, all);
         self.fighters.evaluated(&ev);
+        if let Some(ScoutTask::Request(reg)) = v.snap.scout {
+            // The ordinary queue still resolves counters, miner deficits,
+            // factory eligibility, tech checks and the opening cash reserve.
+            if intent == Intent::Normal {
+                ev.promote_scout(reg, &orders.all);
+            }
+        }
         let remaining = if yes(get(&v.books.cfg.tactical, "Maneuver", "StageJumpjets")) {
             self.jumpjet.remaining(
                 (v.snap.s.economy_session_id, v.h.self_),
@@ -1284,5 +1309,25 @@ pub(super) fn captive26_inventory(v:&View,b:&Brain)->[i32;4]{
 #[cfg(test)]
 #[path = "production_tests.rs"]
 mod tests;
+
+#[test]
+fn only_one_opening_scout_can_relax_the_combat_dog_cap() {
+    for (reg, limit, have, queued, expected) in [
+        ("DOG", Some(0), 0, 0, Some(1)),
+        ("ADOG", Some(0), 0, 0, Some(1)),
+        ("DOG", Some(3), 0, 0, Some(3)),
+        ("DOG", None, 0, 0, None),
+        ("DOG", Some(0), 1, 0, Some(0)),
+        ("DOG", Some(0), 0, 1, Some(0)),
+        ("SCHP", Some(0), 0, 0, Some(0)),
+    ] {
+        let mut ev = Evaluation::default();
+        ev.limits.insert(reg.into(), limit);
+        ev.own.insert(reg.into(), have);
+        ev.promote_scout(reg, &Counts::from([(reg.into(), queued)]));
+        assert_eq!(ev.limits[reg], expected, "{reg} {have} {queued}");
+        assert_eq!(ev.scores.contains_key(reg), have + queued == 0);
+    }
+}
 
 #[cfg(test)] impl Inventory<'_>{pub(super) fn aa_for_test(&self)->f64{self.facts.var("NearestEnemyAntiAirValue")}}

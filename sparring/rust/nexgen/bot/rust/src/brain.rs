@@ -234,7 +234,7 @@ impl World {
             .get(&o.pointer_technotypeclass)
             .map_or(0, |t| t.cost.max(0))
     }
-    fn name(&self, o: &Object) -> &str {
+    pub(crate) fn name(&self, o: &Object) -> &str {
         self.types
             .get(&o.pointer_technotypeclass)
             .map(|t| t.reg_id.as_str())
@@ -262,13 +262,29 @@ pub fn summary(w: &World, s: &GameState) -> String {
 fn live(o: &Object) -> bool {
     o.health > 0 && o.on_map && !o.in_limbo
 }
+// A position is evidence for routing, never an object or an action alias.
+#[derive(Clone, Copy)]
+pub(crate) struct DuelGeometry {
+    pub enemy: u32,
+    pub base: Option<Pos>,
+    pub full_map: bool,
+}
+// Seat-local scouting proposes a single job. The usual production and
+// maneuver owners remain responsible for eligibility and issuing orders.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ScoutTask {
+    Request(&'static str),
+    Move { actor: u32, serial: u32, goal: Pos, urgent: bool },
+}
 pub struct Snap<'a> {
+    pub(crate) scout: Option<ScoutTask>,
+    pub(crate) duel: Option<DuelGeometry>,
     task_sheets:Option<reload::OwnerSheets>,
     crews:HashMap<u32,Vec<&'a Object>>,
     troops:units::Groups,allies:units::Alliances,
     intel: &'a crate::special::Intel,
-    w: &'a World,
-    s: &'a GameState,
+    pub(crate) w: &'a World,
+    pub(crate) s: &'a GameState,
     ore: &'a [(i32, i32, bool)],
     masks: [u32; 4],
     pub(crate) index: HashMap<u32, &'a Object>,
@@ -328,7 +344,7 @@ impl<'a> Snap<'a> {
             }
         }
         Self {
-            task_sheets:None,crews,troops:Default::default(),allies:Default::default(),filtered_lifts:vec![],
+            duel:None,scout:None,task_sheets:None,crews,troops:Default::default(),allies:Default::default(),filtered_lifts:vec![],
             intel,
             w,
             s,

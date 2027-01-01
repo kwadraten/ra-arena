@@ -3,6 +3,29 @@
 use super::*;
 use crate::arena::catalog::Catalog;
 impl World {
+    pub(crate) fn arena_ground_link(&self, a: Pos, b: Pos) -> Option<bool> {
+        self.seas.ground_link(a, b)
+    }
+    pub(crate) fn arena_tech_allows(&self, code: &str, level: i32) -> bool {
+        self.by(code)
+            .is_some_and(|t| (0..=level).contains(&t.tech_level) && t.build_limit != 0)
+    }
+    pub(crate) fn arena_sight(&self, u: &Object) -> i32 {
+        let sight = number(self.catalog.get(self.name(u), "Sight")) as i32;
+        if sight > 0 {
+            sight.min(24)
+        } else {
+            6
+        }
+    }
+    // Conservative reach for a projected route. Line of fire at the
+    // scout's current cell does not imply safety around the next corner.
+    pub(crate) fn arena_reach(&self, enemy: &Object, scout: &Object) -> Option<i32> {
+        self.eligible(enemy, scout)
+            .into_iter()
+            .map(|a| a.range.ceil() as i32)
+            .max()
+    }
     pub(crate) fn arena_damage_rate(&self, u: &Object, t: &Object) -> f64 {
         let (Some(a), Some(b)) = (self.profile(u), self.profile(t)) else {
             return 0.;
@@ -143,4 +166,84 @@ impl World {
         self.fields_dirty = true;
         Ok(())
     }
+}
+
+#[test]
+fn duel_geometry_requires_positive_evidence_of_isolation() {
+    let mut w = expansion::tests::fixture_world();
+    let player = |self_, i| House {
+        self_,
+        array_index: i,
+        faction: "Russians".into(),
+        type_array_index: 8,
+        ..Default::default()
+    };
+    let yard = |owner, x| Object {
+        pointer_self: owner + 100,
+        pointer_technotypeclass: 1,
+        pointer_house: owner,
+        object_type: 6,
+        on_map: true,
+        health: 500,
+        coordinates: Some(ground::xy((x * 256, 4 * 256))),
+        ..Default::default()
+    };
+    let map = |bridge| NavalMapQuery {
+        version: 1,
+        width: 30,
+        height: 10,
+        cells: (0..30)
+            .flat_map(|x| {
+                (0..10).map(move |y| {
+                    let water = (10..20).contains(&x);
+                    NavalTerrainCell {
+                        x,
+                        y,
+                        water,
+                        land: !water,
+                        bridge: bridge && water && y == 4,
+                        land_edges: 255,
+                        bridge_land_edges: 255,
+                        ..Default::default()
+                    }
+                })
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let rank = |w: &World, base, full_map, target| {
+        let mut s = GameState {
+            houses: vec![player(1, 0), player(2, 1)],
+            objects: vec![yard(1, 3)],
+            ..Default::default()
+        };
+        if let Some(x) = target {
+            s.objects.push(yard(2, x));
+        }
+        let intel = Default::default();
+        let mut snap = Snap::new(&intel, w, &s, &[], [0; 4], 0, vec![]);
+        snap.duel = Some(DuelGeometry {
+            enemy: 2,
+            base,
+            full_map,
+        });
+        let v = View::build(&snap, &s.houses[0]);
+        let ranking = w.seas.rank(&v);
+        assert_eq!(ranking.enemy_value, 0);
+        assert_eq!(v.enemy.len(), usize::from(target.is_some()));
+        ranking.disconnected
+    };
+    w.seas = sea::Seas::new(&map(false));
+    assert_eq!(w.arena_ground_link((3, 4), (7, 4)), Some(true));
+    assert_eq!(w.arena_ground_link((3, 4), (15, 4)), None);
+    assert_eq!(w.arena_ground_link((3, 4), (26, 4)), Some(false));
+    assert!(!rank(&w, None, true, None));
+    assert!(!rank(&w, Some((500, 500)), true, None));
+    assert!(!rank(&w, Some((7, 4)), true, None));
+    assert!(!rank(&w, Some((26, 4)), false, None));
+    assert!(rank(&w, Some((26, 4)), true, None));
+    assert!(!rank(&w, Some((26, 4)), true, Some(7)));
+    w.seas = sea::Seas::new(&map(true));
+    assert_eq!(w.arena_ground_link((3, 4), (26, 4)), Some(true));
+    assert!(!rank(&w, Some((26, 4)), true, None));
 }

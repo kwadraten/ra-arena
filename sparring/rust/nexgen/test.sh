@@ -8,6 +8,10 @@ maps=$(realpath "$2")
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-1}"
 cd "$root"
+if [[ -f ../../../examples/ladder/maps.json ]]; then
+    cmp ../../../examples/ladder/maps.json "$player/data/duel_maps.json"
+fi
+python3 -B -m unittest -q test_verdict
 for script in smoke exercise technology; do
     python3 -B "$script.py" --nexgen "$player/nexgen-arena" --maps "$maps"
 done

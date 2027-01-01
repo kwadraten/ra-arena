@@ -25,10 +25,48 @@ pub struct PublicMap {
     pub height: i32,
     pub theater: String,
     pub starts: Vec<Pos>,
+    pub pairs: Vec<(Pos, Pos)>,
     pub tech: Vec<(String, Pos)>,
     pub source: String,
 }
 impl PublicMap {
+    fn pairs(table: &Value, name: &str, starts: &Value) -> Vec<(Pos, Pos)> {
+        let point = |slot: &Value| {
+            let id = slot.as_u64()?.to_string();
+            let [x, y] = serde_json::from_value::<[i32; 2]>(starts.get(&id)?.clone()).ok()?;
+            Some((x, y))
+        };
+        table
+            .as_object()
+            .into_iter()
+            .flat_map(|t| t.values())
+            .filter(|row| !name.is_empty() && name.eq_ignore_ascii_case(string(&row["file"])))
+            .flat_map(|row| array(row, "diagonals"))
+            .filter_map(|slots| {
+                let [left, right] = slots.as_array()?.as_slice() else {
+                    return None;
+                };
+                let (a, b) = (point(left)?, point(right)?);
+                (a != b).then_some((a, b))
+            })
+            .collect()
+    }
+    fn opposite(&self, own: Pos) -> Option<Pos> {
+        if self.starts.len() == 2 {
+            return self.starts.iter().copied().find(|&p| p != own);
+        }
+        let mut matches = self.pairs.iter().filter_map(|&(a, b)| {
+            if a == own {
+                Some(b)
+            } else if b == own {
+                Some(a)
+            } else {
+                None
+            }
+        });
+        let first = matches.next()?;
+        matches.all(|p| p == first).then_some(first)
+    }
     pub fn load(
         path: &Path,
         key: &str,
@@ -82,6 +120,9 @@ impl PublicMap {
             result.starts.push((x, y));
         }
         ensure!((2..=8).contains(&result.starts.len()), "start count");
+        let table = read(&game.join("../data/duel_maps.json"), 1 << 20)?;
+        ensure!(table.is_object(), "invalid public draw table");
+        result.pairs = Self::pairs(&table, &result.name, &a["starts"]);
         for v in array(&a, "tech") {
             let (k, x, y) = serde_json::from_value::<(String, i32, i32)>(v.clone())?;
             ensure!(valid((x, y)) && !k.is_empty(), "invalid tech site");
@@ -142,9 +183,8 @@ impl PublicMap {
         }
         Ok(result)
     }
-    // The opponent's selected waypoint is never an input. In a standard
-    // two-seat duel on a two-start board it follows from the visible own MCV.
-    // On larger boards wait for an observed yard at a unique start.
+    // A local room need not follow ladder draws. A uniquely identified early
+    // yard can correct the prior. Later relocations affect the live base only.
     pub fn resolve_starts(&self, starts: &mut HashMap<u32, Pos>, s: &GameState, c: &Catalog) {
         let Some(&origin) = starts.get(&OWN) else {
             return;
@@ -167,28 +207,25 @@ impl PublicMap {
         else {
             return;
         };
-        if starts.contains_key(&enemy) {
-            return;
-        }
-        let other = if self.starts.len() == 2 {
-            self.starts.iter().copied().find(|&p| p != own)
-        } else {
-            // Later yards might have moved or been captured. Don't infer a
-            // starting position from late sightings or a scout's current cell.
-            s.objects
-                .iter()
-                .filter(|o| {
-                    s.current_frame <= 3000
-                        && o.on_map
-                        && o.pointer_house == enemy
-                        && matches!(
-                            c.name(o.pointer_technotypeclass),
-                            "NACNST" | "GACNST" | "YACNST"
-                        )
-                })
-                .filter_map(|o| nearest(view::at(o)))
-                .find(|&p| p != own)
-        };
+        let other = s
+            .objects
+            .iter()
+            .filter(|o| {
+                s.current_frame <= 3000
+                    && o.on_map
+                    && !o.in_limbo
+                    && o.health > 0
+                    && o.pointer_house == enemy
+                    && matches!(
+                        c.name(o.pointer_technotypeclass),
+                        "NACNST" | "GACNST" | "YACNST"
+                    )
+            })
+            .filter_map(|o| nearest(view::at(o)))
+            .filter(|&p| p != own)
+            .min()
+            .or_else(|| starts.get(&enemy).copied())
+            .or_else(|| self.opposite(own));
         if let Some(p) = other {
             starts.insert(enemy, p);
         }
@@ -203,4 +240,27 @@ impl PublicMap {
         );
         Ok(())
     }
+}
+
+#[test]
+fn public_pairs_are_symmetric_and_require_one_answer() {
+    let starts = json!({"0":[39,82], "1":[88,34], "3":[87,157], "6":[146,76]});
+    let table = json!({
+        "ice":{"file":"XMP32S8.MAP","diagonals":[[0,6],[1,3],[5,7],[0,0]]},
+        "other":{"file":"OTHER.MAP","diagonals":[[0,3]]}
+    });
+    let mut map = PublicMap {
+        starts: vec![(39, 82), (88, 34), (87, 157), (146, 76)],
+        pairs: PublicMap::pairs(&table, "xmp32s8.map", &starts),
+        ..Default::default()
+    };
+    assert_eq!(map.pairs.len(), 2);
+    for (a, b) in [((39, 82), (146, 76)), ((88, 34), (87, 157))] {
+        assert_eq!(map.opposite(a), Some(b));
+        assert_eq!(map.opposite(b), Some(a));
+    }
+    map.pairs.push(((39, 82), (87, 157)));
+    assert_eq!(map.opposite((39, 82)), None);
+    assert_eq!(map.opposite((50, 121)), None);
+    assert!(PublicMap::pairs(&table, "unknown.map", &starts).is_empty());
 }

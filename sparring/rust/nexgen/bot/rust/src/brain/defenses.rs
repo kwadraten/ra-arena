@@ -904,7 +904,7 @@ impl Director {
         serde_json::json!({"frame":self.stamp.map(|x|x.2),"signals":self.signals.values,"assigned":self.targets,
             "closest":self.signals.closest,"threats":self.signals.threats,"scores":self.scores.iter().collect::<Vec<_>>(),"reserves":self.reserves.iter().collect::<Vec<_>>(),
             "normal":self.normal,"reserve":self.reserve,"held":self.held,"identity":self.identity,"selected":self.selected,
-            "blocked":self.blocked,"short":self.shortfall,"releases":self.releases,"pulls":self.pulls,"idle":self.idle,"error":self.problem,
+            "blocked":self.blocked,"short":self.shortfall,"releases":self.releases,"pulls":self.pulls,"idle":self.idle.iter().collect::<std::collections::BTreeSet<_>>(),"error":self.problem,
             "temporary":self.temporary.iter().collect::<Vec<_>>(),"cancel":self.cancel})
     }
 }

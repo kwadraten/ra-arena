@@ -149,10 +149,15 @@ impl<'a> Exposure<'a>{
     }
     pub fn to_point(&self,a:Pos,b:(f64,f64))->bool{self.margin(a,b,0.125)}
     pub fn margin(&self,a:Pos,b:(f64,f64),margin:f64)->bool{
+        let dx=b.0-a.0 as f64;let dy=b.1-a.1 as f64;
+        let norm=(dx*dx+dy*dy).max(1.);
         self.towers.iter().all(|t|{
-            let dx=b.0-a.0 as f64;let dy=b.1-a.1 as f64;
             let x=(t.origin.0-a.0)as f64;let y=(t.origin.1-a.1)as f64;
-            let r=((dx*x+dy*y)/(dx*dx+dy*dy).max(1.)).clamp(0.,1.);
+            // Omit only batteries outside the entire segment's bounding
+            // rectangle, retaining one lepton of slack at range boundaries.
+            let extent=(t.radius+margin)*256.+1.;
+            if x.abs()>dx.abs()+extent||y.abs()>dy.abs()+extent{return true}
+            let r=((dx*x+dy*y)/norm).clamp(0.,1.);
             if (x-r*dx).hypot(y-r*dy)/256.>t.radius+margin{return true}
             let initial=gap(a,t.origin);let exposed=self.covered(t,(a.0 as f64,a.1 as f64),margin);
             let n=((length(a,b)*4.).ceil() as usize).max(1);

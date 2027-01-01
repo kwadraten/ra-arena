@@ -25,6 +25,7 @@ pub(super) fn start(v:&View,o:&Object)->bool{
     let k=domain(v,o);let p=source_cell(o);
     allowed(v,p,k)||infantry(v,o,k)||(k!=3&&v.w.nav.idx.contains_key(&p)&&can_exit(v,o))
 }
+#[inline]
 pub(super) fn neighbors(w:&World,i:usize,k:i32,subcell:bool)->&[(usize,f64)]{
     let g=&w.ground;
     if subcell{return &g.infantry[i]}
@@ -274,6 +275,11 @@ pub(super) fn nearest(v:&View,o:&Object,goals:impl IntoIterator<Item=Pos>,max:f6
     if !start(v,o){return None}
     nearest_indices(v,o,&endpoints(v,o,goals),max)
 }
+fn target_mask(n:usize,indices:impl Iterator<Item=usize>)->Vec<u64>{
+    let mut targets=vec![0u64;n.div_ceil(64)];
+    for i in indices{targets[i/64]|=1u64<<(i%64);}
+    targets
+}
 fn nearest_indices(v:&View,o:&Object,goals:&HashSet<usize>,max:f64)->Option<(f64,Pos)>{
     let w=v.w;let a=source_cell(o);let seed=*w.nav.idx.get(&a)? as usize;
     let k=domain(v,o);let sub=infantry(v,o,k);
@@ -289,6 +295,9 @@ fn nearest_indices(v:&View,o:&Object,goals:&HashSet<usize>,max:f64)->Option<(f64
     if let Some((d,p))=goals.iter().filter_map(|&j|field.settled(j).map(|d|(d,w.nav.cells[j]))).min_by_key(|&(d,p)|(d.to_bits(),p)){
         return (d<=max).then_some((d,p))
     }
+    // Goal IDs are dense graph indices. Avoid hashing every settled cell
+    // while advancing a distance field towards a new target.
+    let targets=target_mask(w.nav.cells.len(),goals.iter().copied());
     while let Some(&Reverse((bits,p,i)))=field.heap.peek(){
         let d=f64::from_bits(bits);if d>max{return None}
         field.heap.pop();
@@ -298,7 +307,7 @@ fn nearest_indices(v:&View,o:&Object,goals:&HashSet<usize>,max:f64)->Option<(f64
             if k!=3&&blocked[j]||!field.improve(j,total){continue}
             field.heap.push(Reverse((total.to_bits(),w.nav.cells[j],j)));
         }
-        if goals.contains(&i){return Some((d,p))}
+        if targets[i/64]&(1u64<<(i%64))!=0{return Some((d,p))}
     }
     None
 }
@@ -319,13 +328,44 @@ pub(super) fn indexed_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&Has
 pub(super) fn marked_detour(v:&View,o:&Object,goal:Vector,stop:f64,safe:impl Fn(Pos,Pos)->bool)->Option<Vec<Pos>>{
     search_detour(v,o,goal,stop,&HashSet::new(),&[],None,2048,80.,true,|_,a,b|safe(a,b))
 }
+#[inline]
+fn enters_zone(here:Pos,next:Pos,(z,r):Zone)->bool{
+    // Most infantry separation zones are less than one cell wide.
+    if next.0.abs_diff(z.0).max(next.1.abs_diff(z.1)) as f64>=r*256.{return false}
+    let after=gap(next,z);
+    after<r&&after<gap(here,z)+0.01
+}
+// A fractional destination can be farther than half a cell from every
+// centre, or all candidate cells can be occupied. Prove such searches
+// impossible before expanding the frontier. Larger disks, explicit goals,
+// and searches allowed to return a partial approach have their own rules.
+fn has_stop_cell(goal:Vector,stop:f64,open:impl Fn(Pos)->bool)->bool{
+    if !(0.0..=2.0).contains(&stop)||!goal.0.is_finite()||!goal.1.is_finite(){return true}
+    let (x,y)=((goal.0/256.).floor()as i32,(goal.1/256.).floor()as i32);
+    let r=stop.ceil()as i32+1;
+    (x.saturating_sub(r)..=x.saturating_add(r)).any(|a|
+        (y.saturating_sub(r)..=y.saturating_add(r)).any(|b|{
+            let p=(a,b);
+            open(p)&&(d(goal,mid(p))-stop).max(0.)<=0.5
+        }))
+}
 fn search_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&HashSet<Pos>,danger:&[Zone],
           ends:Option<&HashSet<Pos>>,cap:usize,max:f64,approach:bool,mut safe:impl FnMut(Option<(usize,usize)>,Pos,Pos)->bool)->Option<Vec<Pos>>{
     let w=v.w;let from=raw(o);let pos=source_cell(o);
     if !start(v,o)||blocked.contains(&pos)||danger.iter().any(|&(p,r)|gap(from,p)>=r&&d(goal,p)+stop+0.5<r){return None}
     let origin=*w.nav.idx.get(&pos)? as usize;let kind=domain(v,o);let foot=infantry(v,o,kind);
     let remaining=|p| (d(goal,mid(p))-stop).max(0.);
-    let mut best=HashMap::from([(origin,0.)]);let mut parent=HashMap::new();
+    if !approach&&ends.is_none()&&!has_stop_cell(goal,stop,|p|{
+        p==pos||(!blocked.contains(&p)&&allowed(v,p,kind))
+    }){return None}
+    let targets=ends.map(|g|target_mask(w.nav.cells.len(),g.iter().filter_map(|p|w.nav.idx.get(p).map(|&i|i as usize))));
+    // Use the navigation graph's existing indices for A* labels as well.
+    // Mark the same building cells as the distance field. An infantryman
+    // already on a foundation can still take its first step off it.
+    let mut best=vec![f64::INFINITY;w.nav.cells.len()];
+    if kind!=3{for &i in v.snap.obstacles(){best[i as usize]=f64::NEG_INFINITY;}}
+    best[origin]=0.;
+    let mut parent=vec![0u32;best.len()];
     let mut heap=BinaryHeap::from([Reverse((remaining(pos).to_bits(),0u64,pos,origin))]);let mut visited=0;
     let mut closest=None;
     let on_deck=approach&&(o.on_bridge||w.ground.bridge_deck.contains(&pos));
@@ -333,11 +373,11 @@ fn search_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&HashSet<Pos>,da
     while let Some(Reverse((_,bits,p,mut j)))=heap.pop(){
         let cost=f64::from_bits(bits);
         if visited==cap{break}
-        if best[&j]!=cost{continue}
+        if best[j]!=cost{continue}
         visited+=1;
-        if ends.map_or_else(||remaining(p)<=0.5,|g|g.contains(&p)){
+        if targets.as_ref().map_or_else(||remaining(p)<=0.5,|g|g[j/64]&(1u64<<(j%64))!=0){
             let mut path=vec![];
-            while j!=origin{path.push(mid(w.nav.cells[j]));j=parent[&j];}
+            while j!=origin{path.push(mid(w.nav.cells[j]));j=parent[j] as usize;}
             path.reverse();return Some(path)
         }
         if approach && j!=origin && !w.ground.bridge_deck.contains(&p) && !w.trees.contains(&p){
@@ -351,17 +391,17 @@ fn search_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&HashSet<Pos>,da
         }
         for (slot,&(k,c))in neighbors(w,j,kind,foot&&j==origin).iter().enumerate(){
             let q=w.nav.cells[k];let total=cost+c;
-            if total>max||best.get(&k).is_some_and(|&old|old<=total)||blocked.contains(&q)||kind!=3&&v.snap.footprint().contains(&q){continue}
+            if total>max||best[k]<=total||blocked.contains(&q){continue}
             let here=mid(p);let next=mid(q);
-            if danger.iter().any(|&(z,r)|gap(next,z)<r&&gap(next,z)<gap(here,z)+0.01){continue}
+            if danger.iter().any(|&zone|enters_zone(here,next,zone)){continue}
             if !safe((j!=origin).then_some((j,slot)),if j==origin{from}else{here},next){continue}
-            best.insert(k,total);parent.insert(k,j);
+            best[k]=total;parent[k]=j as u32;
             heap.push(Reverse(((total+remaining(q)).to_bits(),total.to_bits(),q,k)));
         }
     }
     let (_,_,_,mut j)=closest?;
     let mut path=vec![];
-    while j!=origin{path.push(mid(w.nav.cells[j]));j=parent[&j];}
+    while j!=origin{path.push(mid(w.nav.cells[j]));j=parent[j] as usize;}
     path.reverse();Some(path)
 }
 
@@ -813,6 +853,45 @@ fn direct26_segments(){
  }
  assert_eq!((all.len(),fractions.len(),limits.len()),(2,2850,135));
  assert!(diff.is_empty(),"{} mismatches, first {:?}",diff.len(),diff.first());
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_precheck_matches_exhaustive_grid(){
+    let cells=(-4..=4).flat_map(|x|(-4..=4).map(move|y|(x,y))).collect::<Vec<_>>();
+    for dx in [-256.,-128.,-0.5,0.,0.25,1.,64.,127.999,128.,192.,255.99,256.]{
+        for dy in [-128.,0.,1.,63.8,128.,256.]{
+            for stop in [0.,0.01,0.5,1.,1.1,2.]{
+                for mask in [0,1,2,3]{
+                    let open=|(x,y):Pos|match mask{0=>true,1=>x>0,2=>x<0&&y<0,_=>false};
+                    let goal=(dx,dy);
+                    assert_eq!(has_stop_cell(goal,stop,open),
+                        cells.iter().any(|&p|open(p)&&(d(goal,mid(p))-stop).max(0.)<=0.5));
+                }
+            }
+        }
+    }
+    assert!(!has_stop_cell((0.,0.),0.,|_|true));
+    assert!(has_stop_cell((0.,128.),0.,|p|p==(-1,0)));
+    assert!(has_stop_cell((0.,128.),0.,|p|p==(0,0)));
+    assert!(has_stop_cell((0.,128.),3.,|_|false));
+}
+
+#[cfg(test)]
+#[test]
+fn detour_zone_filter_preserves_boundaries_and_escape(){
+    let z=(7384,4657);
+    for radius in [0.,0.75,1.,1.5,2.75,8.,40.]{
+        for dx in [-257,-192,-1,0,1,191,192,193,256,257,704,10240]{
+            for dy in [-192,-1,0,1,192,256]{
+                let next=(z.0+dx,z.1+dy);
+                for here in [z,next,(next.0-256,next.1+256),(next.0+256,next.1)]{
+                    assert_eq!(enters_zone(here,next,(z,radius)),
+                        gap(next,z)<radius&&gap(next,z)<gap(here,z)+0.01);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

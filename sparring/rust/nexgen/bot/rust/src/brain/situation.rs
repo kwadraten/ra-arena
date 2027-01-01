@@ -386,7 +386,13 @@ impl Reading{
         }
         let name=|o:&Object|w.types[&o.pointer_technotypeclass].name.as_str();
         let cy=ours.iter().find(|o|o.object_type==6&&name(o).contains("Construction Yard")).map(|o|coord(o));
-        self.origin=cy.or_else(||anchor(&ours));self.goal=anchor(&theirs);
+        self.origin=cy.or_else(||anchor(&ours));
+        // A passing scout contributes to the threat model above its location,
+        // but must not drag the opponent's base back to our own doorstep.
+        self.goal=match v.snap.duel {
+            Some(duel)=>duel.base.map(|(x,y)|((x*256+128)as f64,(y*256+128)as f64)),
+            None=>anchor(&theirs),
+        };
         let source=cy.or_else(||ours.iter().find(|o|o.object_type!=6&&name(o).contains("Construction Vehicle")).map(|o|coord(o))).unwrap_or_default();
         self.opponents.clear();
         for h in &enemies{self.opponents.push(Enemy::read(v,h,&groups[&h.self_],source));}
@@ -415,20 +421,12 @@ impl Reading{
             self.assets.sort_by(|a,b|b.2.total_cmp(&a.2));
         }
         let water=w.ground.water;
-        // Arena can deduce both starts on a two-slot map before contact.
-        // This fallback affects geometric distance only, never recognition,
-        // enemy assets, orders, or the observed anchor.
-        let inferred=||{
-            if enemies.len()!=1 || !v.snap.allies.ready{return None}
-            let &(x,y)=v.snap.allies.starts.get(&enemies[0].self_)?;
-            Some(((x*256+128)as f64,(y*256+128)as f64))
-        };
-        let both=self.origin.zip(self.goal.or_else(inferred));
+        let both=self.origin.zip(self.goal);
         let (d,divide)=both.filter(|_|water.size>0).map(|(a,b)|{
             w.ground.geo.capped(&w.nav,grid(a),grid(b),60000)
         }).unwrap_or((f64::INFINITY,false));
         self.big=water.size>=20000;
-        if !self.known{
+        if !self.known || v.snap.duel.is_some(){
             self.verdict=classify(water,d,divide,true);
             self.known=water.size>0&&both.is_some();
         }

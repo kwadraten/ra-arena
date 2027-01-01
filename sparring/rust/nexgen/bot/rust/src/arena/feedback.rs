@@ -187,8 +187,12 @@ impl Movement {
         });
     }
     pub fn stalled(&self, u: &Object, to: Pos, f: u32) -> bool {
+        !u.airborne && self.motionless(u, to, f)
+    }
+    // A stalled ground-maneuver probe and a scout failing to start an
+    // acknowledged march use the same receipts and unit identity.
+    pub fn motionless(&self, u: &Object, to: Pos, f: u32) -> bool {
         u.speed_percentage == 0.
-            && !u.airborne
             && self.legs.get(&(u.pointer_self, to)).is_some_and(|e| {
                 e.uid == u.unique_id
                     && e.from == at(u)
@@ -234,6 +238,10 @@ mod motion_tests {
         m.receipt(&p(80), true);
         assert!(!m.stalled(&u, (38, 52), 85));
         assert!(m.stalled(&u, (38, 52), 100));
+        u.airborne = true;
+        assert!(m.motionless(&u, (38, 52), 100));
+        assert!(!m.stalled(&u, (38, 52), 100));
+        u.airborne = false;
         assert!(!m.stalled(&u, (37, 52), 100));
         assert!(!m.stalled(&u, (38, 52), 245));
         u.coordinates = Some(view::loc((39, 55)));

@@ -1031,15 +1031,12 @@ impl Budget {
                 result.continued.push(q);
             }
         }
-        // Like a Python frozenset, category order uses one hash seed for
-        // this process. Native current jobs keep their original order.
-        use std::{
-            hash::{BuildHasher, RandomState},
-            sync::OnceLock,
-        };
-        static SEED: OnceLock<RandomState> = OnceLock::new();
-        let state = SEED.get_or_init(RandomState::new);
-        result.continued.sort_by_key(|&q| state.hash_one(q));
+        // Use the arena match seed for the forecast's set traversal. A
+        // process restart must not change the order of simulated spending.
+        // Already-running jobs keep their original order.
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let state = BuildHasherDefault::<DefaultHasher>::default();
+        result.continued.sort_by_key(|&q| state.hash_one((v.snap.s.economy_session_id, q)));
         result
     }
 }

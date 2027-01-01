@@ -27,7 +27,7 @@ impl Tile {
         self.known && self.pass & 32 != 0
     }
 }
-fn ix(p: Pos) -> usize {
+pub(super) fn ix(p: Pos) -> usize {
     (p.1 * 512 + p.0) as usize
 }
 fn xy(n: usize) -> Pos {
@@ -42,6 +42,12 @@ fn basic(kind: u8) -> u32 {
 }
 pub struct Terrain {
     grid: Vec<Tile>,
+    // 0 = black, 1 = previously explored, current epoch = in sight.
+    // The static atlas populates grid, never this mask.
+    sight: Vec<u32>,
+    epoch: u32,
+    explored: usize,
+    playable_cells: usize,
     side: u32,
     bounds: Option<[i32; 4]>,
     known: Vec<usize>,
@@ -56,6 +62,10 @@ impl Default for Terrain {
     fn default() -> Self {
         Self {
             grid: vec![Tile::default(); 512 * 512],
+            sight: vec![0; 512 * 512],
+            epoch: 1,
+            explored: 0,
+            playable_cells: 0,
             side: 1,
             bounds: None,
             known: vec![],
@@ -192,6 +202,7 @@ impl Terrain {
         let old = self.grid[n];
         if !old.known {
             self.known.push(n);
+            self.playable_cells += usize::from(self.playable(p));
             self.side = self.side.max(1 + p.0.max(p.1) as u32);
         }
         self.dirty |= !old.known
@@ -201,7 +212,42 @@ impl Terrain {
             || old.land() != t.land();
         self.grid[n] = t;
     }
-    pub fn update(&mut self, d: &Value, c: &Catalog, s: &GameState) -> Result<()> {
+    pub(super) fn coverage(&self) -> (usize, usize) {
+        (self.explored, self.playable_cells)
+    }
+    pub(super) fn visible(&self, p: Pos) -> bool {
+        valid(p) && self.sight[ix(p)] == self.epoch
+    }
+    pub(super) fn unexplored(&self, p: Pos) -> bool {
+        self.playable(p) && self.grid[ix(p)].known && self.sight[ix(p)] == 0
+    }
+    pub(super) fn dark_cells(&self) -> impl Iterator<Item = Pos> + '_ {
+        self.known
+            .iter()
+            .copied()
+            .filter(|&i| self.sight[i] == 0)
+            .map(xy)
+            .filter(|&p| self.playable(p))
+    }
+    fn observe(&mut self, p: Pos, now: bool) {
+        if !valid(p) {
+            return;
+        }
+        if self.sight[ix(p)] == 0 {
+            self.explored += usize::from(self.playable(p));
+            self.sight[ix(p)] = 1;
+        }
+        if now {
+            self.sight[ix(p)] = self.epoch;
+        }
+    }
+    pub fn update(&mut self, packet: &Packet, c: &Catalog, s: &GameState) -> Result<()> {
+        let d = &packet.data;
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch < 2 {
+            self.sight.iter_mut().for_each(|n| *n = (*n).min(1));
+            self.epoch = 2;
+        }
         self.live.clear();
         self.occupied.clear();
         let info = &d["matchInfo"]["map"];
@@ -221,6 +267,7 @@ impl Terrain {
                     _ => continue,
                 };
                 let p = (x + n as i32, y);
+                self.observe(p, k >= b'g');
                 if !self.cell(p).known {
                     self.publish(
                         p,
@@ -234,37 +281,37 @@ impl Terrain {
                 }
             }
         }
-        for row in array(d, "terrain") {
-            let p = pos(row);
+        for row in &packet.terrain {
+            let p = (row.x, row.y);
             if !valid(p) {
                 continue;
             }
             self.live.insert(p);
-            let kind = int(&row["kind"]).clamp(0, 11) as u8;
-            let flags = row["siteFlags"].as_u64().map(|n| n as u32);
+            self.observe(p, true);
+            let kind = row.kind.clamp(0, 11) as u8;
+            let flags = row.site_flags;
             let t = Tile {
                 known: true,
                 kind,
-                level: int(&row["height"]).clamp(0, 63),
+                level: row.height.unwrap_or_default().clamp(0, 63),
                 flags,
-                pass: row["passable"]
-                    .as_u64()
-                    .map_or_else(|| basic(kind), |v| v as u32),
-                deck: flags.map_or(int(&row["bridgeDeck"]) > 0, |f| f & 0x100000 != 0),
+                pass: row.passable.unwrap_or_else(|| basic(kind)),
+                deck: flags.map_or(row.bridge_deck.unwrap_or_default() > 0, |f| {
+                    f & 0x100000 != 0
+                }),
                 rock: flags.is_some_and(|f| f & ((1 << 23) | (1 << 24)) != 0),
             };
             self.publish(p, t);
-            if row["obstructed"] == true {
+            if row.obstructed == Some(true) {
                 self.occupied.insert(p);
             }
-            if let Some(value) = row["ore"].as_i64() {
+            if let Some(value) = row.ore {
                 if value > 0 {
                     self.minerals.insert(
                         p,
                         (
-                            value.min(1_000_000) as i32,
-                            row["gems"]
-                                .as_bool()
+                            value.min(1_000_000),
+                            row.gems
                                 .unwrap_or_else(|| self.minerals.get(&p).is_some_and(|v| v.1)),
                         ),
                     );
@@ -301,7 +348,13 @@ impl Terrain {
         }
         t.land() && !t.deck && matches!(t.kind, 0 | 1 | 5 | 7 | 11)
     }
-    fn adjacent(&self, a: Pos, b: Pos, water: bool) -> bool {
+    pub(super) fn adjacent(&self, a: Pos, b: Pos, water: bool) -> bool {
+        self.adjacent_from(a, b, water, false)
+    }
+
+    // While rounding a corner, a moving infantry unit's reported cell can
+    // be marked as a cliff. Trust its presence for the first step out only.
+    pub(super) fn adjacent_from(&self, a: Pos, b: Pos, water: bool, occupied_origin: bool) -> bool {
         if !self.playable(a) || !self.playable(b) {
             return false;
         }
@@ -310,7 +363,7 @@ impl Terrain {
         if water {
             return t.water() && u.water();
         }
-        if !t.land() || !u.land() {
+        if !(t.land() || occupied_origin && t.known && !t.water()) || !u.land() {
             return false;
         }
         if t.deck || u.deck {

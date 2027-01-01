@@ -109,11 +109,11 @@ impl Registry {
     pub(super) fn deployed(&self,id:&str)->Option<&str>{self.mobile.iter().find_map(|(building,m)|(m==id).then_some(building.as_str()))}
 }
 impl World {
-    pub(super) fn mcv(&self,n:&str)->bool{self.ident.member(7,n)}
-    pub(super) fn yard(&self,n:&str)->bool{self.ident.member(9,n)}
+    pub(crate) fn mcv(&self,n:&str)->bool{self.ident.member(7,n)}
+    pub(crate) fn yard(&self,n:&str)->bool{self.ident.member(9,n)}
     pub(super) fn miner(&self,n:&str)->bool{self.ident.member(6,n)}
-    pub(super) fn refn(&self,n:&str)->bool{self.ident.member(2,n)}
-    pub(super) fn war(&self,n:&str)->bool{self.ident.member(3,n)}
+    pub(crate) fn refn(&self,n:&str)->bool{self.ident.member(2,n)}
+    pub(crate) fn war(&self,n:&str)->bool{self.ident.member(3,n)}
     pub(super) fn depot(&self,n:&str)->bool{self.ident.member(10,n)}
     pub(super) fn psychic_country(&self,id:&str)->bool{
         self.catalog.roles.get("Control").and_then(|r|r.get("PsychicCountries")).map_or(id=="YuriCountry",|v|has(v,id))

@@ -19,6 +19,15 @@ done
 cargo build --locked --profile "$profile" -j "${JOBS:-2}"
 install -m 755 "$CARGO_TARGET_DIR/$profile/nexgen-arena" "$out/nexgen-arena"
 cd "$root"
+# Package the public draw on each install. Cargo artifacts may be shared
+# with a standalone export. The table never contains the live seats.
+table="$root/../../../examples/ladder/maps.json"
+if [[ -f "$table" ]]; then
+    install -m 644 "$table" "$out/data/duel_maps.json"
+else
+    echo "No public draw table in this export. Using atlas waypoints only." >&2
+    install -m 644 /dev/stdin "$out/data/duel_maps.json" <<< '{}'
+fi
 for file in NexGen.ini SuperWeapons.ini CombatEstimate.ini UnitRoles.ini spawn.ini \
     {Defense,CounterProduction,DevMode,Maneuver,ModeSelect,SpecialTasks,UnitScore}{,_Hard}.xlsx; do
     install -m 644 "YURI/$file" "$out/YURI/$file"

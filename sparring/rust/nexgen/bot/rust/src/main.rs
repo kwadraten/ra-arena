@@ -19,5 +19,11 @@ mod live;
 mod nav;
 mod special;
 fn main() -> anyhow::Result<()> {
+    // This process owns one house. Run the upstream team iterators on the
+    // seat thread even when launched without a RAYON_NUM_THREADS setting.
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .use_current_thread()
+        .build_global()?;
     arena::run()
 }

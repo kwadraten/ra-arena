@@ -151,3 +151,37 @@ fn paired_realtime_chain_clocks(){
         }
     }
 }
+
+#[test]
+fn packed_origins_keep_holes_boundaries_and_drain_order() {
+    let grid: HashSet<_> = (-7..=504)
+        .filter(|x| *x != 91)
+        .map(|x| (x, 2))
+        .chain([(-7, 0), (504, 0)])
+        .collect();
+    let blocked = HashSet::from([(56, 2), (57, 2), (504, 0)]);
+    let mut free = Origins::ground(&grid, &blocked).unwrap();
+    let mut remaining: HashSet<_> = grid.difference(&blocked).copied().collect();
+    for y in -1..=3 {
+        for x in -9..=507 {
+            assert_eq!(free.contains((x, y)), remaining.contains(&(x, y)));
+        }
+    }
+    for (y, a, b) in [
+        (2, 54, 187),
+        (2, 55, 189),
+        (-1, -10, 64),
+        (0, -7, -7),
+        (2, 504, 530),
+        (2, -200, 0),
+        (2, -8, 504),
+        (2, 0, 510),
+        (3, -7, 500),
+    ] {
+        let expected: Vec<_> = (a..=b).filter(|&x| remaining.remove(&(x, y))).collect();
+        let mut visited = vec![];
+        free.take(y, a, b, |x| visited.push(x));
+        assert_eq!(visited, expected);
+    }
+    assert!(remaining.is_empty());
+}

@@ -268,6 +268,11 @@ impl Observations {
             };
         }
         self.frame = v.f;
+        // The opening distance is defined by the spawn pair. A mobile
+        // base changes current distances but never rewrites this history.
+        if v.snap.duel.is_some() {
+            self.starts.extend(v.snap.allies.starts.iter().map(|(&h, &p)| (h, p)));
+        }
         for o in &v.snap.s.objects {
             if o.health <= 0 || o.in_limbo || self.starts.contains_key(&o.pointer_house) {
                 continue;

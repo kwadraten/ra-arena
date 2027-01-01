@@ -4,6 +4,24 @@
 use super::catalog::{country, NEUTRAL, OWN, QUEUES};
 use super::*;
 use crate::wire::ra2yr::{Coordinates, Factory, House};
+
+struct Job {
+    ty: u32,
+    progress: i32,
+    product: u32,
+    id: Option<String>,
+}
+
+fn active_job<'a>(d: &'a Value, row: &Value) -> Option<&'a str> {
+    let mut matching = array(d, "productionJobs").iter().filter(|j| {
+        j["category"] == row["category"]
+            && j["type"] == row["type"]
+            && matches!(string(&j["state"]), "building" | "paused" | "ready")
+    });
+    let id = matching.next()?["jobId"].as_str()?;
+    (!id.is_empty() && matching.next().is_none()).then_some(id)
+}
+
 #[derive(Default)]
 pub struct Track {
     next: u32,
@@ -14,8 +32,10 @@ pub struct Track {
     // Map objectives known at launch. Never assign one a command alias
     // until the seat observes that building.
     sites: BTreeMap<Pos, (u32, u32)>,
-    jobs: HashMap<usize, (u32, i32, u32)>,
+    jobs: HashMap<usize, Job>,
+    identity: Option<(i32, i32)>,
     pub starts: HashMap<u32, Pos>,
+    pub(super) base: bases::Tracker,
     pub missing: usize,
 }
 pub fn at(o: &Object) -> Pos {
@@ -91,25 +111,75 @@ impl Track {
         }
     }
     pub(super) fn cancelled(&mut self, ty: u32) {
-        self.jobs.retain(|_, entry| entry.0 != ty);
+        // On identity-v1 the job's own terminal state takes precedence over
+        // a cancellation by type, which may apply to another queued copy.
+        self.jobs.retain(|_, j| j.id.is_some() || j.ty != ty);
+    }
+    fn contiguous(&self, d: &Value) -> bool {
+        let Some((tick, frame)) = self.identity else {
+            return false;
+        };
+        let marker = &d["identityEvents"][0];
+        marker["kind"] == "interval"
+            && marker["frame"] == frame
+            && tick.checked_add(1) == Some(int(&d["tick"]))
     }
     // The original brain binds a task to a product while it is still in
     // the factory. Arena assigns an alias only after delivery. Transfer the
     // product key exactly once when its queue ends or rolls over. A new
     // unit of the same type during an ongoing job (e.g. a crate or clone)
     // must not steal the unfinished product.
-    fn released(&self, d: &Value, c: &Catalog) -> BTreeMap<u32, u32> {
-        let mut out = BTreeMap::new();
-        for slot in 0..QUEUES.len() {
-            let Some(&(ty, progress, ptr)) = self.jobs.get(&slot) else {
-                continue;
+    fn released<'v>(
+        &self,
+        d: &'v Value,
+        c: &Catalog,
+        inputs: &[(u32, &'v Value)],
+    ) -> HashMap<&'v str, u32> {
+        let mut out = HashMap::new();
+        for (&slot, job) in &self.jobs {
+            let ty = c.name(job.ty);
+            let target = if let Some(id) = &job.id {
+                if !self.contiguous(d) {
+                    continue;
+                }
+                let Some(done) = array(d, "productionJobs").iter().find(|j| {
+                    j["jobId"] == id.as_str()
+                        && j["category"] == QUEUES[slot]
+                        && j["type"] == ty
+                        && matches!(string(&j["state"]), "placed" | "released")
+                }) else {
+                    continue;
+                };
+                let [recipient] = array(done, "products") else {
+                    continue;
+                };
+                Some(string(recipient))
+            } else {
+                // Legacy hosts have no job IDs. Only a single fresh candidate
+                // and independently observed queue rollover can link a task.
+                if self.identity.is_some()
+                    || d["productionJobs"].is_array()
+                    || d["identityEvents"].is_array()
+                    || array(d, "production").iter().any(|row| {
+                        row["category"] == QUEUES[slot]
+                            && row["type"] == ty
+                            && int(&row["progress"]) >= job.progress
+                    })
+                {
+                    continue;
+                }
+                None
             };
-            if !array(d, "production").iter().any(|row| {
-                row["category"] == QUEUES[slot]
-                    && row["type"] == c.name(ty)
-                    && int(&row["progress"]) >= progress
-            }) {
-                out.insert(ty, ptr);
+            let mut candidates = inputs.iter().filter_map(|&(owner, row)| {
+                let alias = string(&row["id"]);
+                (owner == OWN
+                    && row["type"] == ty
+                    && !self.known_own.contains(alias)
+                    && target.is_none_or(|wanted| wanted == alias))
+                .then_some(alias)
+            });
+            if let (Some(alias), None) = (candidates.next(), candidates.next()) {
+                out.insert(alias, job.product);
             }
         }
         out
@@ -121,6 +191,7 @@ impl Track {
     fn objects<'v>(
         &mut self,
         d: &'v Value,
+        terrain: &[VisibleTile],
         s: &mut GameState,
         c: &Catalog,
         players: &HashMap<&str, u32>,
@@ -160,21 +231,7 @@ impl Track {
         }
         ensure!(inputs.len() <= 4096, "object budget");
         let mut current = HashMap::new();
-        let mut delivered = self.released(d, c);
-        // A hidden worker can reappear during the same step as a new
-        // production. Multiple new identical units (clones, capture, gift)
-        // are indistinguishable without a public origin link. Do not let
-        // their array order determine which one inherits a special task.
-        let mut candidates = HashSet::new();
-        for &(owner, row) in &inputs {
-            if owner != OWN || self.known_own.contains(string(&row["id"])) {
-                continue;
-            }
-            let ty = c.models[string(&row["type"])].ptr;
-            if !candidates.insert(ty) {
-                delivered.remove(&ty);
-            }
-        }
+        let mut delivered = self.released(d, c, &inputs);
         for &(owner, row) in &inputs {
             let m = &c.models[string(&row["type"])];
             let name = string(&row["id"]);
@@ -191,7 +248,7 @@ impl Track {
                 .map(|o| o.pointer_self)
                 .or_else(|| {
                     if first_own {
-                        delivered.remove(&m.ptr)
+                        delivered.remove(name)
                     } else {
                         None
                     }
@@ -286,10 +343,24 @@ impl Track {
                 crush_telemetry_version: 1,
                 ..Default::default()
             };
-            if owner == OWN {
-                self.starts.entry(owner).or_insert(pos);
-            }
             s.objects.push(object);
+        }
+        // An escort can be listed first and even start closer to another
+        // waypoint. Never follow the MCV into the centre with our own start.
+        if !self.starts.contains_key(&OWN) {
+            if let Some(o) = s
+                .objects
+                .iter()
+                .filter(|o| o.pointer_house == OWN && o.on_map)
+                .min_by_key(|o| {
+                    !matches!(
+                        c.name(o.pointer_technotypeclass),
+                        "AMCV" | "SMCV" | "PCV" | "NACNST" | "GACNST" | "YACNST"
+                    )
+                })
+            {
+                self.starts.insert(OWN, at(o));
+            }
         }
         let mut aboard = Vec::new();
         for o in &mut s.objects {
@@ -339,10 +410,10 @@ impl Track {
         // The anchor can remain in shroud even when its near edge is seen.
         // Keep no phantom objectives once a site is gone or has been seen.
         if !self.sites.is_empty() {
-            let clear: HashSet<_> = array(d, "terrain")
+            let clear: HashSet<_> = terrain
                 .iter()
-                .filter(|t| t["obstructed"] == false)
-                .map(pos)
+                .filter(|t| t.obstructed == Some(false))
+                .map(|t| (t.x, t.y))
                 .collect();
             self.sites.retain(|&p, &mut (ty, _)| {
                 !clear.contains(&p)
@@ -393,11 +464,29 @@ impl Track {
             let pct = int(&row["progress"]).clamp(0, 100);
             let completed = matches!(string(&row["state"]), "ready" | "completed");
             let paused = matches!(string(&row["state"]), "paused" | "hold");
-            let product = match self.jobs.get(&slot) {
-                Some(&(ty, last, ptr)) if ty == m.ptr && pct >= last => ptr,
-                _ => self.allocate(),
-            };
-            latest.insert(slot, (m.ptr, pct, product));
+            let id = active_job(d, row);
+            let product = self
+                .jobs
+                .get(&slot)
+                .filter(|j| {
+                    j.ty == m.ptr
+                        && match (j.id.as_deref(), id) {
+                            (Some(a), Some(b)) => a == b && self.contiguous(d),
+                            (None, None) => self.identity.is_none() && pct >= j.progress,
+                            _ => false,
+                        }
+                })
+                .map(|j| j.product)
+                .unwrap_or_else(|| self.allocate());
+            latest.insert(
+                slot,
+                Job {
+                    ty: m.ptr,
+                    progress: pct,
+                    product,
+                    id: id.map(str::to_owned),
+                },
+            );
             seen.queues.insert(m.ptr, row);
             if completed {
                 seen.ready.insert(m.ptr);
@@ -437,10 +526,17 @@ impl Track {
             });
         }
         self.jobs = latest;
+        if self.identity.is_some()
+            || d["productionJobs"].is_array()
+            || d["identityEvents"].is_array()
+        {
+            self.identity = Some((int(&d["tick"]), int(&d["frame"])));
+        }
     }
     pub fn frame<'v>(
         &mut self,
         d: &'v Value,
+        terrain: &[VisibleTile],
         c: &Catalog,
         session: u64,
         start: i32,
@@ -508,7 +604,7 @@ impl Track {
             type_array_index: -1,
             ..Default::default()
         });
-        let mut seen = self.objects(d, &mut gs, c, &players)?;
+        let mut seen = self.objects(d, terrain, &mut gs, c, &players)?;
         self.factories(d, &mut gs, c, &mut seen);
         Ok((gs, seen))
     }

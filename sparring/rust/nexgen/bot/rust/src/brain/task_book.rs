@@ -224,7 +224,11 @@ fn targets(v:&View,task:&Task,survey:&units::Alliances,bases:&mut HashMap<u32,Po
             let (x,y)=point(b);bases.entry(b.pointer_house).or_insert((x+1,y+1));
         }
     }
-    let from=|p|if capture{bases.get(&p).or_else(||starts.get(&p))}else{starts.get(&p)};
+    let from=|p| {
+        if !capture {return starts.get(&p)}
+        if let Some(duel)=v.snap.duel.as_ref().filter(|d|d.enemy==p) {return duel.base.as_ref()}
+        bases.get(&p).or_else(||starts.get(&p))
+    };
     let team=|o|o==v.h.self_||neighbors.contains(&o);
     let land=&v.w.ground.survey;let nav=&v.w.nav;
     let mut candidates=vec![];

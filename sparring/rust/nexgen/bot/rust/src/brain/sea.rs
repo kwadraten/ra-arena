@@ -70,6 +70,11 @@ fn touched(r:Rect,groups:&Labels)->HashSet<usize>{
 }
 fn unit(p:Pos)->Rect{Rect::new(0,Size{w:1,h:1,adj:0,base:false},p)}
 impl Seas{
+    pub(super) fn ground_link(&self, a: Pos, b: Pos) -> Option<bool> {
+        let a = touched(unit(a), &self.repaired);
+        let b = touched(unit(b), &self.repaired);
+        (!a.is_empty() && !b.is_empty()).then(|| !a.is_disjoint(&b))
+    }
     pub fn new(map:&NavalMapQuery)->Self{
         let nodes:BTreeMap<_,_>=map.cells.iter().map(|c|((c.x,c.y),c)).collect();
         let (wet,_)=labels(&nodes,0);
@@ -161,11 +166,23 @@ impl Seas{
             plain.entry(h).or_default().extend(touched(r,&self.land));
             repaired.entry(h).or_default().extend(touched(r,&self.repaired));
         }
+        // A duel may have full terrain but no enemy objects. Use a position
+        // only for connectivity. It never owns an island or adds army value.
+        let can_rule_out_land = v.snap.duel.is_none_or(|d| {
+            let Some(cell) = d.base.filter(|_| enemies.contains(&d.enemy)) else {return false};
+            let r = unit(cell);
+            let areas = touched(r,&self.repaired);
+            let identified = !areas.is_empty();
+            repaired.entry(d.enemy).or_default().extend(areas);
+            plain.entry(d.enemy).or_default().extend(touched(r,&self.land));
+            if d.full_map && identified {bases.entry(d.enemy).or_default().push(r);}
+            d.full_map && identified
+        });
         islands.retain(|p|!occupied.contains(p));
         score.air_islands=islands.difference(&mobile).copied().collect();
         let linked=|groups:&HashMap<u32,HashSet<usize>>,h:u32|groups.get(&me).zip(groups.get(&h)).is_some_and(|(a,b)|!a.is_disjoint(b));
         let land_enemy=enemies.iter().any(|&h|linked(&repaired,h));
-        score.disconnected=repaired.get(&me).is_some_and(|v|!v.is_empty())&&!enemies.is_empty()&&!land_enemy;
+        score.disconnected=can_rule_out_land&&repaired.get(&me).is_some_and(|v|!v.is_empty())&&!enemies.is_empty()&&!land_enemy;
         for sid in 0..self.coast.len(){
             let connected=|h:&u32|!self.coast[sid].is_empty()&&bases.get(h)
                 .is_some_and(|buildings|buildings.iter().any(|r|self.coast_connected(sid,*r,radius)));

@@ -12,13 +12,48 @@ use std::{
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
 };
+mod bases;
 pub(crate) mod catalog;
 mod output;
+mod recon;
 mod services;
 mod static_map;
 mod terrain;
 mod view;
 use catalog::{Catalog, OWN};
+
+// A step can carry thousands of visible cells. Decode those in one pass,
+// skipping unused properties instead of building a JSON tree for every cell.
+// Keep the rest of the view extensible for different referee versions.
+#[derive(serde::Deserialize)]
+struct Packet {
+    #[serde(default)]
+    terrain: Vec<VisibleTile>,
+    #[serde(flatten)]
+    data: Value,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VisibleTile {
+    x: i32,
+    y: i32,
+    #[serde(default)]
+    kind: i32,
+    gems: Option<bool>,
+    height: Option<i32>,
+    bridge_deck: Option<i32>,
+    obstructed: Option<bool>,
+    passable: Option<u32>,
+    ore: Option<i32>,
+    site_flags: Option<u32>,
+}
+
+#[cfg(test)]
+fn packet(view: Value) -> Packet {
+    serde_json::from_value(view).unwrap()
+}
+
 fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v.get(k)
         .and_then(Value::as_array)
@@ -53,6 +88,7 @@ struct Options {
     trace: Option<File>,
     roster: Option<File>,
     books: &'static str,
+    identity: bool,
 }
 impl Options {
     fn parse() -> Result<Self> {
@@ -66,6 +102,7 @@ impl Options {
             tiles: None,
             session: 1,
             books: "normal",
+            identity: false,
             trace: None,
             roster: None,
         };
@@ -76,6 +113,7 @@ impl Options {
                 "--atlas" => out.atlas = Some((get()?.into(), get()?)),
                 "--terrain" => out.tiles = Some(get()?.into()),
                 "--seed" => out.session = get()?.parse::<u64>()?.max(1),
+                "--identity" => out.identity = true,
                 "--books" => {
                     out.books = match get()?.as_str() {
                         "normal" => "normal",
@@ -108,6 +146,7 @@ struct Player {
     world: World,
     tasks: TaskReaders,
     track: view::Track,
+    recon: recon::Recon,
     brain: [Brain; 1],
     survey: MineralSurvey,
     pending: Vec<Pending>,
@@ -119,7 +158,7 @@ struct Player {
     tech: i32,
 }
 impl Player {
-    fn start(mut o: Options, opening: Option<&Value>) -> Result<Self> {
+    fn start(mut o: Options, opening: Option<&Packet>) -> Result<Self> {
         let game = o.game;
         let mut catalog = Catalog::read(&game)?;
         let mut terrain = Terrain::default();
@@ -177,6 +216,7 @@ impl Player {
             world,
             tasks,
             track,
+            recon: Default::default(),
             brain: [brain],
             survey: MineralSurvey::default(),
             pending: vec![],
@@ -188,8 +228,9 @@ impl Player {
             tech: 10,
         })
     }
-    fn decide(&mut self, d: &Value) -> Result<Vec<String>> {
+    fn decide(&mut self, packet: &Packet) -> Result<Vec<String>> {
         let begin = Instant::now();
+        let d = &packet.data;
         let tick = d["tick"]
             .as_i64()
             .and_then(|i| i32::try_from(i).ok())
@@ -230,6 +271,7 @@ impl Player {
                 json!({"frame":frame,"tick":tick,"units":project("units"),
                 "buildings":project("buildings"),"enemies":project("enemies"),
                 "neutralBuildings":project("neutralBuildings"),"production":array(d,"production"),
+                "identityEvents":d.get("identityEvents"),"productionJobs":d.get("productionJobs"),
                 "orderResults":array(d,"orderResults"),"matchInfo":{"map":{"name":d["matchInfo"]["map"]["name"]}}})
             )?;
         }
@@ -267,9 +309,9 @@ impl Player {
         for ty in self.pending.iter().filter_map(|p| p.cancelled(d)) {
             self.track.cancelled(ty);
         }
-        let (mut gs, seen) = self
-            .track
-            .frame(d, c, self.session, self.credits, self.tech)?;
+        let (mut gs, seen) =
+            self.track
+                .frame(d, &packet.terrain, c, self.session, self.credits, self.tech)?;
         let w = &mut self.world;
         let t = &mut self.terrain;
         let brains = &mut self.brain;
@@ -289,7 +331,7 @@ impl Player {
             false
         });
         brains[0].expire_orders(w, begin);
-        t.update(d, c, &gs)?;
+        t.update(packet, c, &gs)?;
         t.domains(c, &mut gs);
         if first || t.due(frame) {
             let (map, surface) = t.publish_map(frame);
@@ -330,12 +372,21 @@ impl Player {
         if let Some(a) = &self.atlas {
             a.resolve_starts(&mut self.track.starts, &gs, c);
         }
+        snap.duel =
+            self.track
+                .base
+                .observe(w, &gs, &self.track.starts, self.atlas.is_some(), |p| {
+                    t.visible(p)
+                });
         snap.arena_groups(&self.track.starts, |a, b| t.grouped(a, b))?;
         self.tasks.publish(&mut snap, &*brains);
         let mut io = output::Io::new(d, c, t, &snap.index, &seen, self.trace.is_some());
         io.world = Some(w);
         self.movement.observe(&snap.index, frame);
         io.movement = Some(&self.movement);
+        if let Some(a) = &self.atlas {
+            snap.scout = self.recon.step(&snap, &brains[0], &self.track, a, &io);
+        }
         let mut errors = Vec::new();
         macro_rules! stage {
             ($k:literal,$call:expr) => {
@@ -469,6 +520,7 @@ impl Player {
                 json!({"f":frame,"t":tick,"us":begin.elapsed().as_micros()as u64,"money":d["economy"]["credits"],
          "opening":b.arena_order.as_ref().map(|v|v.iter().map(|&p|io.c.name(p)).collect::<Vec<_>>()),
          "u":array(d,"units").len(),"b":array(d,"buildings").len(),"e":array(d,"enemies").len(),"queue":d["production"],
+         "opponentBase":self.track.base.diagnostic(),"scout":self.recon.diagnostic(&snap,&io),
          "probe":io.probes,"place":io.sites,"orders":io.events,"skip":io.denied,"results":counts,"error":errors,"missing":self.track.missing,"detail":diag})
             )?;
         } else if !errors.is_empty() {
@@ -491,6 +543,13 @@ fn line(reader: &mut impl BufRead, buf: &mut String, max: u64) -> Result<bool> {
 }
 pub fn run() -> Result<()> {
     let args = Options::parse()?;
+    // Protocol v2 starts with BOOT alone. Legacy referees reject unknown
+    // extensions, so a launcher targeting the newer referee opts in.
+    let extensions = if args.identity {
+        "placeable-v1,command-events-v1,identity-v1"
+    } else {
+        "placeable-v1,command-events-v1"
+    };
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
     let mut buf = String::new();
@@ -509,16 +568,17 @@ pub fn run() -> Result<()> {
         out,
         "{}",
         json!({"type":"ready","protocolVersion":2,"name":"NexGen","version":env!("CARGO_PKG_VERSION"),
-       "capability":"match-info-v1","extensions":"placeable-v1,command-events-v1"})
+       "capability":"match-info-v1","extensions":extensions})
     )?;
     out.flush()?;
     while line(&mut input, &mut buf, 1048576)? {
-        let d: Value = serde_json::from_str(&buf)?;
+        let d: Packet = serde_json::from_str(&buf)?;
         if let Some(o) = args.take() {
             player = Some(Player::start(o, Some(&d))?)
         }
         let ids = player.as_mut().context("missing seat")?.decide(&d)?;
-        let reply = serde_json::to_string(&json!({"type":"act","tick":d["tick"],"actionIds":ids}))?;
+        let reply =
+            serde_json::to_string(&json!({"type":"act","tick":d.data["tick"],"actionIds":ids}))?;
         ensure!(reply.len() < 16384, "reply too large");
         writeln!(out, "{reply}")?;
         out.flush()?;
