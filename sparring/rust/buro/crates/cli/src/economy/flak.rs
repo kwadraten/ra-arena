@@ -612,7 +612,7 @@ mod tests {
             ("repaired", false),
             ("resumed", true),
         ] {
-            let mut v = json!({"tick":300,"frame":4800,"rally":[50,19],"buildings":[],"actions":[],"production":[],"enemies":[],"neutralBuildings":[],
+            let mut v = json!({"tick":300,"frame":4800,"rally":[50,19],"buildings":[],"actions":[],"production":[],"enemies":[],"neutralBuildings":[],"terrain":[],
             "units":[
               {"id":"gun","type":"FV","category":"vehicle","x":10,"y":10,"health":100,"occupants":1},
               {"id":"escort","type":"BFRT","category":"vehicle","x":25,"y":10,"health":100,"occupants":4,"mission":"Move","moving":true,"destinationX":85,"destinationY":10}

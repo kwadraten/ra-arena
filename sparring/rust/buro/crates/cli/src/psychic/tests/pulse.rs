@@ -106,7 +106,9 @@ fn rush(i: u32, x: i32) -> Value {
     u["moving"] = json!(false);
     for (j, e) in v["enemies"].as_array_mut().unwrap().iter_mut().enumerate() {
         e["x"] = json!(14);
-        e["y"] = json!(6 + j % 3);
+        // At (11,7) only the two on the centre row are within radius 3.
+        // At (12,7) all eight can be hit.
+        e["y"] = json!(6 + (j + 2) % 3);
     }
     v["buildings"] =
         json!([{"id":"gate","type":"POST","category":"building","x":11,"y":6,"health":90}]);
@@ -137,7 +139,7 @@ fn a_rifle_screen_at_a_post_can_justify_a_short_move_before_a_pulse() {
     u["destinationY"] = json!(7);
     let (orders, a, _) = game.run(in_flight, true);
     assert!(
-        orders.is_empty() && a.psychic.is_empty(),
+        orders.is_empty() && a.psychic.is_empty() && a.events.contains(&"mind_step"),
         "{orders:?} {:?}",
         a.events
     );
@@ -150,6 +152,22 @@ fn a_rifle_screen_at_a_post_can_justify_a_short_move_before_a_pulse() {
         "{orders:?} {:?}",
         a.events
     );
+}
+
+#[test]
+fn a_third_target_on_the_radius_allows_an_immediate_pulse_in_transit() {
+    let mut game = Sim::new(&format!("{BLAST}{GATE}"));
+    assert_eq!(game.run(rush(0, 10), true).0, ["step"]);
+    let mut v = rush(1, 11);
+    let u = &mut v["units"][0];
+    u["mission"] = json!("Move");
+    u["moving"] = json!(true);
+    u["destinationX"] = json!(12);
+    u["destinationY"] = json!(7);
+    v["enemies"][0]["y"] = json!(7);
+    let (orders, a, _) = game.run(v, true);
+    assert_eq!(orders, ["pulse"]);
+    assert!(a.events.contains(&"mind_pulse") && a.psychic.is_empty());
 }
 
 #[test]
