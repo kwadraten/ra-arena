@@ -796,13 +796,21 @@ internal static class SelfTest
         Require(budget.Remaining == Ms(6) && budget.Exceeded(Ms(11)) && !budget.Exceeded(Ms(10)), "bank exhaustion");
         Require(new CpuBudget(Ms(5), null).Exceeded(Ms(6)), "limit without a bank");
         var timingDefaults = OptionsFor(new()).Timing;
-        Require(timingDefaults is { BotCpuMs: 800, BotCpuBankSeconds: 30, BotCpuPeakMs: 2000,
+        Require(timingDefaults is { BotCpuMs: 800, BotCpuBankSeconds: 30, BotCpuPeakMs: 4000,
             BotWallMs: 8000, BotFirstWallMs: 16000, BotHardWallMs: 32000, MaxPlatformStalls: 3 },
             "lockstep budget defaults");
         var seatBudget = CpuBudget.From(timingDefaults);
-        Require(!seatBudget.Exceeded(Ms(2000)) && seatBudget.Exceeded(Ms(2001)) &&
-            DecisionLimits.Classify(seatBudget, Ms(2001), Ms(33000), 8000, true) == DecisionBudget.CpuLimit,
+        RejectOptions(new(), "--bot-cpu-ms", "2001");
+        Require(!seatBudget.Exceeded(Ms(4000)) && seatBudget.Exceeded(Ms(4001)) &&
+            DecisionLimits.Classify(seatBudget, Ms(4001), Ms(33000), 8000, true) == DecisionBudget.CpuLimit,
             "a fresh bank cannot hide a single CPU spike, even during a platform stall");
+        var bursts = seatBudget;
+        for (int i = 0; i < 9; ++i)
+        {
+            Require(!bursts.Exceeded(Ms(4000)), "short burst covered by the remaining reserve");
+            bursts = bursts.Charge(Ms(4000));
+        }
+        Require(bursts.Remaining == Ms(1200) && bursts.Exceeded(Ms(4000)), "a tenth full burst exhausts the reserve");
         for (int i = 0; i < 24; ++i) seatBudget = seatBudget.Charge(Ms(2000));
         Require(seatBudget.Remaining == Ms(1200) && seatBudget.Charge(Ms(1)) == seatBudget &&
             !seatBudget.Exceeded(Ms(1999)) && seatBudget.Exceeded(Ms(2000)) &&

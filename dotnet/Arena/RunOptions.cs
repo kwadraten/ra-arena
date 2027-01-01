@@ -26,7 +26,7 @@ internal static class TimingOptions
             seconds = value == 0 ? null : value;
         }
         int? peak = standardStep && seconds.HasValue ? clock.BotCpuPeakMs : null;
-        int wall = Integer(opts.Optional("bot-wall-ms"), "bot-wall-ms", TimingSettings.Wall(peak ?? cpuMs), 1, 30000);
+        int wall = Integer(opts.Optional("bot-wall-ms"), "bot-wall-ms", TimingSettings.Wall(cpuMs, peak), 1, 30000);
         int first = Integer(opts.Optional("bot-first-wall-ms"), "bot-first-wall-ms", TimingSettings.FirstWall(wall), wall, 60000);
         int hard = Integer(opts.Optional("bot-hard-wall-ms"), "bot-hard-wall-ms", TimingSettings.HardWall(first), first + 1, 120000);
         int stalls = Integer(opts.Optional("max-platform-stalls"), "max-platform-stalls", 3, 0, 10000);

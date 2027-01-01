@@ -40,7 +40,7 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
         m = json.loads((base / "manifest.json").read_bytes())
         assert not m["ranked"]
         assert m["timing"]["botCpuMs"] == 800 and m["timing"]["botCpuBankSeconds"] == 30
-        assert m["timing"]["botCpuPeakMs"] == 2000
+        assert m["timing"]["botCpuPeakMs"] == 4000
         config = work / "policy.json"
         subprocess.run([sys.executable, ROOT / "tools/mixed-policy.py", "--baseline", base / "manifest.json",
                         "--arena", arena, "--host", host, "--game", game, "--entrant", "Moon", "0", package,

@@ -46,7 +46,7 @@ def main():
             result = json.loads((path / "results.jsonl").read_bytes())
             timing = json.loads((path / "manifest.json").read_bytes())["timing"]
             assert timing["botCpuMs"] == 800 and timing["botCpuBankSeconds"] == 30
-            assert timing["botCpuPeakMs"] == 2000
+            assert timing["botCpuPeakMs"] == 4000
             assert not timing["noCpuLimit"] and timing["mode"] == "lockstep"
             assert (timing["botWallMs"], timing["botFirstWallMs"], timing["botHardWallMs"]) == (8000, 16000, 32000)
             assert result["status"] == "timeout"

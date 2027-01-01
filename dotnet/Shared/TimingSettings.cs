@@ -7,7 +7,7 @@ internal static class CompetitionLimits
     internal const int LoadSeconds = 45;
     internal const int WorkerMemoryMb = 256;
     internal static readonly TimingSettings Clock = TimingSettings.Standard(
-        cpu: 800, reserveSeconds: 30, peak: TimingSettings.MaxStepMs);
+        cpu: 800, reserveSeconds: 30, peak: TimingSettings.MaxPeakMs);
 }
 
 // External seats share one decision allowance. Engine AI does not issue
@@ -19,9 +19,11 @@ internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuB
     internal const int VeraTickMs = 22;
     internal const int VeraFps = 1000 / VeraTickMs;
     internal const int MaxStepMs = 2_000;
+    // This ceiling can only be reached by spending the seat's reserve.
+    internal const int MaxPeakMs = 4_000;
     // Clock eligibility only. The room and its actual result have separate gates.
     public bool Ranked => this == CompetitionLimits.Clock;
-    internal static int Wall(int cpu) => Math.Max(2000, 4 * cpu);
+    internal static int Wall(int cpu, int? peak) => Math.Max(2000, Math.Max(4 * cpu, 2 * (peak ?? 0)));
     internal static int FirstWall(int wall) => Math.Max(4000, 2 * wall);
     internal static int HardWall(int first) => Math.Max(10000, 2 * first);
     internal int FirstWallMs => BotFirstWallMs > 0 ? BotFirstWallMs : FirstWall(BotWallMs);
@@ -47,7 +49,7 @@ internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuB
 
     internal static TimingSettings Standard(int cpu, double reserveSeconds, int peak)
     {
-        int wall = Wall(peak), first = FirstWall(wall);
+        int wall = Wall(cpu, peak), first = FirstWall(wall);
         return new("lockstep", cpu, reserveSeconds, wall, false, first, HardWall(first), BotCpuPeakMs: peak);
     }
 }
