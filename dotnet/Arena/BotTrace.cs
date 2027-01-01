@@ -173,6 +173,12 @@ internal sealed class BotTrace : IDisposable
                     w.WritePropertyName("orderResults");
                     JsonSerializer.Serialize(w, results, Json);
                 }
+                if (row.View?.ProductionJobs is { Length: > 0 } jobs)
+                {
+                    w.WritePropertyName("jobOrigins");
+                    JsonSerializer.Serialize(w, jobs.Where(j => j.Tick.HasValue)
+                        .ToDictionary(j => j.JobId, j => new[] { j.Tick!.Value, j.Index!.Value }), Json);
+                }
                 if (row.View?.MatchInfo is { } update)
                 {
                     w.WritePropertyName("matchInfo");

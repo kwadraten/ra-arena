@@ -194,6 +194,9 @@ fn verify_seats(
     let mut exact = None;
     let hz = u64::from(log.header.tick_hz);
     let mut sampled = None;
+    let mut identity = crate::identity::History::default();
+    let identity_owner = trace_seat.filter(|s| room.is_some_and(|cfg| cfg.identity_seats.contains(s)))
+        .map(|s| owners[s]);
     for entry in &log.ticks {
         let frame = game.sim().session().tick();
         if review_frame == Some(frame) && !entry.arena_score_tail && let Some(cfg) = room {
@@ -216,7 +219,8 @@ fn verify_seats(
             ext.placeable = cfg.placeable_seats.contains(&seat);
             ext.chrono = sim.super_weapons().get(&owner).into_iter().flat_map(|m| m.keys())
                 .find_map(|&id| sim.arena_confirmed_chrono_source(owner,id).map(|cell| (id,cell)));
-            let v = crate::project_seat(&checks, 0, ext, cfg.terrain_delta.then_some(&mut memory), exploration.as_ref());
+            let mut v = crate::project_seat(&checks, 0, ext, cfg.terrain_delta.then_some(&mut memory), exploration.as_ref());
+            if identity_owner.is_some() { identity.append(&checks, &mut v); }
             ensure!(!v.overflow, "trace projection overflow at {frame}");
             let mut out = std::io::stdout().lock();
             writeln!(out, "VR {} {}", frame, v.tsv.len())?;
@@ -247,7 +251,14 @@ fn verify_seats(
             }
         }
         let recording = events.is_some() && !entry.arena_score_tail;
-        let mut advance = || cursor.advance(&mut game.runtime, &mut FrameEffects::empty());
+        let mut effects = FrameEffects::empty();
+        #[cfg(not(vera_adaptive))]
+        let mut observe_identity = |owner, change| {
+            if Some(owner) == identity_owner { identity.record(frame + 1, change); }
+        };
+        #[cfg(not(vera_adaptive))]
+        if identity_owner.is_some() { effects = effects.with_arena_identity(&mut observe_identity); }
+        let mut advance = || cursor.advance(&mut game.runtime, &mut effects);
         let next = if recording { crate::review::capture(advance) } else { advance() }?
             .ok_or_else(|| anyhow!("replay stopped before end of log"))?;
         if recording && let Some(out) = &mut events {

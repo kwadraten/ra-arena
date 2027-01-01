@@ -237,6 +237,27 @@ pub(all) struct PlacementIndex {
 }
 
 ///|
+pub(all) struct IdentityEvent {
+  kind : String
+  frame : Int
+  from_id : String?
+  to_id : String?
+  cause : String?
+}
+
+///|
+pub(all) struct ProductionJob {
+  job_id : String
+  category : String
+  type_ : String
+  start_frame : Int
+  state : String
+  products : Array[String]
+  tick : Int?
+  index : Int?
+}
+
+///|
 pub(all) struct BotView {
   tick : Int
   frame : Int
@@ -262,6 +283,8 @@ pub(all) struct BotView {
   placeable : Array[PlacementIndex]?
   terrain_status : Int?
   obstacles : Array[Int]?
+  identity_events : Array[IdentityEvent]?
+  production_jobs : Array[ProductionJob]?
 }
 
 ///|

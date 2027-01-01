@@ -385,6 +385,8 @@ pub(crate) fn enqueue_selected<'k>(
         owner_id,
         obj,
     );
+    // ARENA-PATCH(21): the stamped entry may be promoted between two decisions.
+    let order = sim.production.next_enqueue_order();
     let outcome = sim.production.enqueue(
         owner_id,
         category,
@@ -409,6 +411,13 @@ pub(crate) fn enqueue_selected<'k>(
             held_start,
         )
         .expect("validated StartProduction type must construct one Techno");
+    }
+    if !force && effects.observing_identity() {
+        let entity = (outcome == EnqueueOutcome::Started).then(|| sim.production.factories()
+            .view(owner_id, category).and_then(|f| f.object).and_then(|o| o.entity_id)).flatten();
+        effects.report_identity(owner_id, crate::sim::world::ArenaChange::Ordered {
+            order, lane: category, ty: type_interned, entity,
+        });
     }
     Ok(())
 }
@@ -1013,6 +1022,9 @@ pub(super) fn start_next_queued(
     owner: InternedId,
     category: ProductionCategory,
 ) {
+    // ARENA-PATCH(21): retain the popped entry's identity, never match by type.
+    let order = production.factories().view(owner, category)
+        .and_then(|f| f.queue.front()).map(|entry| entry.enqueue_order);
     if let Some(type_id) = production
         .edit_factories()
         .start_next_queued(owner, category)
@@ -1023,7 +1035,7 @@ pub(super) fn start_next_queued(
             && let Some(selection) = super::ProductionSelection::for_type(rules, object)
         {
             call_follow_ups
-                .push(crate::sim::world::CallFollowUp::BeginProduction { owner, selection });
+                .push(crate::sim::world::CallFollowUp::BeginProduction { owner, selection, order });
         }
     }
 }
@@ -1063,6 +1075,10 @@ pub(in crate::sim) fn release_delivered_mobile(
                 .entity_id
                 .expect("a factory product owns its constructed identity")
         });
+    // ARENA-PATCH(21): committed factory exit, including a product consumed on exit.
+    if let Some(held) = product {
+        effects.report_identity(owner, crate::sim::world::ArenaChange::Delivered { held, product: held });
+    }
     sim.production.edit_factories().complete_production(
         owner,
         category,
@@ -1621,13 +1637,13 @@ pub(in crate::sim) fn update_single_factory_queue(
             call_follow_ups
                 .push(crate::sim::world::CallFollowUp::UpdateFactoryQueueTail { owner, category });
         }
-        super::QueueUpdateDecision::StartNextQueued(type_id) => {
+        super::QueueUpdateDecision::StartNextQueued(type_id, order) => {
             if let Some(object) =
                 interner.object_type_in_category(type_id, category.object_category(), rules)
                 && let Some(selection) = super::ProductionSelection::for_type(rules, object)
             {
                 call_follow_ups
-                    .push(crate::sim::world::CallFollowUp::BeginProduction { owner, selection });
+                    .push(crate::sim::world::CallFollowUp::BeginProduction { owner, selection, order });
                 call_follow_ups
                     .push(crate::sim::world::CallFollowUp::DeleteEmptyFactory { owner, category });
             } else if production

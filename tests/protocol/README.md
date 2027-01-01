@@ -49,6 +49,8 @@
 | `placeable` | 本席放置候选的补充索引和建造预览 | JSON |
 | `terrainStatus` | 采样覆盖和降级标志 | JSON |
 | `obstacles` | 可见采样外障碍格与标志 | JSON |
+| `identityEvents` | 本席身份覆盖区间与形态转换 | VIEW7 |
+| `productionJobs` | 本席生产实例及交付 | VIEW7 |
 
 `BotSession.EncodeObservation` 处理版本协商与回退。`protocol.rs` 解码的订单仍须经 `View::offers` 与 `actions.rs` 复核。能力词表和行上限的独立约束见上表及 [VR1 定义](../../protocol/transport/vr1.toml)。
 
@@ -184,7 +186,7 @@ python tests/wasm/check_limits.py --arena ARENA_EXE --host HOST_EXE --game GAME_
 
 独立运行 `ra-arena-wasm-worker bot.wasm --measure` 会向标准错误逐步输出成功回调的名称和操作数。正常协议输出不变，托管入口不接受这个选项。C++ 记录查询区间的耗时，WASM 记录整个回调的操作数。两种量纲不可直接换算，正式裁判仍使用进程 CPU 计费。
 
-VIEW5 在 VIEW4 的计时器与地形之间增加敌方公开计时和投射体。冻结向量见 `view5.hex`。运行 `python tests/protocol/check_sdk.py` 检查七项开关的 128 种组合。VIEW6 的 `view6.hex` 同时覆盖移动中的载具、舱内乘员别名、补弹中的飞机以及可选布尔字段的三种取值。
+VIEW5 在 VIEW4 的计时器与地形之间增加敌方公开计时和投射体。冻结向量见 `view5.hex`。运行 `python tests/protocol/check_sdk.py` 检查八项开关的 256 种组合。VIEW6 的 `view6.hex` 同时覆盖移动中的载具、舱内乘员别名、补弹中的飞机以及可选布尔字段的三种取值。VIEW7 的 `view7.hex` 和 `view7.json` 覆盖转换、建筑成员与生产交付。
 
 
 ## 实战重建和容量回归

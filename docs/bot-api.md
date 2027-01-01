@@ -37,6 +37,26 @@
 - `zones` 依次对应 Normal、Crusher、Destroyer、AmphibiousDestroyer、AmphibiousCrusher、Amphibious、Subterrannean、Infantry、InfantryDestroyer、Fly、Water、WaterBeach、CrusherAll。仅比较同一决策同一移动类型的正数。−1 表示没有可用区域。地形扩展按可见样本的局部通行规则和相邻高度划分区域，不使用全图连通编号。仅连接同高或相差一级且有坡型的相邻格，桥下地面与桥面分开判断。不同编号可能源于视野或采样缺口。
 - 启用 `match-info-v1` 后，已公开类型的规则包含 `speed`、`sight` 及主副武器 `primaryDamage/Range/Rof`、`secondaryDamage/Range/Rof`。速度为规则原值，视野以格计，射程以 lepton 计（每格 256），射击间隔以帧计。均为基础值，未计入作战时的加成或减免。
 
+## 本席身份与生产实例
+
+同一局、同一席位内，`uN` 跟随己方对象，临时离场、登车和返回不会换号。新局清空记忆。缺席不能证明死亡。控制权变化后立即停止沿用旧任务，重新核对本步候选、能力和目标。`passengers` 中的别名不能作为在场主体。敌方、盟友和中立别名按当前可见性与归属更新，不与本席键互换。
+
+协商 `identity-v1` 后，`identityEvents` 首行是区间说明，批次序号复用本局单调递增的 `tick`。首份 `snapshot` 从当前帧开始。`interval` 的 `frame` 为上一快照帧，本步覆盖该帧之后到外层 `frame` 为止的变化。`gap`、缺项或跳号都表示不能完整接续，以当前己方快照重新建立可操作集合。事件只覆盖满足本席披露条件的变化。
+
+| kind | 可用信息 |
+| --- | --- |
+| `transformed` | `fromId` 为上步己方对象，`toId` 为本步己方后继，`frame` 为转换完成后的帧号。`cause` 为 `deploy` 或 `undeploy`，包括基地车和奴隶矿场。 |
+| `lost`、`sold`、`destroyed` | 只给前身 `fromId` 和帧号。确认换主或已转换但不能公开后继时只报 `lost`。不提供对方编号、攻击者或地点。 |
+| `gained` | 只给本步己方 `toId` 和帧号，不关联原来的外部别名。 |
+
+己方驻军建筑与吸收步兵的电厂在能核实完整本方名单时提供 `passengers`。空数组表示确认无人，缺项表示未知。不能用成员键对容器中的对象下令。敌方驻军人数和名单仍隐藏。
+
+`productionJobs` 每步列出本席常规生产队列的在途实例，以及区间内结束的实例。`jobId` 在本局本席唯一。`category`、`type`、`startFrame` 是通道、型号和首次入队后的帧号。能确认来自本席已接纳的生产请求时，`tick/index` 指向原回复中的位置，包含此前被拒的项。回执仍以 `orderResults` 为准。
+
+- `queued`、`building`、`paused` 和 `ready` 表示采样时状态。放置失败后仍持有原实例。`cancelled` 表示已取消，`interrupted` 表示从队列移除且没有确认交付。缺口后从当前列表恢复，不能补推已消失作业的结果。
+- `placed` 和 `released` 分别表示已放置和出厂。`products` 是当前可公开的直接产物别名数组。已消耗或已不可见的产物可能没有别名。不会按类型或位置合并克隆、免费赠送、出售产生的步兵或卸载乘员。
+- 接近观测上限时，裁判可省略实例和建筑名单，并标记事件缺口。已知的己方对象和命令回执优先保留。
+
 ## 建造条件与地图覆盖
 
 支持 `terrain-intel-v1` 的 VERA 主机会在当前采样格发送 `siteFlags`。低 8 位是坡型，0 表示平坦。其余标志按从 0 开始的位号读取，例如 `(siteFlags & (1 << 10)) != 0`。字段缺失表示未知。所有信息只对当前决策有效。

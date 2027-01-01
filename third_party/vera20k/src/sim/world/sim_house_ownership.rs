@@ -1478,6 +1478,9 @@ impl Simulation {
             UninitContext::new(rules).with_effects(effects),
         );
         self.substrate.entities.change_owner(stable_id, new_owner);
+        // ARENA-PATCH(20): each owner receives just its own endpoint.
+        effects.report_identity(old_owner, super::ArenaChange::Lost(stable_id));
+        effects.report_identity(new_owner, super::ArenaChange::Gained(stable_id));
         phobos_attach_effects_on_owner_change(
             &mut self.substrate.entities,
             &self.session,

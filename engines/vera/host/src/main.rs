@@ -37,7 +37,7 @@ fn main() -> Result<()> {
         println!(
             "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; crates-v1; shroud-v1; trace-views-v1; public-visuals-v1; review-v2; postgame-orders-v1; stock-layer-hash-v2; stock-layer-pin-v1; map-pin; match-info-v1; public-rules-v3; production-lanes-v1; rule-chunks-v1; defense-v1; defense-v2; defense-clock-v1; unverified-objective-v1; coop-seats-v1;terrain-gems;harvest-cargo;terrain-delta;map-objects;transport-cargo-v1;unit-state-v1;observations-v1;terrain-intel-v1;command-events-v1;placeable-v1;player-roster;strategic-movement;native-paths-v1;own-veterancy;map-knowledge;superweapon-timers;undeploy{})",
             env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY,
-            if cfg!(vera_adaptive) { "; native-vera-v1" } else { "" }
+            if cfg!(vera_adaptive) { "; native-vera-v1" } else { "; identity-v1" }
         );
         return Ok(());
     }

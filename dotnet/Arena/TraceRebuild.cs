@@ -49,6 +49,8 @@ internal static partial class TraceCommand
         var mirror = Flag("terrainDelta") ? new TerrainMirror() : null;
         var own = new Dictionary<int,string>();
         var contacts = new EnemyAliases();
+        var identity = Optional(room.RootElement, "identitySeats") is { } ids && ids.EnumerateArray().Any(s => s.GetInt32() == seat)
+            ? new IdentityHistory() : null;
         int[] rally = head.GetProperty("rally").Deserialize<int[]>()!;
         int cap = 4096, interval = Int(head, "intervalFrames");
         if (interval <= 0) throw new InvalidDataException("Invalid interval");
@@ -69,12 +71,16 @@ internal static partial class TraceCommand
                 var data = new char[length];
                 if (proc.StandardOutput.ReadBlock(data) != length) throw new InvalidDataException("Truncated projection");
                 var view = NativeView.ParseVera(data, Flag("terrainGems"), mirror, Flag("mapObjects"), Flag("transportCargo"), Flag("unitState"), Flag("observations"),
-                    Optional(room.RootElement, "placeableSeats") is { } seats && seats.EnumerateArray().Any(s => s.GetInt32() == seat), Flag("terrainIntel"));
-                var bot = view.Filter(frame / interval, rally, own, contacts, Int(head, "maxOrdersPerStep"));
+                    Optional(room.RootElement, "placeableSeats") is { } seats && seats.EnumerateArray().Any(s => s.GetInt32() == seat), Flag("terrainIntel"), identity is not null);
+                var bot = view.Filter(frame / interval, rally, own, contacts, Int(head, "maxOrdersPerStep"), identity);
                 if (!more || frame < Int(records.Current, "frame")) continue;
                 var row = records.Current;
                 if (Optional(row, "orderResults") is {} results)
                     bot = bot with { OrderResults = results.Deserialize<OrderResult[]>(Program.Json) };
+                if (Optional(row, "jobOrigins") is { } origins && bot.ProductionJobs is { } jobs)
+                    for (int i = 0; i < jobs.Length; i++)
+                        if (origins.TryGetProperty(jobs[i].JobId, out var pair))
+                            jobs[i] = jobs[i] with { Tick = pair[0].GetInt32(), Index = pair[1].GetInt32() };
                 if (Optional(row, "matchInfo") is {} update)
                     bot = bot with { MatchInfo = update.Deserialize<MatchInfo>(Program.Json) };
                 var bytes = BotSession.EncodeObservation(bot, Text(row, "format"), ref cap);

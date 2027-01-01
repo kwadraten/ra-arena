@@ -29,6 +29,10 @@ const auto freeSlots = used >= 0 && capacity >= 0 ? capacity - used : -1;
 
 当乘员的 `capabilities` 含 `board`，可调用 `ra_arena::request::board(tick, passengerId, shipId)`，无需等待特定候选出现。用 `ship["passengers"]` 中的本方别名确认谁上了船。单位上船后暂时不能单独下令。
 
+`ra_arena::run(callback)` 和 `Options::all(cache)` 默认请求 VIEW7 和 `identity-v1`，支持 JSON 回退。显式传入自定义选项时，用 `.binary_identity = true` 请求两项，或用 `.identity = true` 仅开启数据扩展。传入 `Options{}` 可使用原始 JSON 握手。读取 `identityEvents`、`productionJobs` 和己方建筑的 `passengers` 前检查缺项。
+
+`MoveProgress::stalled(unit, gx, gy, receipt)` 按执行者分别保存，传入对应移动指令的回执。连续多次已接纳、未被接收器拒绝、仍以同一格为目的地且停在原格才会提示停滞。改令或观测不连续时清零。`GroundSample::land_site(view, x, y, in_range)` 用当前样本初筛普通陆地地基。无法核实建筑范围时省略最后一项。`NoKnownBlock` 仍需查本步放置候选。
+
 本方单位另可读取 `mission`、`moving`、地格目的地 `destinationX` 和 `destinationY`，以及有限弹药单位的 `ammo`、`maxAmmo`、`reloading`。可选字段缺省时状态未知。用 `.binary_unit_state = true` 协商 VIEW6，全量 JSON 也保留这些字段。
 
 ## 模式说明
@@ -136,7 +140,7 @@ cl /std:c++20 /O2 /EHsc main.cpp /Fe:bot.exe
 
 ## 可放置地格与命令事件
 
-新模板用 `ra_arena::Options::all(cache)` 同时开启 VIEW6、分块对局信息与规则缓存、放置查询和命令事件。旧代码省略选项时保留原行为。使用 `ra_arena::run(callback, {.placeable = true, .command_events = true})` 同时启用。查询合并 `actions` 中的 `place` 候选和补充地格，已有候选沿用原 ID。预览格的 ID 为空。
+新模板用 `ra_arena::Options::all(cache)` 同时开启 VIEW7、本席身份与生产实例、分块对局信息与规则缓存、放置查询和命令事件。使用 `ra_arena::run(callback, {.placeable = true, .command_events = true})` 同时启用。查询合并 `actions` 中的 `place` 候选和补充地格，已有候选沿用原 ID。预览格的 ID 为空。
 
 `ra_arena::find_placeable(view, type, x, y, radius, after, limit)` 查询本席建筑类型在指定圆内的可放置地格。圆心用逻辑格，半径用 lepton（每格 256）。首次传 0，随后传同一步、同一查询的 `page.next`，返回 0 时结束。默认每页 64 格。可查询本步可生产或正在生产的建筑与防御设施。仅就绪产品的格子带有可下单的 `id`。
 

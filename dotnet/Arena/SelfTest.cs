@@ -620,6 +620,49 @@ internal static class SelfTest
             catch (InvalidDataException) { continue; }
             throw new InvalidOperationException("Malformed mobile state accepted");
         }
+        var history = new IdentityHistory();
+        var seat = new Dictionary<int, string>();
+        BotView Snapshot(int tick, string rows, bool complete = true) =>
+            NativeView.ParseVera($"VR1\t{tick * 16}\tplaying\t0\nv\t6\n" + rows + (complete ? "Z\n" : ""),
+                mapObjects: true, unitState: true, identity: true).Filter(tick, [10,10], seat, history: history);
+        const string trucks = "o\t30\t11\t10\tvehicle\tAMCV\t1\t2\no\t40\t11\t11\tvehicle\tAMCV\t1\t2\n";
+        const string bases = "o\t50\t11\t10\tbuilding\tGACNST\t1\t2\no\t60\t11\t11\tbuilding\tGACNST\t1\t2\n";
+        Require(Snapshot(0, trucks).IdentityEvents is [{ Kind: "snapshot" }], "fresh seat identity");
+        var yards = Snapshot(1, bases + "Z\t8\t40\t50\tdeploy\nZ\t9\t30\t60\tdeploy\n");
+        Require(yards.IdentityEvents is [{ Kind: "interval", Frame: 0 },
+            { FromId: "u2", ToId: "u3", Frame: 8 }, { FromId: "u1", ToId: "u4", Frame: 9 }],
+            "adjacent conversions use engine pairs");
+        var packed = Snapshot(2, "o\t70\t11\t10\tvehicle\tAMCV\t1\t2\nZ\t32\t60\t70\tundeploy\n");
+        Require(packed.IdentityEvents is [_, { Cause: "undeploy", FromId: "u4", ToId: "u5" }], "pack");
+        Require(Snapshot(3, bases.Replace("50", "80").Replace("60", "90")).IdentityEvents is [{ Kind: "interval" }],
+            "no inference from type and location");
+        var garrison = Snapshot(4, "o\t99\t10\t10\tbuilding\tCAHSE07\t1\t2\tgarrison\t1\t5\nG\t99\t3\n");
+        Require(garrison.Buildings is [{ Passengers: ["u9"] }] && NativeView.ResolveRequest(garrison, "r:4:march:u9:10:11") is null,
+            "garrison is memory only");
+        Require(Snapshot(5, conscript, false) is { Units: [{ Id: "u9" }], IdentityEvents: [{ Kind: "gap" }] },
+            "missing batch retains stable own alias");
+        Require(Snapshot(6, "o\t99\t10\t10\tbuilding\tCAHSE07\t1\t2\tgarrison\t0\t5\n").Buildings[0].Passengers is [],
+            "confirmed empty garrison");
+        foreach (var invalid in new[] { "Z\t96\t99\t3\tdeploy\n", "Z\t100\t3\t99\tdeploy\n", "G\t3\t99\n" })
+        {
+            try { Snapshot(7, conscript + invalid); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Invalid identity accepted");
+        }
+        var transfer = Snapshot(7, "o\t100\t10\t10\tbuilding\tYAPOWR\t1\t2\nB\t100\t3\nZ\t98\t99\t0\tlost\nZ\t99\t0\t100\tgained\n");
+        Require(transfer.IdentityEvents is [_, { Kind: "lost", FromId: "u8", ToId: null },
+            { Kind: "gained", FromId: null, ToId: "u10" }] && transfer.Buildings[0].Passengers is ["u9"],
+            "ownership emits only own endpoints and reactor occupants");
+        Require(Snapshot(8, "Z\t115\t100\t0\tsold\n").IdentityEvents is [_, { Kind: "sold", FromId: "u10" }],
+            "sale is distinct from destruction");
+        var simultaneous = Snapshot(9, "o\t101\t1\t2\tinfantry\tE2\t1\t2\no\t102\t1\t2\tinfantry\tE2\t1\t2\n" +
+            "K\t1\t129\tinfantry\tE2\treleased\t102\nK\t2\t129\tbuilding\tGAPOWR\tready\t0\n");
+        Require(simultaneous.ProductionJobs is [{ JobId: "j1", Products: ["u12"] }, { JobId: "j2", Products: [] }],
+            "only the confirmed delivery is linked, never the other same-type object");
+        var retry = Snapshot(10, "o\t103\t1\t2\tbuilding\tGAPOWR\t1\t2\nK\t2\t129\tbuilding\tGAPOWR\tplaced\t103\n" +
+            "K\t3\t145\tinfantry\tE2\tcancelled\t0\nK\t4\t146\tinfantry\tE2\tqueued\t0\n");
+        Require(retry.ProductionJobs is [{ JobId: "j2", Products: ["u13"] }, { State: "cancelled" }, { JobId: "j4" }],
+            "placement retry, cancellation and requeue");
         string furniture = head + "o\t5\t13\t12\tbuilding\tCAHSE07\t100\t100\tgarrison\t2\t5\n" +
             "t\t10\t10\t0\tobject\tTREE01\nt\t11\t10\t5\tgems\toverlay\tGASAND\nt\t13\t12\t0\nt\t14\t12\t0\n" +
             "n\t7\t14\t12\tbuilding\tCAHSE07\t100\tgarrison\t5\n";

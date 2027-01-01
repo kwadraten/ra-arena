@@ -15,6 +15,7 @@ mod public_rules;
 pub mod replay;
 mod review;
 pub mod view;
+mod identity;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -260,6 +261,7 @@ fn run_match(
     let mut admitted = vec![0; seats];
     let mut delivered = vec![0; controlled.len()];
     let extensions = view_extensions(cfg);
+    let mut identities = vec![identity::History::default(); controlled.len()];
     let exploration = cfg.map_knowledge.then(|| view::ExplorationMap::capture(game.scene.sim()));
     let mut chrono = vec![None; controlled.len()];
     let mut peak_contacts = vec![0; controlled.len()];
@@ -316,12 +318,15 @@ fn run_match(
                     rules: &game.scene.runtime.resources.rules,
                     owner,
                 };
-                let view = project_seat(&checks, ack[seat], ext,
+                let mut view = project_seat(&checks, ack[seat], ext,
                     cfg.terrain_delta.then(|| &mut terrain[seat]), exploration.as_ref());
                 ensure!(
                     !view.overflow,
                     "seat {seat} terrain or visual observations exceed the view cap"
                 );
+                if cfg.identity_seats.contains(&seat) {
+                    identities[seat].append(&checks, &mut view);
+                }
                 peak_contacts[seat] = peak_contacts[seat].max(view.enemies.len());
                 history[seat].rotate_right(1);
                 history[seat][0].clone_from(&view.contacts);
@@ -492,6 +497,18 @@ fn run_match(
         let mut effects = if observing {
             FrameEffects::empty().with_arena_outcome(&mut observe)
         } else { FrameEffects::empty() };
+        #[cfg(not(vera_adaptive))]
+        let mut observe_identity = |owner, change| {
+            for &seat in &cfg.identity_seats {
+                if controlled[seat] == owner {
+                    identities[seat].record(frame + 1, change);
+                }
+            }
+        };
+        #[cfg(not(vera_adaptive))]
+        if !cfg.identity_seats.is_empty() {
+            effects = effects.with_arena_identity(&mut observe_identity);
+        }
         let mut next = game
             .scene
             .runtime

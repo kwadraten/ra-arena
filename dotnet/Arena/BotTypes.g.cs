@@ -201,6 +201,23 @@ internal sealed record PlacementIndex(
     string Category,
     int[] Keys);
 
+internal sealed record IdentityEvent(
+    string Kind,
+    int Frame,
+    string? FromId = null,
+    string? ToId = null,
+    string? Cause = null);
+
+internal sealed record ProductionJob(
+    string JobId,
+    string Category,
+    string Type,
+    int StartFrame,
+    string State,
+    string[] Products,
+    int? Tick = null,
+    int? Index = null);
+
 internal sealed record BotView(
     int Tick,
     int Frame,
@@ -225,4 +242,6 @@ internal sealed record BotView(
     OrderResult[]? OrderResults = null,
     PlacementIndex[]? Placeable = null,
     int? TerrainStatus = null,
-    int[]? Obstacles = null);
+    int[]? Obstacles = null,
+    IdentityEvent[]? IdentityEvents = null,
+    ProductionJob[]? ProductionJobs = null);

@@ -18,6 +18,27 @@ internal static partial class TerrainBitmap
 
 internal sealed partial class BinaryBotView
 {
+    private void WriteProductionJob(ProductionJob row)
+    {
+        Symbol(row.JobId);
+        Symbol(row.Category);
+        Symbol(row.Type);
+        Int(row.StartFrame);
+        Symbol(row.State);
+        Rows(row.Products, Symbol);
+        Optional(row.Tick);
+        Optional(row.Index);
+    }
+
+    private void WriteIdentityEvent(IdentityEvent row)
+    {
+        Symbol(row.Kind);
+        Int(row.Frame);
+        Symbol(row.FromId);
+        Symbol(row.ToId);
+        Symbol(row.Cause);
+    }
+
     private void WritePublicTimer(PublicTimer row)
     {
         Symbol(row.Player);
@@ -119,6 +140,7 @@ internal sealed partial class BinaryBotView
         view.Units.Concat(view.Buildings).Concat(view.Enemies).Concat(view.NeutralBuildings).Concat(view.Allies ?? []).Any(u => u.WeaponReady is not null || u.Target is not null || u.TargetX is not null || u.TargetY is not null || u.TargetInRange is not null || u.CanFireAtTarget is not null || u.Online is not null || u.UnderConstruction is not null || u.Deployed is not null || u.Cloaked is not null || u.Parasite is not null || u.Facing is not null || u.TurretFacing is not null || u.Experience is not null || u.ExperienceBits is not null);
 
     internal static bool Supports(BotView view, int version) =>
+        (version >= 7 || view.IdentityEvents is null && view.ProductionJobs is null && !view.Buildings.Any(u => u.Passengers is not null)) &&
         (version >= 6 || !view.Units.Any(u => u.PassengerSizeUsed is not null || u.Mission is not null || u.Moving is not null || u.DestinationX is not null || u.DestinationY is not null || u.Ammo is not null || u.MaxAmmo is not null || u.Reloading is not null || u.Passengers is not null)) &&
         (view.ExploredTerrain is null || version >= 3) &&
         (view.EnemyProjectiles is not { Length: > 0 } || version >= 5) &&
@@ -135,7 +157,7 @@ internal sealed partial class BinaryBotView
         Byte(view.Economy is null ? 0 : 1);
         if (view.Economy is { } eco) WriteEconomy(eco);
         Rows(view.Units, row => WriteBotUnit(row, version >= 2, version >= 6));
-        Rows(view.Buildings, row => WriteBotUnit(row, false, false));
+        Rows(view.Buildings, row => WriteBotUnit(row, false, version >= 7));
         Rows(view.Enemies, row => WriteBotUnit(row, false, false));
         Rows(view.NeutralBuildings, row => WriteBotUnit(row, false, false));
         Rows(view.Actions, WriteBotAction);
@@ -147,6 +169,8 @@ internal sealed partial class BinaryBotView
         if (version >= 4) Rows(view.SuperweaponTimers, WriteBotSuperWeaponTimer);
         if (version >= 5) Rows(view.EnemySuperweaponTimers, WritePublicTimer);
         if (version >= 5) Rows(view.EnemyProjectiles, WriteVisibleProjectile);
+        if (version >= 7) Rows(view.IdentityEvents, WriteIdentityEvent);
+        if (version >= 7) Rows(view.ProductionJobs, WriteProductionJob);
         Int(terrain.Length);
         _body.Write(terrain);
     }

@@ -97,7 +97,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                     NativeEnemy[]? Allies = null, ExploredRow[]? ExploredTerrain = null,
                                     BotSuperWeaponTimer[]? SuperweaponTimers = null,
                                     PublicTimer[]? EnemySuperweaponTimers = null, VisibleProjectile[]? EnemyProjectiles = null,
-                                    PlacementIndex[]? Placeable = null, int? Survey = null, int[]? Obstacles = null)
+                                    PlacementIndex[]? Placeable = null, int? Survey = null, int[]? Obstacles = null,
+                                    bool IdentityEnabled = false, NativeChange[]? Changes = null, NativeJob[]? Jobs = null)
 {
     // VR1 fields generated from protocol/transport/vr1.toml. Do not edit marked fields.
     internal const int FileCap = Vr1Limits.Bytes;
@@ -131,18 +132,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
     }
 
     internal static NativeView ParseVera(ReadOnlySpan<char> text, bool terrainGems = false, TerrainMirror? mirror = null,
-        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false, bool terrainIntel = false)
+        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false, bool terrainIntel = false, bool identity = false)
     {
         if (text.Length is < 1 or > FileCap || text[^1] != '\n')
             throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
         foreach (char c in text)
             if (c < ' ' && c is not ('\t' or '\n') || c > '~')
                 throw new InvalidDataException("VERA snapshots require ASCII and LF");
-        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects, transportCargo || unitState, unitState, observations, placeable, terrainIntel);
+        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects, transportCargo || unitState, unitState, observations, placeable, terrainIntel, identity);
     }
 
     private static NativeView ParseText(string text, bool? requireVera, bool terrainGems = false, TerrainMirror? mirror = null,
-        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false, bool terrainIntel = false)
+        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false, bool terrainIntel = false, bool identity = false)
     {
         string[] rows = text.Split('\n');
         string[] head = Fields(rows[0]);
@@ -177,6 +178,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             _ => throw new InvalidDataException("Unknown native phase"),
         };
         var controllable = new Dictionary<int, NativeUnit>();
+        List<NativeChange>? changes = null;
+        Dictionary<int, NativeJob>? jobs = null;
+        bool complete = false;
         var detailed = new Dictionary<int, NativeUnit>();
         var land = new Dictionary<(int, int), TerrainCell>();
         var allies = new Dictionary<int, NativeEnemy>();
@@ -198,8 +202,40 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             if (phase != Phase.Playing)
                 throw new InvalidDataException("Non-playing snapshots cannot carry player state");
             var fields = Fields(row);
+            if (complete) throw new InvalidDataException("Rows after identity marker");
             switch (fields)
             {
+                case ["Z"] when vera && sdk == 6 && identity:
+                    complete = true;
+                    break;
+                case ["Z", var at, var source, var successor, "deploy" or "undeploy" or "lost" or "gained" or "sold" or "destroyed"] when vera && sdk == 6 && identity:
+                    changes ??= [];
+                    if (changes.Count >= 2 * Vr1Limits.Own) throw new InvalidDataException("Too many identity changes");
+                    changes.Add(new(Natural(at), Natural(source), Natural(successor), fields[4]));
+                    break;
+                case ["K", var number, var started, var lane, var item, var stage, var product] when vera && sdk == 6 && identity:
+                {
+                    jobs ??= [];
+                    int job = Natural(number), start = Natural(started), delivered = Natural(product);
+                    if (job == 0 || start > Natural(frameRaw) || !BotProtocol.ProductionCategory(lane) || !TypeToken(item) ||
+                        stage is not ("queued" or "building" or "paused" or "ready" or "placed" or "released" or "cancelled" or "interrupted") ||
+                        delivered != 0 && (stage is not ("placed" or "released") || !detailed.ContainsKey(delivered)) ||
+                        jobs.Count >= 8192 || !jobs.TryAdd(job, new(job, start, lane, item, stage, delivered)))
+                        throw new InvalidDataException("Invalid production job");
+                    break;
+                }
+                case ["G" or "B", var building, .. var members] when vera && sdk == 6 && identity:
+                {
+                    int key = Natural(building);
+                    if (!detailed.TryGetValue(key, out var host) || host.Category != "building" || host.Riders is not null)
+                        throw new InvalidDataException("Invalid garrison");
+                    // Construction and selling can suppress the public occupancy count.
+                    if (fields[0] == "G" && host.Occupants is null) break;
+                    if (members.Length > 8192 || host.Occupants is int count && count != members.Length)
+                        throw new InvalidDataException("Invalid garrison size");
+                    detailed[key] = host with { Riders = members.Select(m => Natural(m)).ToArray() };
+                    break;
+                }
                 case /* VR1:unit */ ["u", var id, var x, var y]:
                 {
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511));
@@ -471,11 +507,13 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     throw new InvalidDataException("Unknown or malformed native snapshot field");
             }
         }
-        if (unitState)
+        if (identity && !complete && (jobs is not null || changes is not null || detailed.Values.Any(u => u.Category == "building" && u.Riders is not null)))
+            throw new InvalidDataException("Incomplete identity batch");
+        if (unitState || identity)
         {
             var aboard = new HashSet<int>();
             foreach (var carrier in detailed.Values)
-                if (carrier.Riders is { } ids && ids.Any(id => detailed.ContainsKey(id) || enemy.ContainsKey(id) ||
+                if (carrier.Riders is { } ids && ids.Any(id => id == 0 || detailed.ContainsKey(id) || enemy.ContainsKey(id) ||
                     neutral.ContainsKey(id) || allies.ContainsKey(id) || !aboard.Add(id)))
                     throw new InvalidDataException("Conflicting passenger identity");
         }
@@ -623,7 +661,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                      players.Count > 0 ? players.ToArray() : null,
                      explored is null ? null : allies.Values.ToArray(), explored?.Values.ToArray(),
                      superweaponTimers.Count == 0 ? null : superweaponTimers.Values.ToArray(), publicTimers?.ToArray(), projectiles?.ToArray(),
-                     sites.Count == 0 ? null : sites.ToArray(), survey, obstacles);
+                     sites.Count == 0 ? null : sites.ToArray(), survey, obstacles, identity, complete ? changes?.ToArray() ?? [] : null,
+                     complete ? jobs?.Values.ToArray() ?? [] : null);
     }
 
     private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
@@ -811,7 +850,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
     }
 
     public BotView Filter(int tick, int[] rally, Dictionary<int, string> seatAliases, EnemyAliases? enemyAliases = null,
-        int maxOrdersPerStep = 1)
+        int maxOrdersPerStep = 1, IdentityHistory? history = null)
     {
         if (Phase != Phase.Playing)
             throw new InvalidOperationException("Cannot export a non-playing view to a bot");
@@ -839,7 +878,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 Veterancy: unit.Veterancy, PassengerSizeUsed: unit.PassengerSizeUsed,
                 Mission: unit.Mission, Moving: unit.Moving, DestinationX: unit.DestinationX, DestinationY: unit.DestinationY,
                 Ammo: unit.Ammo, MaxAmmo: unit.MaxAmmo, Reloading: unit.Reloading,
-                Passengers: unit.Riders?.Select(OwnAlias).ToArray());
+                Passengers: unit.Category == "building" ? null : unit.Riders?.Select(OwnAlias).ToArray());
             if (unit.Combat is { } c)
             {
                 var target = c.Object == 0 ? null : active.Contains(c.Object) ? OwnAlias(c.Object) : enemyAliases.VisibleAlias(c.Object);
@@ -856,6 +895,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             ownById.Add(unit.Id, obj);
             (unit.Category == "building" ? buildingViews : unitViews).Add(obj);
         }
+        // Allocate optional member aliases after the baseline snapshot, even when a
+        // member has never appeared on the map. They are never action subjects.
+        if (IdentityEnabled)
+        {
+            int index = 0;
+            foreach (var b in Units.Where(u => u.Category == "building"))
+            {
+                if (b.Occupants == 0 || b.Riders is not null)
+                    buildingViews[index] = buildingViews[index] with { Passengers = b.Riders?.Select(OwnAlias).ToArray() ?? [] };
+                index++;
+            }
+        }
         BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, Math.Max(5, e.Health), Mode: e.Mode, Cargo: e.Cargo, Occupants: e.Occupants,
             Capacity: e.Capacity, Owner: e.Owner, Veterancy: e.Veterancy);
         var visible = Enemies.Select(ProjectContact).ToArray();
@@ -869,7 +920,10 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
                      terrain, visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons,
                      Players?.Select(p => new BotPlayer(p.Name, p.Country, p.Human, p.Defeated, p.Own)).ToArray(),
-                     allies, ExploredTerrain, SuperweaponTimers, null, EnemySuperweaponTimers, EnemyProjectiles, Placeable: Placeable, TerrainStatus: Survey, Obstacles: Obstacles);
+                     allies, ExploredTerrain, SuperweaponTimers, null, EnemySuperweaponTimers, EnemyProjectiles, Placeable: Placeable, TerrainStatus: Survey, Obstacles: Obstacles,
+                     IdentityEvents: history?.Project(this, tick, active, seatAliases),
+                     ProductionJobs: Jobs?.Select(j => new ProductionJob($"j{j.Id}", j.Category, j.Type, j.Start, j.State,
+                         j.Product == 0 ? [] : [seatAliases[j.Product]])).ToArray());
 
         BotAction Project(NativeOrder o, int i)
         {

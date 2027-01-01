@@ -821,6 +821,7 @@ pub(crate) enum CallFollowUp {
     /// `FactoryClass::StartNext @ 0x004CA5A0` popped from `owner`'s queue,
     /// its last act (`0x004CA60A`), whose answer it does not read.
     BeginProduction {
+        order: Option<u64>, // ARENA-PATCH(21): transient enqueue stamp
         owner: InternedId,
         selection: crate::sim::production::ProductionSelection,
     },
@@ -2158,8 +2159,8 @@ impl Simulation {
                     self.production.finish_abandon(holder);
                     self.object_placement_scope.close(bracket);
                 }
-                CallFollowUp::BeginProduction { owner, selection } => {
-                    let _ = crate::sim::production::enqueue_selected(
+                CallFollowUp::BeginProduction { owner, selection, order } => {
+                    let result = crate::sim::production::enqueue_selected(
                         self,
                         rules,
                         owner,
@@ -2167,6 +2168,14 @@ impl Simulation {
                         frame_effects,
                         true,
                     );
+                    if result.is_ok() && frame_effects.observing_identity()
+                        && let Some(order) = order
+                        && let Some(lane) = selection.category(rules)
+                        && let Some(entity) = self.production.factories().view(owner, lane)
+                            .and_then(|f| f.object).and_then(|o| o.entity_id)
+                    {
+                        frame_effects.report_identity(owner, super::ArenaChange::Promoted { order, entity });
+                    }
                 }
                 CallFollowUp::FirestormState {
                     house,

@@ -65,9 +65,10 @@ inline constexpr std::string_view kChunkCapability = "match-info-chunks-v1";
 inline constexpr std::size_t kObservationPartBytes = 2048;
 inline constexpr std::string_view kObservationPrefix = "OBS1 ";
 inline constexpr std::string_view kPartPrefix = "PART1 ";
-inline constexpr std::string_view kBinaryNames[] = {"grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"};
-inline constexpr std::string_view kBinaryPrefixes[] = {"GRID1 ", "VIEW1 ", "VIEW2 ", "VIEW3 ", "VIEW4 ", "VIEW5 ", "VIEW6 "};
+inline constexpr std::string_view kBinaryNames[] = {"grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6", "view-v7"};
+inline constexpr std::string_view kBinaryPrefixes[] = {"GRID1 ", "VIEW1 ", "VIEW2 ", "VIEW3 ", "VIEW4 ", "VIEW5 ", "VIEW6 ", "VIEW7 "};
 inline constexpr int binary_format(const auto& options) {
+    if (options.binary_identity) return 7;
     if (options.binary_unit_state) return 6;
     if (options.binary_visuals) return 5;
     if (options.binary_superweapon_timers) return 4;
@@ -298,6 +299,25 @@ struct PlacementIndex {
     std::vector<std::int32_t> keys{};
 };
 
+struct IdentityEvent {
+    std::string kind{};
+    std::int32_t frame{};
+    std::optional<std::string> from_id{};
+    std::optional<std::string> to_id{};
+    std::optional<std::string> cause{};
+};
+
+struct ProductionJob {
+    std::string job_id{};
+    std::string category{};
+    std::string type_{};
+    std::int32_t start_frame{};
+    std::string state{};
+    std::vector<std::string> products{};
+    std::optional<std::int32_t> tick{};
+    std::optional<std::int32_t> index{};
+};
+
 struct BotView {
     std::int32_t tick{};
     std::int32_t frame{};
@@ -323,6 +343,8 @@ struct BotView {
     std::optional<std::vector<PlacementIndex>> placeable{};
     std::optional<std::int32_t> terrain_status{};
     std::optional<std::vector<std::int32_t>> obstacles{};
+    std::optional<std::vector<IdentityEvent>> identity_events{};
+    std::optional<std::vector<ProductionJob>> production_jobs{};
 };
 
 }  // namespace model
@@ -418,7 +440,7 @@ namespace detail { class parser; struct grid_decoder; class view_decoder; }
 // ---------------------------------------------------------------------------
 // Value：一棵最小的 JSON 值树。所有访问器都带兜底值，缺失/类型不符不抛异常。
 // string() 返回的 string_view 指向 Value 内部存储，仅在 view 存活期有效
-// （决策回调作用域内安全；跨步保存请复制成 std::string——别名本就不能跨步用）。
+// （决策回调作用域内安全；跨步保存请复制成 std::string——己方别名可作记忆，指令仍需本步授权）。
 // ---------------------------------------------------------------------------
 class Value {
 public:
@@ -560,6 +582,33 @@ inline PlacementPage find_placeable(const Value& view, std::string_view type,
 
 // The transmitted terrain samples. A hole or a coordinate outside this step's
 // rectangle returns -1. The bot owns any longer-lived map memory.
+// One tracker per actor. Pass the receipt for the requested cell on each
+// sample. A warning is local evidence only, never a pathfinding verdict.
+struct MoveProgress {
+    std::string actor;
+    int x = -1, y = -1, goal_x = -1, goal_y = -1, repeats = 0;
+    std::int64_t tick = -1;
+    bool stalled(const Value& unit, int gx, int gy, const Value& receipt, int threshold = 3) {
+        const auto id = unit["id"].string();
+        const auto t = receipt["tick"].integer(-1);
+        const auto px = unit["x"].integer(-1), py = unit["y"].integer(-1);
+        if (id.empty() || px < 0 || py < 0 || t < 0 || (px == gx && py == gy) ||
+            receipt["status"].string() != "admitted" || receipt["event"].string() == "OrderRefused" ||
+            unit["moving"].boolean(true) || unit["mission"].string() != "Move" ||
+            unit["destinationX"].integer(-1) != gx || unit["destinationY"].integer(-1) != gy) {
+            *this = {};
+            return false;
+        }
+        if (actor != id || goal_x != gx || goal_y != gy || px != x || py != y || t - 1 != tick)
+            repeats = 0;
+        actor = id; x = int(px); y = int(py); goal_x = gx; goal_y = gy; tick = t;
+        if (repeats < 1000000) ++repeats;
+        return repeats >= std::max(2, threshold);
+    }
+};
+
+enum class LandSite { Unknown, Terrain, Resource, Object, OwnUnit, Occupied, OutOfRange, NoKnownBlock };
+
 struct GroundSample {
     std::optional<int> height, bridge_deck, passable, ore, site_flags, deck_zone;
     std::optional<bool> obstructed;
@@ -581,6 +630,22 @@ struct GroundSample {
     std::optional<bool> wall_damaged() const { return flag(14); }
     std::optional<bool> object_blocks_move() const { return flag(23); }
     std::optional<bool> overlay_blocks_move() const { return flag(24); }
+    // Ordinary land foundations only. Supply range only when established
+    // from the complete footprint and known providers for this building.
+    LandSite land_site(const Value& view, int x, int y, std::optional<bool> in_range = {}) const {
+        if (!site_flags) return LandSite::Unknown;
+        if (!*land_buildable() || *slope() != 0 || *flag(16)) return LandSite::Terrain;
+        if (*object_blocks_build() || *flag(17)) return LandSite::Object;
+        if (*flag(11)) return ore.value_or(0) > 0 ? LandSite::Resource : LandSite::Object;
+        if (*occupied()) {
+            for (const auto& u : view["units"].array())
+                if (u["x"].integer(-1) == x && u["y"].integer(-1) == y && u["category"].string() != "aircraft")
+                    return LandSite::OwnUnit;
+            return LandSite::Occupied;
+        }
+        if (!in_range) return LandSite::Unknown;
+        return *in_range ? LandSite::NoKnownBlock : LandSite::OutOfRange;
+    }
     std::optional<bool> build_blocked() const {
         if (!site_flags) return {};
         return (*site_flags & 0x30cff) != 0 || (*site_flags & 256) == 0;
@@ -1278,6 +1343,27 @@ private:
     }
     // BEGIN generated VIEW layout
     // Generated from protocol/transport/{view,grid}.toml and protocol/types.toml. Do not edit.
+    Value read_production_job() {
+        auto row = value(Value::Kind::Object);
+        set(row, "jobId", symbol());
+        set(row, "category", symbol());
+        set(row, "type", symbol());
+        set(row, "startFrame", integer());
+        set(row, "state", symbol());
+        set(row, "products", rows([&] { return symbol(); }));
+        set(row, "tick", integer(true));
+        set(row, "index", integer(true));
+        return row;
+    }
+    Value read_identity_event() {
+        auto row = value(Value::Kind::Object);
+        set(row, "kind", symbol());
+        set(row, "frame", integer());
+        set(row, "fromId", symbol());
+        set(row, "toId", symbol());
+        set(row, "cause", symbol());
+        return row;
+    }
     Value read_public_timer() {
         auto row = value(Value::Kind::Object);
         set(row, "player", symbol());
@@ -1400,7 +1486,7 @@ private:
         if (economy > 1) throw parse_error{};
         if (economy) set(view, "economy", read_economy());
         set(view, "units", rows([&] { return read_bot_unit(version >= 2, version >= 6); }));
-        set(view, "buildings", rows([&] { return read_bot_unit(false, false); }));
+        set(view, "buildings", rows([&] { return read_bot_unit(false, version >= 7); }));
         set(view, "enemies", rows([&] { return read_bot_unit(false, false); }));
         set(view, "neutralBuildings", rows([&] { return read_bot_unit(false, false); }));
         set(view, "actions", rows([&] { return read_bot_action(); }));
@@ -1412,6 +1498,8 @@ private:
         if (version >= 4) set(view, "superweaponTimers", rows([&] { return read_bot_super_weapon_timer(); }));
         if (version >= 5) set(view, "enemySuperweaponTimers", rows([&] { return read_public_timer(); }));
         if (version >= 5) set(view, "enemyProjectiles", rows([&] { return read_visible_projectile(); }));
+        if (version >= 7) set(view, "identityEvents", rows([&] { return read_identity_event(); }));
+        if (version >= 7) set(view, "productionJobs", rows([&] { return read_production_job(); }));
         const auto bytes = little(4);
         if (bytes < 8 || remaining_.size() != bytes) throw parse_error{};
         grid_decoder::unpack(view, remaining_, grid);
@@ -1631,16 +1719,18 @@ struct Options {
     bool binary_unit_state = false;  // VIEW6: own mobile state and passenger aliases
     bool placeable = false;  // Extra sites and construction previews.
     bool command_events = false;  // Engine outcomes on orderResults.
+    bool binary_identity = false;  // VIEW7 and identity-v1
+    bool identity = false;  // identity-v1 with the selected transport
 
     // Template preset. Keep aggregate defaults stable for existing bot sources.
     static Options all(MatchCache& cache, std::string_view name = {}, std::string_view version = {}) {
         return {.name = name, .version = version, .cache = &cache, .match_chunks = true,
-                .binary_unit_state = true, .placeable = true, .command_events = true};
+                .placeable = true, .command_events = true, .binary_identity = true};
     }
 };
 
 template <typename F>
-int run(F&& decide, Options options = {}) {
+int run(F&& decide, Options options = {.binary_identity = true}) {
     constexpr bool with_grid = std::is_invocable_r_v<std::vector<std::string>, F&, const Value&, const TerrainGrid&>;
     static_assert(with_grid || std::is_invocable_r_v<std::vector<std::string>, F&, const Value&>,
         "ra_arena::run: callback must return std::vector<std::string>");
@@ -1684,11 +1774,13 @@ int run(F&& decide, Options options = {}) {
             ready += ",\"capability\":";
             detail::append_json_string(ready, options.match_chunks ? kChunkCapability : kMatchCapability);
         }
-        if (options.placeable || options.command_events) {
+        if (options.placeable || options.command_events || options.identity || options.binary_identity) {
             ready += ",\"extensions\":";
-            detail::append_json_string(ready, options.placeable
-                ? (options.command_events ? "placeable-v1,command-events-v1" : "placeable-v1")
-                : "command-events-v1");
+            std::string extensions;
+            if (options.placeable) extensions = "placeable-v1";
+            if (options.command_events) extensions += extensions.empty() ? "command-events-v1" : ",command-events-v1";
+            if (options.identity || options.binary_identity) extensions += extensions.empty() ? "identity-v1" : ",identity-v1";
+            detail::append_json_string(ready, extensions);
         }
         if (format >= 0) {
             ready += ",\"observationFormat\":";

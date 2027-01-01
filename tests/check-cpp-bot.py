@@ -308,9 +308,9 @@ def check_ready(msg):
     assert msg.get("type") == "ready", f"expected ready, got {msg!r}"
     extra = set(msg) - {"type", "protocolVersion", "name", "version", "observationFormat", "capability", "extensions"}
     assert not extra, f"ready carries unexpected fields: {sorted(extra)}"
-    assert msg.get("observationFormat") == "view-v6"
+    assert msg.get("observationFormat") == "view-v7"
     assert msg.get("capability") == "match-info-chunks-v1"
-    assert msg.get("extensions") == "placeable-v1,command-events-v1"
+    assert msg.get("extensions") == "placeable-v1,command-events-v1,identity-v1"
     version = msg.get("protocolVersion")
     # The repo SDK/examples always negotiate v2; keep this strict — v1 bots
     # would legitimately report 1, but none are tested here.

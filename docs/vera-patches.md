@@ -39,6 +39,10 @@
 
 地图 `plot` 不需要新增 vendored 补丁：`src/rules/object_type/reader.rs` 已读取 `SpySat`，`src/sim/world/sim_frame_upkeep.rs` 的 `assess_house_spy_sat` 已处理卫星启停、揭图和重置本席黑幕。Arena 只在自己的 host 投影（`engines/vera/host/src/contacts.rs`、`actions.rs`、`view.rs`）按会话 `FogOfWar` 选择当前视线或已揭开格；敌方裂缝、隐形与无效对象过滤保持有效，不改模拟状态。
 
+### 20 和 21 · 本席身份与生产
+
+`src/sim/world/frame_effects.rs` 提供仅在推进期间借用的回调。`world_spawn.rs`、`sim_house_ownership.rs`、`production/production_sell.rs` 和 `combat/record_kill.rs` 报告成功转换、换主、出售和终止。`production/factory_lifecycle.rs`、`production/scheduler.rs` 与 `world/follow_ups.rs` 保留出队序号，`world/world_commands.rs` 核对实际取消项，`production/production_placement.rs` 与移动产物释放路径确认交付。关联表保存在主机每席的 `History`，不写入模拟快照或哈希。
+
 ## 依赖与功能开关检查
 
 在仓库根目录运行 `python tests/check-vera-workspaces.py`。本地已缓存依赖时可以加 `--offline`。测试使用 Rust 1.98.0，分别按两个工作区的锁文件解析本机依赖。它检查 host 和 spike 的模拟依赖、worker 的扩展模块与 ABI 来源，并验证客户端关闭默认功能、单独开启 `arena` 以及同时使用默认功能和 `arena` 时的功能传播。编译与运行测试另用 `cargo test --workspace --locked --release` 和[播放器测试](vera-viewer.md)。
@@ -49,7 +53,7 @@
 
 上游 v0.5.0 将模拟进一步拆分为 core、snapshot、runtime、world、production、radiation 等 crate，回放实现移入 `src/sim/replay/`，实体热数据改为 `EntityStore` SoA；host 通过 `EntityStore` 读取生命、任务和状态。比赛沿用旧版团队 AI，使用 `previous_vera_slots` 固定原生席位的规则，回放启动记录恢复相同选择。Arena 规则开关在普通构造路径初始化，随启动记录恢复并进入状态哈希。
 
-vendored 树中的修改包含补丁 `ARENA-PATCH(1)` 至 `ARENA-PATCH(19)`；`src/app/frontend/skirmish.rs`、`src/app/loading/init.rs`、`src/app/match_bootstrap.rs` 等回放颜色覆盖属于表现层扩展，不改模拟状态。
+vendored 树中的修改包含补丁 `ARENA-PATCH(1)` 至 `ARENA-PATCH(21)`；`src/app/frontend/skirmish.rs`、`src/app/loading/init.rs`、`src/app/match_bootstrap.rs` 等回放颜色覆盖属于表现层扩展，不改模拟状态。
 
 仓库根目录以 Rust 1.98.0 和根锁文件构建 host。播放器使用 vendored 锁文件和 `arena` feature。覆盖旧程序之前，保留 v0.4.3 的 `ra-arena-vera`、`ra-arena-viewer` 和对应锁文件于 `runtime/vera-legacy/0.4.3/`。旧版源码可从升级前的提交 `72529902e` 重新构建。运行时仅从可执行程序所属的 `target` 同级目录查找这组文件。版本不匹配时停止，不要改写回放版本。分派范围见[回放协议](vera-protocol.md)。
 

@@ -1362,6 +1362,48 @@ mod tests {
         }
     }
 
+    #[cfg(not(vera_adaptive))]
+    #[test]
+    fn identity_requires_public_endpoints_and_is_atomic() {
+        use crate::identity::History;
+        use vera20k_core::sim::world::ArenaChange::*;
+        let mut sim = Simulation::with_seed(1);
+        let owner = sim.intern("Americans");
+        let ty = sim.intern("E2");
+        let rules = RuleSet::from_ini(&IniFile::empty()).unwrap();
+        let checks = Checks { sim: &sim, rules: &rules, owner };
+        let own = |id| Object { id, code: "E2", category: "infantry", cell: (1, 2),
+            orderable: true, transport: false };
+        let mut history = History::default();
+        let mut first = observe(&checks, 0);
+        first.own.push(own(1));
+        history.append(&checks, &mut first);
+        let project = |hidden| {
+            let mut h = history.clone();
+            h.record(1, Transform { from: 1, to: hidden, deploy: true });
+            h.record(2, Gained(hidden));
+            h.record(3, Destroyed(hidden));
+            h.record(4, Ordered { order: 100, lane: ProductionCategory::Infantry, ty, entity: None });
+            h.record(5, Promoted { order: 100, entity: 42 });
+            h.record(6, Delivered { held: 42, product: 42 });
+            let mut v = observe(&checks, 0);
+            v.own.extend([own(41), own(42)]);
+            h.append(&checks, &mut v);
+            v.tsv
+        };
+        let visible = project(12345);
+        assert_eq!(visible, project(98765));
+        assert!(visible.ends_with("Z\t1\t1\t0\tlost\nK\t1\t4\tinfantry\tE2\treleased\t42\nZ\n"));
+        let mut full = observe(&checks, 0);
+        full.tsv = "x".repeat(BYTE_CAP - 1);
+        history.record(1, Destroyed(1));
+        history.append(&checks, &mut full);
+        assert_eq!(full.tsv.len(), BYTE_CAP - 1);
+        let mut resumed = observe(&checks, 0);
+        history.append(&checks, &mut resumed);
+        assert!(resumed.tsv.ends_with("\nZ\n") && !resumed.tsv.contains("destroyed"));
+    }
+
     #[test]
     fn each_order_requires_a_live_projected_actor_or_world_offer() {
         let mut sim = Simulation::with_seed(1);

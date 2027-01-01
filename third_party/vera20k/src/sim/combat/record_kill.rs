@@ -715,12 +715,14 @@ impl crate::sim::world::Simulation {
         // ARENA-PATCH(18): exclude the sale sentinel, owner transfers and
         // duplicate callbacks. Inspect the world before terminal accounting.
         if witness_terminal
-            && let Some(observe) = ARENA_OBSERVER.get()
-            && self.substrate.entities.get(victim_id).is_some_and(|victim| {
-                victim.category() != EntityCategory::Structure || victim.building_loss_index() != -1
-            })
+            && let Some(victim) = self.substrate.entities.get(victim_id)
+            && (victim.category() != EntityCategory::Structure || victim.building_loss_index() != -1)
         {
-            observe(self, rules, victim_id, source, lethal_warhead);
+            // ARENA-PATCH(20): same terminal guard, no attacker details.
+            context.effects().report_identity(victim.owner(), crate::sim::world::ArenaChange::Destroyed(victim_id));
+            if let Some(observe) = ARENA_OBSERVER.get() {
+                observe(self, rules, victim_id, source, lethal_warhead);
+            }
         }
         // The experience each recipient gained, for the Wasm module
         // `ExperienceGained`; nothing is collected without a listener.

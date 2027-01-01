@@ -917,6 +917,10 @@ pub fn place_production_with_overlays<'k>(
             effects,
         );
     }
+    // ARENA-PATCH(21): rejection paths above leave the same held job intact.
+    effects.report_identity(owner_id, crate::sim::world::ArenaChange::Delivered {
+        held: held.entity_id(), product: new_sid,
+    });
     held.complete_placement(&mut sim.production, &sim.session);
     crate::sim::radio::transmit(
         sim,

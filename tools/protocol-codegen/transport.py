@@ -8,7 +8,7 @@ END = "    // END generated VIEW layout"
 
 
 def validate(v, grid, types):
-    fixed = dict(schema=1, versions=[1, 2, 3, 4, 5, 6], header="VIEW{version} {payload_bytes}\n", endian="little",
+    fixed = dict(schema=1, versions=[1, 2, 3, 4, 5, 6, 7], header="VIEW{version} {payload_bytes}\n", endian="little",
                  integer="i32", optional_integer_null=-2147483648, symbol="u16", symbol_null=0,
                  symbol_order="first_use", symbol_table="u16_count_u16_utf8_bytes", row_count="u16",
                  rows_null=65535, economy_presence="u8", terrain="i32_bytes_grid1")
@@ -44,7 +44,7 @@ def validate(v, grid, types):
         require(isinstance(v[table], dict), f"invalid {table}")
         for name, version in v[table].items():
             field = types["BotView"].get(name)
-            require(field and type(version) is int and 2 <= version <= 5 and
+            require(field and type(version) is int and 2 <= version <= (7 if name in ("identityEvents", "productionJobs") else 5) and
                     (field.get("optional") if table == "since" else field["type"] == "BotUnit[]"),
                     f"invalid versioned field {name}")
     require(set(v["since"]) >= {"exploredTerrain", "superweaponTimers"}, "missing version gates")
@@ -116,7 +116,7 @@ def body(v, types):
             if name == "BotUnit":
                 since = v["veterancy_since"].get(n)
                 arg = f"version >= {since}" if since else "false"
-                arg += ", version >= 6" if n == "units" else ", false"
+                arg += ", version >= 6" if n == "units" else ", version >= 7" if n == "buildings" else ", false"
                 write = f"row => WriteBotUnit(row, {arg})"
             left = [f"Rows({prop}, {write});"]
             right = [f'set(view, "{n}", rows([&] {{ return read_{snake(name)}({arg}); }}));']
@@ -157,6 +157,7 @@ def generate(v, grid, types, header):
            "        view.Terrain.Any(c => " + " || ".join("c." + upper(n) + " is not null" for n in v["json_only"]["TerrainCell"]) + ") ||",
            "        view.Units.Concat(view.Buildings).Concat(view.Enemies).Concat(view.NeutralBuildings).Concat(view.Allies ?? []).Any(u => " + " || ".join("u." + upper(n) + " is not null" for n in v["json_only"]["BotUnit"]) + ");", "",
            "    internal static bool Supports(BotView view, int version) =>",
+           "        (version >= 7 || view.IdentityEvents is null && view.ProductionJobs is null && !view.Buildings.Any(u => u.Passengers is not null)) &&",
            "        (version >= 6 || !view.Units.Any(u => " +
            " || ".join("u." + upper(n) + " is not null" for n in v["unit_state"]) + ")) &&",
            f'        (view.ExploredTerrain is null || version >= {v["since"]["exploredTerrain"]}) &&',

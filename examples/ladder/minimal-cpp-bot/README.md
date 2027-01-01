@@ -1,6 +1,6 @@
 # minimal-cpp-bot（最小 C++ 选手模板）
 
-可运行的最小 C++20 模板，演示开基地、运营和交战的规则闭环。模板通过 `Options::all(cache)` 默认启用 VIEW6、分块对局信息与规则缓存、放置查询和命令事件。可在 `orderResults` 中读取 `event` 和 `eventReason`。
+可运行的最小 C++20 模板，演示开基地、运营和交战的规则闭环。模板通过 `Options::all(cache)` 默认启用 VIEW7、本席身份与生产实例、分块对局信息与规则缓存、放置查询和命令事件。可在 `orderResults` 中读取 `event` 和 `eventReason`。
 
 先查[公开定义](../../cpp-sdk/arena.toml)里的 `observation`、`actions` 和 `messages`，再按 [SDK 说明](../../cpp-sdk/README.md)实现回调。需要读取本席规则时可参考[规则查询示例](../../cpp-sdk/rules.cpp)。独立选手包可以直接运行 `python selftest.py`。
 

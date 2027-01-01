@@ -21,7 +21,7 @@ map_rule = "sample_or_map"
 map_presence = "exploredTerrain"
 map_absent = "require_terrain_sample"
 map_present = "defer_to_engine"
-binary_options = ["binary_grid", "binary_view", "binary_veterancy", "binary_map_knowledge", "binary_superweapon_timers", "binary_visuals", "binary_unit_state"]
+binary_options = ["binary_grid", "binary_view", "binary_veterancy", "binary_map_knowledge", "binary_superweapon_timers", "binary_visuals", "binary_unit_state", "binary_identity"]
 
 [messages]
 schema = 1
@@ -36,7 +36,7 @@ unterminated = "protocol_error"
 boot = "BOOT"
 observation = "BotView"
 categories = ["runtime_error", "timeout", "cpu_limit", "invalid_action", "protocol_error", "crashed"]
-formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"]
+formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6", "view-v7"]
 
 [messages.limits]
 observation_bytes = 1048576
@@ -289,6 +289,27 @@ fields = [
   { name = "eventReason", type = "string", optional = true, default = "null" },
 ]
 
+[observation.types.ProductionJob]
+fields = [
+  { name = "jobId", type = "string" },
+  { name = "category", type = "string" },
+  { name = "type", type = "string" },
+  { name = "startFrame", type = "i32", unit = "frame" },
+  { name = "state", type = "string" },
+  { name = "products", type = "string[]" },
+  { name = "tick", type = "i32", optional = true, default = "null" },
+  { name = "index", type = "i32", optional = true, default = "null" },
+]
+
+[observation.types.IdentityEvent]
+fields = [
+  { name = "kind", type = "string" },
+  { name = "frame", type = "i32", unit = "frame" },
+  { name = "fromId", type = "string", optional = true, default = "null" },
+  { name = "toId", type = "string", optional = true, default = "null" },
+  { name = "cause", type = "string", optional = true, default = "null" },
+]
+
 [observation.types.BotView]
 fields = [
   { name = "tick", type = "i32", unit = "decision" },
@@ -315,6 +336,8 @@ fields = [
   { name = "placeable", type = "PlacementIndex[]", optional = true, default = "null" },
   { name = "terrainStatus", type = "i32", optional = true, default = "null" },
   { name = "obstacles", type = "i32[]", optional = true, default = "null" },
+  { name = "identityEvents", type = "IdentityEvent[]", optional = true, default = "null" },
+  { name = "productionJobs", type = "ProductionJob[]", optional = true, default = "null" },
 ]
 
 [observation.types.PublicTimer]
@@ -512,7 +535,7 @@ product = "category"
 
 [view]
 schema = 1
-versions = [1, 2, 3, 4, 5, 6]
+versions = [1, 2, 3, 4, 5, 6, 7]
 unit_state = ["passengerSizeUsed", "mission", "moving", "destinationX", "destinationY", "ammo", "maxAmmo", "reloading", "passengers"]
 header = "VIEW{version} {payload_bytes}\n"
 endian = "little"
@@ -535,7 +558,9 @@ PublicTypeRule = ["speed", "sight", "primaryDamage", "primaryRange", "primaryRof
 TerrainCell = ["height", "bridgeDeck", "obstructed", "passable", "zones", "ore", "siteFlags", "deckZone"]
 
 [view.layout]
-BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "enemySuperweaponTimers", "enemyProjectiles", "terrain"]
+BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "enemySuperweaponTimers", "enemyProjectiles", "identityEvents", "productionJobs", "terrain"]
+ProductionJob = ["jobId", "category", "type", "startFrame", "state", "products", "tick", "index"]
+IdentityEvent = ["kind", "frame", "fromId", "toId", "cause"]
 PublicTimer = ["player", "type", "displaySecondsRemaining"]
 VisibleProjectile = ["x", "y", "z"]
 Economy = ["credits", "powerOutput", "powerDrain"]
@@ -553,6 +578,8 @@ defeated = 2
 own = 4
 
 [view.since]
+identityEvents = 7
+productionJobs = 7
 allies = 3
 exploredTerrain = 3
 superweaponTimers = 4

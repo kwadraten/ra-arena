@@ -1,4 +1,4 @@
-"""Compile and exercise the standalone C++20 SDK against frozen VIEW1-6, GRID1 and JSON."""
+"""Compile and exercise the standalone C++20 SDK against frozen VIEW1-7, GRID1 and JSON."""
 import json
 from pathlib import Path
 import subprocess
@@ -33,30 +33,35 @@ with tempfile.TemporaryDirectory() as tmp:
         data = b"BOOT\n" + json.dumps(view | patch).encode() + b"\n"
         probe = subprocess.run([exe, str(count), token], input=data, capture_output=True, timeout=10)
         hello, reply = map(json.loads, probe.stdout.splitlines())
-        assert hello == {"type": "ready", "protocolVersion": 2}
+        assert hello == {"type": "ready", "protocolVersion": 2,
+                         "observationFormat": "view-v7", "extensions": "identity-v1"}
         if fault:
             assert probe.returncode == 2 and reply["type"] == "error" and reply["category"] == fault
         else:
             action = dict(actionIds=[token] * count) if count else dict(actionId="wait")
             assert probe.returncode == 0 and reply == dict(type="act", tick=2, **action)
     frames.insert(-1, bytes.fromhex((HERE / "view6.hex").read_text()))
-    formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"]
+    frames.insert(-1, bytes.fromhex((HERE / "view7.hex").read_text()))
+    formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6", "view-v7"]
     extended = subprocess.run([exe, "extensions"], input=b"BOOT\n", capture_output=True, timeout=10, check=True)
     assert json.loads(extended.stdout) == {"type": "ready", "protocolVersion": 2,
                                           "extensions": "placeable-v1,command-events-v1"}
-    for mask in range(128):
+    for mask in range(256):
         top = mask.bit_length() - 1
         accepted = [frames[-1], *frames[:-1]][:top+1]
         rejected = frames[top] if top >= 0 else frames[-1]
-        payload = b"BOOT\n" + b"".join(accepted) + (rejected if top < 6 else b"")
+        payload = b"BOOT\n" + b"".join(accepted) + (rejected if top < 7 else b"")
+        if top == 7:
+            payload += (HERE / "view7.json").read_bytes().replace(b"\r\n", b"\n")
         probe = subprocess.run([exe, str(mask)], input=payload, capture_output=True, timeout=10)
         hello, *rows = map(json.loads, probe.stdout.splitlines())
         assert hello.get("observationFormat") == (formats[top] if mask else None)
-        assert probe.returncode == (2 if top < 6 else 0)
-        if top < 6:
+        assert hello.get("extensions") == ("identity-v1" if top == 7 else None)
+        assert probe.returncode == (2 if top < 7 else 0)
+        if top < 7:
             assert rows.pop()["category"] == "protocol_error"
-        assert len(rows) == len(accepted) and all(r["actionId"] == "wait" for r in rows)
-    print("All 128 format combinations, VIEW1-6, GRID1 and JSON SDK checks passed")
+        assert len(rows) == len(accepted) + (top == 7) and all(r["actionId"] == "wait" for r in rows)
+    print("All 256 format combinations, VIEW1-7, GRID1 and JSON SDK checks passed")
 
     subprocess.run([compiler, "-std=c++20", "-I", SDK, HERE / "match_cache.cpp", "-o", exe],
                    cwd=tmp, check=True)

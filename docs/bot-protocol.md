@@ -20,7 +20,7 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 
 [arena.toml](../examples/cpp-sdk/arena.toml) 是 C++ v2 的机器可读定义。查 `messages` 了解状态转换、帧界限、允许的字段与错误归类。使用[单头文件 SDK](../examples/cpp-sdk/README.md) 时，`ra_arena::run` 处理 BOOT、ready、观测和 act。标准输出只写协议，初始化完成和每次决策后都要刷新。进程正常读到 EOF 时可以退出。
 
-`ready.extensions` 可用逗号分隔的字符串按席请求 `placeable-v1` 和 `command-events-v1`。C++ 默认省略这个字段，Wasm worker 同时请求两项。只有支持对应扩展的主机才会发送补充地格或命令处理事件。缺少扩展时仍能使用原放置候选和提交回执。包含补充地格的观测使用 JSON。
+`ready.extensions` 按席协商。用逗号分隔，按 `placeable-v1`、`command-events-v1`、`identity-v1` 的顺序请求任意子集，不加空格。C++ SDK 省略选项时请求 `identity-v1`，`Options::all(cache)` 请求全部三项。Wasm worker 请求前两项。只有支持对应扩展的主机才会发送补充地格或命令处理事件。缺少扩展时仍能使用原放置候选和提交回执。包含补充地格的观测使用 JSON。
 
 从本步候选选择 ID，通过 `ra_arena::request` 创建请求，或使用 [find_placeable](../examples/cpp-sdk/README.md#可放置地格与命令事件) 返回的本步非空放置 ID。空向量表示等待。批量下令前用 `actions.batch` 检查通道冲突，不能混用单个 ID 和数组。日志可通过 `act.log` 提交，计入回复大小，记录范围见 [trace](trace.md)。
 
@@ -38,7 +38,13 @@ Wasm 的本席属性、筛选条件和原生引擎差异见[观测接口对照](
 
 按 `observation.types.BotView.fields` 查找公开字段，递归查看相应记录。未知观测字段可忽略。可选字段缺省与空数组可能有不同含义，例如 `exploredTerrain` 为空数组时仍允许单位请求向未探索地格行军。实际路径由引擎判定。
 
-对象别名和动作 ID 只对本次观测有效。盟友只读，倒计时不能授权发射。详见 [Bot 开发手册](bot-api.md) 和 [合成观测](../tests/protocol/view4.json)。
+己方 `uN` 在同局同席同一对象存续期间可跨步记忆，不复用给另一个对象。动作 ID、目标和执行者仍须通过当步校验。失去视野后，外部目标再次出现时重新分配别名。盟友只读，倒计时不能授权发射。详见 [Bot 开发手册](bot-api.md) 和 [合成观测](../tests/protocol/view4.json)。
+
+### 本席身份扩展
+
+`ready.extensions` 包含 `identity-v1` 时，支持的主机提供 `identityEvents`、`productionJobs` 和己方建筑的 `passengers`。无需启用二进制。仅指定 `observationFormat` 不会开启数据扩展。旧主机或观测降级可能缺项，按未知处理。
+
+`view-v7` 在 VIEW6 基础上为 `buildings` 追加与 `units` 相同的可选状态列，在地形前按顺序追加两张表。字段顺序见 [VIEW 布局](../protocol/transport/view.toml)。携带回执、作战扩展等仅 JSON 字段时仍回退 JSON。VIEW1–6 布局保持不变。参见 [JSON 样例](../tests/protocol/view7.json) 和 [开发手册](bot-api.md#本席身份与生产实例)。
 
 ## 计时、限制和弃权
 

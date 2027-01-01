@@ -86,11 +86,13 @@ READY = r"""
             ready += ",\"capability\":";
             detail::append_json_string(ready, options.match_chunks ? kChunkCapability : kMatchCapability);
         }
-        if (options.placeable || options.command_events) {
+        if (options.placeable || options.command_events || options.identity || options.binary_identity) {
             ready += ",\"extensions\":";
-            detail::append_json_string(ready, options.placeable
-                ? (options.command_events ? "placeable-v1,command-events-v1" : "placeable-v1")
-                : "command-events-v1");
+            std::string extensions;
+            if (options.placeable) extensions = "placeable-v1";
+            if (options.command_events) extensions += extensions.empty() ? "command-events-v1" : ",command-events-v1";
+            if (options.identity || options.binary_identity) extensions += extensions.empty() ? "identity-v1" : ",identity-v1";
+            detail::append_json_string(ready, extensions);
         }
         if (format >= 0) {
             ready += ",\"observationFormat\":";

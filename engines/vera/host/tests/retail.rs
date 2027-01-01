@@ -3530,6 +3530,52 @@ fn map_knowledge_shows_allies_and_admits_blind_march() {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
+#[cfg(not(vera_adaptive))]
+fn identity_projection_preserves_gameplay() {
+    let retail = game_dir(None).unwrap();
+    let mut cfg = fixture();
+    cfg.max_frames = Some(256);
+    cfg.interval_frames = 16;
+    cfg.observations = true;
+    cfg.unit_state = true;
+    let game = launch(&retail, &cfg).unwrap();
+    let checks = Checks { sim: game.scene.sim(), rules: &game.scene.runtime.resources.rules, owner: game.owners[0] };
+    let truck = observe(&checks, 0).own.iter().find(|o| o.code == "AMCV").unwrap().id;
+    drop(game);
+    let mut replies = format!("ORDER 0 1\tdeploy\t{truck}\t0\t0\nWAIT 1\n");
+    for step in 1..16 {
+        replies.push_str(match step {
+            8 => "ORDER 0 2\tproduce\t0\t0\t0\tGAPOWR\tbuilding\n",
+            9 => "ORDER 0 3\tcancel\t0\t0\t0\tGAPOWR\tbuilding\n",
+            10 => "ORDER 0 4\tproduce\t0\t0\t0\tGAPOWR\tbuilding\n",
+            _ => "WAIT 0\n",
+        });
+        replies.push_str("WAIT 1\n");
+    }
+    let play = |cfg: &MatchConfig| {
+        let file = ReplayFile::new();
+        let mut output = Vec::new();
+        let result = run(cfg, &retail, &file.0, &[Mode::Stdio], &mut replies.as_bytes(), &mut output).unwrap();
+        (result.state_hash, String::from_utf8(output).unwrap(), file)
+    };
+    let (baseline, old, _) = play(&cfg);
+    cfg.identity_seats = vec![0];
+    let (hash, new, file) = play(&cfg);
+    assert_eq!(hash, baseline);
+    let extra = |s: &str| s == "Z" || ["Z\t", "K\t", "B\t", "G\t"].iter().any(|p| s.starts_with(p));
+    assert_eq!(new.lines().filter(|s| !extra(s)).collect::<Vec<_>>(), old.lines().collect::<Vec<_>>());
+    assert!(new.split("VIEW 1\n").skip(1).all(|s| !s.split("END\n").next().unwrap().lines().any(extra)));
+    let rows: Vec<_> = new.lines().filter(|s| extra(s)).collect();
+    assert!(rows.iter().any(|s| s.ends_with("\tdeploy")), "{rows:?}");
+    assert!(rows.contains(&"K\t1\t129\tbuilding\tGAPOWR\tcancelled\t0"), "{rows:?}");
+    assert!(rows.iter().any(|s| s.starts_with("K\t2\t161\tbuilding\tGAPOWR\t")), "{rows:?}");
+    let replay = ReplayLog::load(&file.0).unwrap();
+    let verified = vera20k_core::headless_scenario::verify_replay(&retail, &replay, None).unwrap();
+    assert_eq!(format!("{:016x}", verified.final_state_hash), hash);
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
 fn seat_visibility_and_stdio_ack() {
     let retail = game_dir(None).unwrap();
     let mut cfg = fixture();

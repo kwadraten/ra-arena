@@ -18,6 +18,7 @@ internal static partial class BotProtocol
         "view-v4" => 4,
         "view-v5" => 5,
         "view-v6" => 6,
+        "view-v7" => 7,
         _ => 0,
     };
     internal const string ObservationPrefix = "OBS1 ";
@@ -57,7 +58,7 @@ internal static partial class BotProtocol
         value is "runtime_error" or "timeout" or "cpu_limit" or "invalid_action" or "protocol_error" or "crashed";
 
     internal static bool IsFormat(string value) =>
-        value is "grid-v1" or "view-v1" or "view-v2" or "view-v3" or "view-v4" or "view-v5" or "view-v6";
+        value is "grid-v1" or "view-v1" or "view-v2" or "view-v3" or "view-v4" or "view-v5" or "view-v6" or "view-v7";
 }
 
 internal sealed record BotReply(
@@ -87,7 +88,7 @@ internal sealed record BotReply(
         (Name is null || BotMetadata.ValidName(Name)) &&
         BotMetadata.ValidVersion(Version) &&
         (Capability is null || BotProtocol.NegotiateMatch(Capability).Metadata) &&
-        Extensions is (null or "placeable-v1" or "command-events-v1" or "placeable-v1,command-events-v1") &&
+        Extensions is (null or "placeable-v1" or "command-events-v1" or "placeable-v1,command-events-v1" or "identity-v1" or "placeable-v1,identity-v1" or "command-events-v1,identity-v1" or "placeable-v1,command-events-v1,identity-v1") &&
         (ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat));
 
     internal bool ValidAct() =>

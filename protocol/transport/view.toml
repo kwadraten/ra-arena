@@ -1,5 +1,5 @@
 schema = 1
-versions = [1, 2, 3, 4, 5, 6]
+versions = [1, 2, 3, 4, 5, 6, 7]
 # VIEW6 appends these fields to units only. Optional bool is u8 (0=false, 1=true, 2=null).
 unit_state = ["passengerSizeUsed", "mission", "moving", "destinationX", "destinationY", "ammo", "maxAmmo", "reloading", "passengers"]
 header = "VIEW{version} {payload_bytes}\n"
@@ -23,7 +23,9 @@ PublicTypeRule = ["speed", "sight", "primaryDamage", "primaryRange", "primaryRof
 TerrainCell = ["height", "bridgeDeck", "obstructed", "passable", "zones", "ore", "siteFlags", "deckZone"]
 
 [layout]
-BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "enemySuperweaponTimers", "enemyProjectiles", "terrain"]
+BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "enemySuperweaponTimers", "enemyProjectiles", "identityEvents", "productionJobs", "terrain"]
+ProductionJob = ["jobId", "category", "type", "startFrame", "state", "products", "tick", "index"]
+IdentityEvent = ["kind", "frame", "fromId", "toId", "cause"]
 PublicTimer = ["player", "type", "displaySecondsRemaining"]
 VisibleProjectile = ["x", "y", "z"]
 Economy = ["credits", "powerOutput", "powerDrain"]
@@ -41,6 +43,8 @@ defeated = 2
 own = 4
 
 [since]
+identityEvents = 7
+productionJobs = 7
 allies = 3
 exploredTerrain = 3
 superweaponTimers = 4

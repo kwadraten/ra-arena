@@ -398,6 +398,40 @@ pub struct PlacementIndex {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct IdentityEvent {
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "frame")]
+    pub frame: i32,
+    #[serde(rename = "fromId", skip_serializing_if = "Option::is_none")]
+    pub from_id: Option<String>,
+    #[serde(rename = "toId", skip_serializing_if = "Option::is_none")]
+    pub to_id: Option<String>,
+    #[serde(rename = "cause", skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProductionJob {
+    #[serde(rename = "jobId")]
+    pub job_id: String,
+    #[serde(rename = "category")]
+    pub category: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(rename = "startFrame")]
+    pub start_frame: i32,
+    #[serde(rename = "state")]
+    pub state: String,
+    #[serde(rename = "products")]
+    pub products: Vec<String>,
+    #[serde(rename = "tick", skip_serializing_if = "Option::is_none")]
+    pub tick: Option<i32>,
+    #[serde(rename = "index", skip_serializing_if = "Option::is_none")]
+    pub index: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BotView {
     #[serde(rename = "tick")]
     pub tick: i32,
@@ -447,6 +481,10 @@ pub struct BotView {
     pub terrain_status: Option<i32>,
     #[serde(rename = "obstacles", skip_serializing_if = "Option::is_none")]
     pub obstacles: Option<Vec<i32>>,
+    #[serde(rename = "identityEvents", skip_serializing_if = "Option::is_none")]
+    pub identity_events: Option<Vec<IdentityEvent>>,
+    #[serde(rename = "productionJobs", skip_serializing_if = "Option::is_none")]
+    pub production_jobs: Option<Vec<ProductionJob>>,
 }
 
 #[allow(dead_code)]

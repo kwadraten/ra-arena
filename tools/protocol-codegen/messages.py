@@ -50,7 +50,7 @@ def validate_messages(m, types):
             all(type(v) is int and 0 <= v < 2**31 - 1 for v in limits.values()) and
             limits["coordinate_min"] == 0 and limits["coordinate_max"] == 511 and
             all(v > 0 for k, v in limits.items() if k != "coordinate_min"), "bad v2 limits")
-    require(m["formats"] == ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"], "unsupported format")
+    require(m["formats"] == ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6", "view-v7"], "unsupported format")
     categories = m["categories"]
     require(isinstance(categories, list) and all(isinstance(c, str) and re.fullmatch("[a-z_]+", c)
             for c in categories) and len(categories) == len(set(categories)), "invalid categories")
@@ -139,7 +139,7 @@ def render(m, chunks, command_source):
             terms += ["ProtocolVersion == BotProtocol.Version", "(Name is null || BotMetadata.ValidName(Name))",
                       "BotMetadata.ValidVersion(Version)",
                       f'(Capability is null || BotProtocol.NegotiateMatch(Capability).Metadata)',
-                      'Extensions is (null or "placeable-v1" or "command-events-v1" or "placeable-v1,command-events-v1")',
+                      'Extensions is (null or "placeable-v1" or "command-events-v1" or "placeable-v1,command-events-v1" or "identity-v1" or "placeable-v1,identity-v1" or "command-events-v1,identity-v1" or "placeable-v1,command-events-v1,identity-v1")',
                       "(ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat))"]
         elif name == "error":
             terms += ["(Category is null || BotProtocol.IsCategory(Category))"]

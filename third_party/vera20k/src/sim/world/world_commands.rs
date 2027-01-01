@@ -1621,6 +1621,16 @@ impl Simulation {
                     .interner
                     .object_type(*type_id, rules)
                     .is_some_and(|object| object.naval);
+                // ARENA-PATCH(21): compare this receiver's exact queue before promotion.
+                let prior = if frame_effects.observing_identity() {
+                    self.interner.key_id(command_owner).and_then(|owner| {
+                        let lane = production::production_selection(&self.interner, rules, *type_id)
+                            .ok()?.category(rules)?;
+                        let f = self.production.factories().view(owner, lane)?;
+                        Some((owner, lane, f.object.and_then(|o| o.entity_id),
+                            f.queue.iter().map(|e| e.enqueue_order).collect::<Vec<_>>()))
+                    })
+                } else { None };
                 let cancelled = production::cancel_production_notes(
                     &self.substrate.entities,
                     &mut self.substrate.call_follow_ups,
@@ -1638,6 +1648,22 @@ impl Simulation {
                     *all,
                 );
                 if cancelled {
+                    if let Some((owner, lane, active, queue)) = prior {
+                        let current = self.production.factories().view(owner, lane);
+                        let remaining: std::collections::BTreeSet<_> = current.as_ref().into_iter()
+                            .flat_map(|f| f.queue.iter().map(|e| e.enqueue_order)).collect();
+                        let removed_queued = queue.len() > remaining.len();
+                        for key in queue.into_iter().filter(|k| !remaining.contains(k)) {
+                            frame_effects.report_identity(owner, super::ArenaChange::Cancelled { queued: true, key });
+                        }
+                        // A single indexed cancel removes one queue entry or abandons
+                        // the head. FinishAbandon clears its pointer in the follow-up.
+                        if let Some(key) = active && (!removed_queued || *all)
+                            && current.as_ref().and_then(|f| f.object).is_some_and(|o| o.type_id == *type_id)
+                        {
+                            frame_effects.report_identity(owner, super::ArenaChange::Cancelled { queued: false, key });
+                        }
+                    }
                     self.apply_call_follow_ups(rules, frame_effects);
                 }
                 CommandRefusal::Other.unless(cancelled)

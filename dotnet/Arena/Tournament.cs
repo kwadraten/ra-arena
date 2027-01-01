@@ -39,6 +39,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
 {
     private readonly BotSession?[] _sessions = new BotSession?[count];
     private readonly Dictionary<int, string>[] _aliases = Enumerable.Range(0, count).Select(_ => new Dictionary<int, string>()).ToArray();
+    private readonly IdentityHistory[] _identity = Enumerable.Range(0, count).Select(_ => new IdentityHistory()).ToArray();
     private readonly EnemyAliases[] _visible = Enumerable.Range(0, count).Select(_ => new EnemyAliases()).ToArray();
     internal MatchInfo? Opening { get; set; }
     private readonly PublicRuleCache[] _rules = Enumerable.Range(0, count).Select(_ => new PublicRuleCache()).ToArray();
@@ -51,6 +52,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     }
 
     internal int[] PlaceableSeats => Enumerable.Range(0, count).Where(i => _sessions[i]?.WantsPlaceable == true).ToArray();
+    internal int[] IdentitySeats => Enumerable.Range(0, count).Where(i => _sessions[i]?.WantsIdentity == true).ToArray();
     internal int[] CommandEventSeats => Enumerable.Range(0, count).Where(i => _sessions[i]?.WantsCommandEvents == true).ToArray();
     internal int? TraceSeat => trace?.Seat;
     internal PipelineProfile? Profile => profile;
@@ -95,7 +97,8 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         {
             var contacts = visibleAliases ?? _visible[seat];
             long filterStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
-            botView = view.Filter(tick, cfg.Rally, _aliases[seat], contacts, cfg.MaxOrdersPerStep);
+            botView = view.Filter(tick, cfg.Rally, _aliases[seat], contacts, cfg.MaxOrdersPerStep,
+                view.IdentityEnabled ? _identity[seat] : null);
             if (_sessions[seat]!.WantsMatchInfo && _rules[seat].ForDelivery() is { } update)
                 botView = botView with { MatchInfo = update };
             if (profile is not null) profile.FilterMs += PipelineProfile.Elapsed(filterStarted);

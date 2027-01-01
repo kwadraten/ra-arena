@@ -27,7 +27,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private bool _terrainDelta;
     private bool _mapObjects;
     private bool _transportCargo;
-    private bool _terrainIntel, _unitState, _observations, _placeable, _commandEvents;
+    private bool _terrainIntel, _unitState, _observations, _placeable, _commandEvents, _identity;
     private bool _playerRoster;
     private bool _ownVeterancy;
     private bool _publicVisuals;
@@ -229,10 +229,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         _unitState = hostVersion?.Contains("unit-state-v1", StringComparison.Ordinal) == true;
         _observations = hostVersion?.Contains("observations-v1", StringComparison.Ordinal) == true;
         _placeable = _observations && hostVersion!.Contains("placeable-v1", StringComparison.Ordinal);
+        _identity = _observations && _unitState && hostVersion!.Contains("identity-v1", StringComparison.Ordinal);
         _commandEvents = _observations && hostVersion!.Contains("command-events-v1", StringComparison.Ordinal);
         _terrainIntel = _observations && hostVersion!.Contains("terrain-intel-v1", StringComparison.Ordinal);
         manifest["terrainIntel"] = _terrainIntel;
         manifest["observations"] = _observations;
+        manifest["identity"] = _identity;
         manifest["unitState"] = _unitState;
         manifest["transportCargo"] = _transportCargo;
         _playerRoster = hostVersion?.Contains("player-roster", StringComparison.Ordinal) == true;
@@ -346,6 +348,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (_terrainIntel) doc["terrainIntel"] = true;
         if (_observations) doc["observations"] = true;
         int[] siteSeats = _placeable ? bots.PlaceableSeats : [];
+        int[] identitySeats = _identity ? bots.IdentitySeats : [];
+        if (identitySeats.Length != 0) doc["identitySeats"] = identitySeats;
         int[] eventSeats = _commandEvents ? bots.CommandEventSeats : [];
         if (siteSeats.Length != 0) doc["placeableSeats"] = siteSeats;
         if (eventSeats.Length != 0) doc["commandEventSeats"] = eventSeats;
@@ -400,7 +404,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, round, limits.MaxFrames,
-                    round.BotSeats(cfg), round.NativeSeats(cfg), round.ExpectedNativeDifficulty(cfg), bots, metrics, timing, receipts, _ruleChunks, _terrainGems, _terrainDelta, _mapObjects, _transportCargo, _unitState, _observations, siteSeats, eventSeats, () =>
+                    round.BotSeats(cfg), round.NativeSeats(cfg), round.ExpectedNativeDifficulty(cfg), bots, metrics, timing, receipts, _ruleChunks, _terrainGems, _terrainDelta, _mapObjects, _transportCargo, _unitState, _observations, siteSeats, eventSeats, identitySeats, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, wall.Token);
@@ -543,7 +547,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
 
     private async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg, Round round,
         int maxFrames, int seats, int nativeSeats, string? expectedNativeDifficulty, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
-        bool ruleChunks, bool terrainGems, bool terrainDelta, bool mapObjects, bool transportCargo, bool unitState, bool observations, int[] siteSeats, int[] eventSeats, Action ready, CancellationToken ct)
+        bool ruleChunks, bool terrainGems, bool terrainDelta, bool mapObjects, bool transportCargo, bool unitState, bool observations, int[] siteSeats, int[] eventSeats, int[] identitySeats, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
         string? initialMode = null;
@@ -636,7 +640,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     throw new InvalidDataException("Unexpected VERA seat or message");
                 var snapshot = await lines.ViewAsync(readTimeout.Token);
                 long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
-                view = NativeView.ParseVera(snapshot.Span, terrainGems, mirrors?[seat], mapObjects, transportCargo, unitState, observations, siteSeats.Contains(seat), _terrainIntel);
+                view = NativeView.ParseVera(snapshot.Span, terrainGems, mirrors?[seat], mapObjects, transportCargo, unitState, observations, siteSeats.Contains(seat), _terrainIntel, identitySeats.Contains(seat));
                 if (cfg.GameMode is not null && view.Phase == Phase.Playing)
                     bots.ProjectRules(seat, view, packet?.Types ?? [], packet?.Prerequisites, cfg.Defense, round.Team(seat));
                 else if (packet is not null)

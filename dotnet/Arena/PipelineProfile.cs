@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 
 namespace RaArena;
 
@@ -11,13 +12,58 @@ internal sealed class PipelineProfile
     internal int ParsedViews;
     internal double EncodeMs, HashMs;
     private readonly Dictionary<int, List<int>> _sizes = [];
-    internal void Record(int seat, int bytes, double elapsed)
+    private readonly Dictionary<string, long> _jsonValueBytes = [];
+    private readonly List<object> _clippedSteps = [];
+    private long _other, _missing, _admitted, _clipped, _cascade, _cuts;
+    private double _maxEncodeMs;
+    private readonly TimeSpan _cpuStart = CpuTime();
+
+    private static TimeSpan CpuTime()
+    {
+        using var process = Process.GetCurrentProcess();
+        return process.TotalProcessorTime;
+    }
+
+    internal void Receiver(string bits, string events)
+    {
+        lock (_sizes)
+        {
+            for (int i = 0; i < bits.Length; i++)
+            {
+                if (bits[i] != '1') continue;
+                _admitted++;
+                if (events[i] == '0') _other++;
+                if (events[i] == '-') _missing++;
+            }
+        }
+    }
+
+    internal void Record(int seat, ReadOnlySpan<byte> wire, double elapsed, int tick, int cuts)
     {
         lock (_sizes)
         {
             EncodeMs += elapsed;
             if (!_sizes.TryGetValue(seat, out var list)) _sizes.Add(seat, list = []);
-            list.Add(bytes);
+            list.Add(wire.Length);
+            _maxEncodeMs = Math.Max(_maxEncodeMs, elapsed);
+            _cuts += cuts;
+            if (cuts > 0)
+            {
+                _clipped++;
+                _clippedSteps.Add(new { seat, tick, cuts, bytes = wire.Length, encodeMs = elapsed });
+            }
+            if (cuts > 1) _cascade++;
+            if (wire.IsEmpty || wire[0] != '{') return;
+            var reader = new Utf8JsonReader(wire);
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName) continue;
+                string key = reader.GetString()!;
+                reader.Read();
+                long start = reader.TokenStartIndex;
+                reader.Skip();
+                _jsonValueBytes[key] = _jsonValueBytes.GetValueOrDefault(key) + reader.BytesConsumed - start;
+            }
         }
     }
 
@@ -40,6 +86,10 @@ internal sealed class PipelineProfile
             {
                 round, decisions, ParsedViews, ViewBytes, wallMs = Elapsed(_started),
                 ParseMs, FilterMs, DecideMs, HostReplyMs, TraceMs, BotObservationBytes, EncodeMs, HashMs,
+                refereeProcessCpuMs = (CpuTime() - _cpuStart).TotalMilliseconds,
+                maxEncodeMs = _maxEncodeMs, jsonValueBytes = _jsonValueBytes,
+                clipping = new { steps = _clipped, retries = _cuts, cascades = _cascade, details = _clippedSteps },
+                receiver = new { admitted = _admitted, other = _other, withoutEvent = _missing },
                 bySeat = _sizes.ToDictionary(p => Tournament.Seat(p.Key), p => Distribution(p.Value)),
             });
         }

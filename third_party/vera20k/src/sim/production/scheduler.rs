@@ -436,7 +436,7 @@ pub enum QueueUpdateDecision {
     AbandonActive(AbandonedObject),
     /// The slot held no active object after pruning; pop and begin the next
     /// queued type via lifecycle construction.
-    StartNextQueued(InternedId),
+    StartNextQueued(InternedId, Option<u64>),
 }
 
 /// One factory slot whose build rate must be recomputed on a power or rule
@@ -596,8 +596,11 @@ impl ProductionState {
                 {
                     return QueueUpdateDecision::AbandonActive(abandoned);
                 }
+                // ARENA-PATCH(21): read after pruning, before the queue pop.
+                let order = self.factories().view(owner, category)
+                    .and_then(|f| f.queue.front()).map(|entry| entry.enqueue_order);
                 if let Some(next_type) = self.edit_factories().start_next_queued(owner, category) {
-                    return QueueUpdateDecision::StartNextQueued(next_type);
+                    return QueueUpdateDecision::StartNextQueued(next_type, order);
                 }
             }
             ActiveFactoryEligibility::OfflineOnly => {

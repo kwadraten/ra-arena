@@ -4348,6 +4348,8 @@ impl Simulation {
         // Wasm module `Deployed` on the unit and `Birth` for the deployed
         // building, the unit as `other`, while the unit is still there to
         // read.
+        // ARENA-PATCH(20): report the same successful pair as the module boundary.
+        frame_effects.report_identity(owner_id, super::ArenaChange::Transform { from: stable_id, to: new_sid, deploy: true });
         let deployed = ModuleEvent::deployed(stable_id, Some(new_sid), true);
         self.raise_module_event(rules, frame_effects, deployed);
         let birth = ModuleEvent::birth(new_sid, Some(stable_id));
@@ -4725,6 +4727,8 @@ impl Simulation {
         // Wasm module `Deployed` (value 0) on the building and `Birth` for
         // the undeployed unit, the building as `other`, while the building
         // is still there to read.
+        // ARENA-PATCH(20): report the same successful pair as the module boundary.
+        frame_effects.report_identity(owner_id, super::ArenaChange::Transform { from: sid, to: new_sid, deploy: false });
         let deployed = ModuleEvent::deployed(sid, Some(new_sid), false);
         self.raise_module_event(rules, frame_effects, deployed);
         let birth = ModuleEvent::birth(new_sid, Some(sid));

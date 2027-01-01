@@ -145,6 +145,27 @@ fields = [
   { name = "eventReason", type = "string", optional = true, default = "null" },
 ]
 
+[types.ProductionJob]
+fields = [
+  { name = "jobId", type = "string" },
+  { name = "category", type = "string" },
+  { name = "type", type = "string" },
+  { name = "startFrame", type = "i32", unit = "frame" },
+  { name = "state", type = "string" },
+  { name = "products", type = "string[]" },
+  { name = "tick", type = "i32", optional = true, default = "null" },
+  { name = "index", type = "i32", optional = true, default = "null" },
+]
+
+[types.IdentityEvent]
+fields = [
+  { name = "kind", type = "string" },
+  { name = "frame", type = "i32", unit = "frame" },
+  { name = "fromId", type = "string", optional = true, default = "null" },
+  { name = "toId", type = "string", optional = true, default = "null" },
+  { name = "cause", type = "string", optional = true, default = "null" },
+]
+
 [types.BotView]
 fields = [
   { name = "tick", type = "i32", unit = "decision" },
@@ -171,6 +192,8 @@ fields = [
   { name = "placeable", type = "PlacementIndex[]", optional = true, default = "null" },
   { name = "terrainStatus", type = "i32", optional = true, default = "null" },
   { name = "obstacles", type = "i32[]", optional = true, default = "null" },
+  { name = "identityEvents", type = "IdentityEvent[]", optional = true, default = "null" },
+  { name = "productionJobs", type = "ProductionJob[]", optional = true, default = "null" },
 ]
 
 [types.PublicTimer]

@@ -12,6 +12,19 @@ int main(int argc, char** argv) {
         tile->height != 4 || tile->deck_zone != 2 || tile->zones.size() != 1 || g.ground_at(3,5) ||
         GroundSample{}.build_blocked().has_value() || request::fire_ground(4,"u1",10,11) != "r:4:fire_ground:u1:10:11" ||
         request::turret_fire(4,"b2",10,11) != "r:4:turret_fire:b2:10:11") return 2;
+    GroundSample site;
+    if (site.land_site(survey, 3, 4) != LandSite::Unknown) return 2;
+    site.site_flags = 256;
+    if (site.land_site(survey, 3, 4, false) != LandSite::OutOfRange) return 2;
+    site.site_flags = 256 | 2048;
+    site.ore = 100;
+    if (site.land_site(survey, 3, 4) != LandSite::Resource) return 2;
+    MoveProgress progress;
+    const auto stopped = detail::parser(R"({"id":"u1","x":3,"y":4,"mission":"Move","moving":false,"destinationX":9,"destinationY":8})").run();
+    const auto receipts = detail::parser(R"([{"tick":1,"status":"admitted"},{"tick":2,"status":"admitted"},{"tick":3,"status":"admitted"},{"tick":4,"status":"admitted","event":"OrderRefused"}])").run();
+    for (int i = 0; i < 4; ++i)
+        if (progress.stalled(stopped, 9, 8, receipts[i]) != (i == 2)) return 2;
+    if (progress.stalled(stopped, 8, 8, receipts[3])) return 2;
     const auto indexed = detail::parser(R"({"tick":8,"production":[{"type":"PWR","state":"ready"}],"actions":[{"kind":"place","id":"a8_0","x":3,"y":4,"type":"PWR","category":"building"}],"placeable":[{"type":"PWR","category":"building","keys":[2052,2054]}]})").run();
     const auto preview = detail::parser(R"({"tick":8,"placeable":[{"type":"PWR","category":"building","keys":[2051]}]})").run();
     const auto planned = find_placeable(preview, "PWR", 3, 4, 0);
@@ -43,6 +56,16 @@ int main(int argc, char** argv) {
     if (argc == 2) {
         const int mask = std::stoi(argv[1]);
         return run([](const Value& v) -> std::vector<std::string> {
+            if (v["tick"].integer() == 7) {
+                const auto& job = v["productionJobs"][0];
+                if (job["jobId"].string() != "j1" || job["products"][0].string() != "u7" ||
+                    job["tick"].integer() != 5 || job["index"].integer() != 2) throw 1;
+                const auto& event = v["identityEvents"][1];
+                if (v["identityEvents"][0]["frame"].integer() != 96 || event["kind"].string() != "transformed" ||
+                    event["fromId"].string() != "u4" || event["toId"].string() != "u5" ||
+                    event["cause"].string() != "deploy" || event["frame"].integer() != 101 ||
+                    v["buildings"][1]["passengers"][0].string() != "u7") throw 1;
+            }
             if (v["tick"].integer() == 6) {
                 const auto& ship = v["units"][0];
                 const auto& plane = v["units"][1];
@@ -58,7 +81,7 @@ int main(int argc, char** argv) {
             {.binary_grid = bool(mask & 1), .binary_view = bool(mask & 2),
              .binary_veterancy = bool(mask & 4), .binary_map_knowledge = bool(mask & 8),
              .binary_superweapon_timers = bool(mask & 16), .binary_visuals = bool(mask & 32),
-             .binary_unit_state = bool(mask & 64)});
+             .binary_unit_state = bool(mask & 64), .binary_identity = bool(mask & 128)});
     }
 #endif
     int frame = 0;

@@ -300,6 +300,8 @@ pub trait FrameClient {
 /// nested receiver context, a replay's own network owner) for one call.
 #[derive(Default)]
 pub struct FrameEffects<'a> {
+    // ARENA-PATCH(20): transient seat-local events, no simulation state.
+    arena_identity: Option<&'a mut dyn FnMut(InternedId, ArenaChange)>,
     // ARENA-PATCH(19): borrowed receiver outcome, never retained in the simulation.
     arena_outcome: Option<&'a mut dyn FnMut(&CommandEnvelope, Result<(), crate::sim::command::CommandRefusal>)>,
     hold_for_trigger_movie: bool,
@@ -318,7 +320,35 @@ pub struct FrameEffects<'a> {
     client: Option<&'a mut dyn FrameClient>,
 }
 
+// ARENA-PATCH(20): no foreign owner, attacker or position.
+#[derive(Clone, Copy)]
+pub enum ArenaChange {
+    Transform { from: u64, to: u64, deploy: bool },
+    Lost(u64),
+    Gained(u64),
+    Sold(u64),
+    Destroyed(u64),
+    // ARENA-PATCH(21): enqueue stamps and limbo ids stay inside the host.
+    Ordered { order: u64, lane: crate::sim::production::ProductionCategory, ty: InternedId, entity: Option<u64> },
+    Promoted { order: u64, entity: u64 },
+    Delivered { held: u64, product: u64 },
+    Cancelled { queued: bool, key: u64 },
+}
+
 impl<'a> FrameEffects<'a> {
+    pub fn with_arena_identity(mut self, observer: &'a mut dyn FnMut(InternedId, ArenaChange)) -> Self {
+        self.arena_identity = Some(observer);
+        self
+    }
+
+    pub(crate) fn observing_identity(&self) -> bool { self.arena_identity.is_some() }
+
+    pub(crate) fn report_identity(&mut self, owner: InternedId, change: ArenaChange) {
+        if let Some(observer) = &mut self.arena_identity {
+            observer(owner, change);
+        }
+    }
+
     pub fn with_arena_outcome(mut self, observer: &'a mut dyn FnMut(&CommandEnvelope, Result<(), crate::sim::command::CommandRefusal>)) -> Self {
         self.arena_outcome = Some(observer);
         self
@@ -368,6 +398,7 @@ impl<'a> FrameEffects<'a> {
             selection_voice_suppressed: false,
             network_commands: None,
             before_logic: None,
+            arena_identity: None,
             arena_outcome: None,
             command_applied: None,
             bounty_text: None,
@@ -389,6 +420,7 @@ impl<'a> FrameEffects<'a> {
             selection_voice_suppressed: self.selection_voice_suppressed,
             network_commands: self.network_commands.as_deref_mut().map(|b| b as _),
             before_logic: self.before_logic.as_deref_mut().map(|f| f as _),
+            arena_identity: self.arena_identity.as_deref_mut().map(|f| f as _),
             arena_outcome: self.arena_outcome.as_deref_mut().map(|f| f as _),
             command_applied: self.command_applied.as_deref_mut().map(|f| f as _),
             bounty_text: self.bounty_text.as_deref_mut().map(|f| f as _),

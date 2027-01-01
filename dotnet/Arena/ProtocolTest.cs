@@ -135,7 +135,7 @@ internal static class ProtocolTest
             };
             int capacity = 4096;
             var json = BotSession.EncodeObservation(extended, null, ref capacity);
-            foreach (var format in new[] { "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6", "grid-v1" })
+            foreach (var format in new[] { "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6", "view-v7", "grid-v1" })
                 require(json.Span.IndexOf("unknown.example"u8) >= 0 &&
                         BotSession.EncodeObservation(extended, format, ref capacity).Span.SequenceEqual(json.Span),
                         $"match metadata requires lossless JSON even with {format}");
@@ -244,6 +244,33 @@ internal static class ProtocolTest
         ], null, [], [], [], [], [], []);
         require(Encode(mobile, "view-v6").SequenceEqual(Convert.FromHexString(Fixture("view6.hex").Trim())) &&
                 Encode(mobile, "view-v5").SequenceEqual(Encode(mobile, null)), "VIEW6 own unit state and lossless fallback");
+        var identity = mobile with {
+            Tick = 7, Frame = 112,
+            Buildings = [new("u5", 1, 2, "building", "GACNST", 100), new("u6", 3, 2, "building", "CAHSE07", 100, Occupants: 1, Capacity: 5, Passengers: ["u7"])],
+            ProductionJobs = [new("j1", "infantry", "E2", 81, "released", ["u7"], 5, 2)],
+            IdentityEvents = [new("interval", 96), new("transformed", 101, "u4", "u5", "deploy")]
+        };
+        var origins = new JobOrigins();
+        origins.Remember(mobile with { Frame = 80, Tick = 5, Actions = [new("a5_0", "produce", Type: "E2", Category: "infantry")] },
+            ["a5_0"], [new(5, 0, "refused"), new(5, 1, "refused"), new(5, 2, "submitted")]);
+        var queue = new[] { new ProductionJob("j1", "infantry", "E2", 81, "queued", []) };
+        origins.Bind(queue, [new(5, 2, "admitted")]);
+        require(queue[0] is { Tick: 5, Index: 2 }, "production uses original reply index");
+        queue[0] = queue[0] with { State = "released", Products = ["u7"], Tick = null, Index = null };
+        origins.Bind(queue, []);
+        require(queue[0] is { Tick: 5, Index: 2, Products: ["u7"] }, "promotion retains original job");
+        require(Encode(identity, "view-v7").SequenceEqual(Convert.FromHexString(Fixture("view7.hex").Trim())) &&
+                Encode(identity, null).SequenceEqual(BotProtocol.Utf8.GetBytes(Fixture("view7.json").Trim() + "\n")),
+                "VIEW7 and JSON identity fixtures");
+        var oversizedIdentity = identity with {
+            IdentityEvents = [new("interval", 96), new("transformed", 101, "u4", "u5", new string('x', BotProtocol.ObservationBytes))],
+            OrderResults = [new(6, 0, "admitted")]
+        };
+        var clipped = BotSession.EncodeObservation(oversizedIdentity, null, ref capacity, out var deliveredIdentity);
+        require(clipped.Length <= BotProtocol.ObservationBytes + 1 &&
+                deliveredIdentity is { IdentityEvents: [{ Kind: "gap" }], OrderResults: [{ Status: "admitted" }] } &&
+                deliveredIdentity.Units.Length == 2, "identity overflow signals gap without losing receipts");
+        require(Encode(identity, "view-v6").SequenceEqual(Encode(identity, null)), "VIEW6 cannot drop identity data");
         const string roster = "VR1\t0\tplaying\t0\nv\t6\np\t1\t1\t1\nP\tMe\t-\thuman\talive\town\nP\tred\t-\thuman\talive\tother\n";
         var observed = NativeView.ParseVera(roster + "S\tred\tSW\t17\nJ\t128\t240\t32\n").Filter(0, [9,10], new());
         require(observed.EnemySuperweaponTimers is [{ Player:"red", Type:"SW", DisplaySecondsRemaining:17 }] &&

@@ -1323,6 +1323,8 @@ pub(crate) fn sell_complete(
         sim.finish_undeploy(id, rules, registry, frame_effects);
         return true;
     }
+    // ARENA-PATCH(20): only after excluding pack-up.
+    frame_effects.report_identity(owner, crate::sim::world::ArenaChange::Sold(id));
     let mut context = UninitContext::new(rules).with_effects(frame_effects);
     let Some(building) = sim.substrate.entities.get_mut(id) else {
         return false;
