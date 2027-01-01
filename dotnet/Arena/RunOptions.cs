@@ -2,13 +2,8 @@ using System.Globalization;
 
 namespace RaArena;
 
-internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuBankSeconds, int BotWallMs,
-    bool NoCpuLimit, int BotFirstWallMs = 0, int BotHardWallMs = 0, int MaxPlatformStalls = 3)
+internal static class TimingOptions
 {
-    public bool Ranked => !NoCpuLimit;
-    internal int FirstWallMs => BotFirstWallMs > 0 ? BotFirstWallMs : Math.Max(4000, 2 * BotWallMs);
-    internal int HardWallMs => BotHardWallMs > 0 ? BotHardWallMs : Math.Max(10000, 2 * FirstWallMs);
-
     public static TimingSettings Parse(Options opts, int botMs)
     {
         string mode = opts.Optional("timing") ?? "lockstep";
@@ -18,20 +13,24 @@ internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuB
         string? cpu = opts.Optional("bot-cpu-ms"), bank = opts.Optional("bot-cpu-bank");
         if (unlimited && (cpu is not null || bank is not null))
             throw new ArgumentException("--no-cpu-limit cannot be combined with CPU budget options");
-        double? seconds = null;
+        int cpuMs = Integer(cpu, "bot-cpu-ms", botMs, 1, TimingSettings.MaxStepMs);
+        var clock = TimingSettings.Competition;
+        // Keep custom step sizes and realtime experiments opt-in for banks.
+        bool standardStep = !unlimited && mode == clock.Mode && cpuMs == clock.BotCpuMs;
+        double? seconds = standardStep ? clock.BotCpuBankSeconds : null;
         if (bank is not null)
         {
             if (!double.TryParse(bank, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double value) ||
-                !double.IsFinite(value) || value <= 0 || value > 3600)
-                throw new ArgumentException("--bot-cpu-bank must be positive and at most 3600 seconds");
-            seconds = value;
+                !double.IsFinite(value) || value < 0 || value > 3600)
+                throw new ArgumentException("--bot-cpu-bank must be 0..3600 seconds (0 disables the reserve)");
+            seconds = value == 0 ? null : value;
         }
-        int cpuMs = Integer(cpu, "bot-cpu-ms", botMs, 1, 2000);
-        int wall = Integer(opts.Optional("bot-wall-ms"), "bot-wall-ms", Math.Max(2000, 4 * cpuMs), 1, 30000);
-        int first = Integer(opts.Optional("bot-first-wall-ms"), "bot-first-wall-ms", Math.Max(4000, 2 * wall), wall, 60000);
-        int hard = Integer(opts.Optional("bot-hard-wall-ms"), "bot-hard-wall-ms", Math.Max(10000, 2 * first), first + 1, 120000);
+        int? peak = standardStep && seconds.HasValue ? clock.BotCpuPeakMs : null;
+        int wall = Integer(opts.Optional("bot-wall-ms"), "bot-wall-ms", TimingSettings.Wall(peak ?? cpuMs), 1, 30000);
+        int first = Integer(opts.Optional("bot-first-wall-ms"), "bot-first-wall-ms", TimingSettings.FirstWall(wall), wall, 60000);
+        int hard = Integer(opts.Optional("bot-hard-wall-ms"), "bot-hard-wall-ms", TimingSettings.HardWall(first), first + 1, 120000);
         int stalls = Integer(opts.Optional("max-platform-stalls"), "max-platform-stalls", 3, 0, 10000);
-        return new(mode, cpuMs, seconds, wall, unlimited, first, hard, stalls);
+        return new(mode, cpuMs, seconds, wall, unlimited, first, hard, stalls, peak);
     }
 
     private static int Integer(string? raw, string option, int fallback, int min, int max) => raw is null ? fallback :
@@ -51,10 +50,14 @@ internal static class DecisionLimits
 }
 
 // A bank is one finite reserve for the whole match, not a fresh allowance each step.
-internal readonly record struct CpuBudget(TimeSpan PerStep, TimeSpan? Remaining)
+internal readonly record struct CpuBudget(TimeSpan PerStep, TimeSpan? Remaining, TimeSpan? Peak = null)
 {
+    internal static CpuBudget From(TimingSettings timing) => new(TimeSpan.FromMilliseconds(timing.BotCpuMs),
+        timing.BotCpuBankSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
+        timing.BotCpuPeakMs is { } peak ? TimeSpan.FromMilliseconds(peak) : null);
+
     public bool Exceeded(TimeSpan elapsed) => elapsed > PerStep &&
-        (Remaining is null || elapsed - PerStep >= Remaining.Value);
+        (Remaining is null || elapsed - PerStep >= Remaining.Value || Peak is { } cap && elapsed > cap);
 
     public CpuBudget Charge(TimeSpan elapsed) => Remaining is { } bank && elapsed > PerStep
         ? this with { Remaining = bank - (elapsed - PerStep) } : this;
@@ -85,15 +88,20 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         if (qualification is not null && mixed is null)
             throw new ArgumentException("--ranked-mixed requires --mixed-policy");
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,
-            Path.GetFullPath(opts.Required("out")), TimingSettings.Parse(opts, cfg.BotMs), trace,
+            Path.GetFullPath(opts.Required("out")), TimingOptions.Parse(opts, cfg.BotMs), trace,
             opts.Optional("trace-bot") ?? cfg.TraceBot, RoundVideo.Parse(opts, viewer), opts.Flag("ranked-cpp"),
             mixed is null ? null : Mixed.Policy.Load(mixed, qualification), opts.Flag("review"));
         opts.CheckUnused();
         return result;
     }
 
+    internal bool CompetitionTiming(MatchPlan plan) =>
+        plan.Settings.MatchSeconds is null && plan.Settings.LoadSeconds == TimingSettings.LoadSeconds &&
+        plan.Settings.IntervalFrames == TimingSettings.IntervalFrames &&
+        plan.Settings.BotMs == TimingSettings.Competition.BotCpuMs && Timing.Ranked;
+
     internal bool IsRanked(MatchPlan plan) =>
-        !plan.Settings.Adaptive && Timing.Ranked && !plan.Settings.TrustedBots && (MixedPolicy?.Ranked ??
+        !plan.Settings.Adaptive && CompetitionTiming(plan) && !plan.Settings.TrustedBots && (MixedPolicy?.Ranked ??
             (RankedCpp && plan.Bots.Count > 0 && plan.Bots.Values.All(b => b.Cpp)));
 
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
@@ -114,18 +122,19 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         bool useCpp = plan.Bots.Values.Any(bot => bot.Cpp);
         if (plan.Bots.Values.Any(bot => bot.Wasm) &&
             (Engine != "vera" || !OperatingSystem.IsWindows() || allowUnsandboxedCpp || allowExe ||
-             plan.Settings.TrustedBots || !Timing.Ranked || Timing.Mode != "lockstep" || Mode != "headless"))
+             plan.Settings.TrustedBots || Timing.NoCpuLimit || Timing.Mode != "lockstep" || Mode != "headless"))
             throw new ArgumentException("Experimental WASM requires Windows VERA headless lockstep with CPU limits and no trust bypass");
         if (useCpp && Engine != "vera") throw new ArgumentException("C++ bots require the VERA backend");
         if (allowUnsandboxedCpp && (!OperatingSystem.IsLinux() || !useCpp))
             throw new ArgumentException("--allow-unsandboxed-cpp is for trusted, unranked Linux C++ development only");
         if (!RankedCpp) return;
+        if (!CompetitionTiming(plan))
+            throw new ArgumentException($"--ranked-cpp requires botMs={TimingSettings.Competition.BotCpuMs}, intervalFrames={TimingSettings.IntervalFrames} and default lockstep and round clocks. Remove timing overrides.");
         bool supportedRankedTarget = (OperatingSystem.IsLinux() && CppBotArtifact.Target == "linux-x64") ||
             (OperatingSystem.IsWindows() && CppBotArtifact.Target == "win-x64");
         if (!supportedRankedTarget ||
             !useCpp || plan.Bots.Values.Any(bot => !bot.Cpp) || allowExe || allowUnsandboxedCpp ||
-            plan.Settings.TrustedBots || Mode != "headless" || Timing.Mode != "lockstep" ||
-            !Timing.Ranked || Trace != "none")
+            plan.Settings.TrustedBots || Mode != "headless" || Trace != "none")
             throw new ArgumentException("--ranked-cpp requires Linux x64 (cgroups) or Win64 VERA headless lockstep, only staged C++ bots (or native AI seats), CPU limits, --trace none and no trust bypass");
     }
 

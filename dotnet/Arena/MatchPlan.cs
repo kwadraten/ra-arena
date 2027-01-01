@@ -51,11 +51,11 @@ internal sealed record ArenaConfig
     public bool AllowSetArchive { get; init; }
     public bool AllowPaidSuperweapons { get; init; }
     public int GameSpeed { get; init; } = 3;
-    public int BotMs { get; init; } = 400;
+    public int BotMs { get; init; } = TimingSettings.Competition.BotCpuMs;
     public int WorkerMemoryMb { get; init; } = 256;
-    public int IntervalFrames { get; init; } = 16;
+    public int IntervalFrames { get; init; } = TimingSettings.IntervalFrames;
     public int MaxOrdersPerStep { get; init; } = 128;
-    public int LoadSeconds { get; init; } = 45;
+    public int LoadSeconds { get; init; } = TimingSettings.LoadSeconds;
     public int? MatchSeconds { get; init; }
     public int? MaxFrames { get; init; }
     public int? MaxGameMinutes { get; init; }
@@ -141,7 +141,8 @@ internal sealed record MapSeats(int Max, int[] Starts)
 
 internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int MatchSeconds, int EngineFps, int? GameSpeed)
 {
-    internal static MatchLimits Resolve(ArenaConfig cfg, int fps, int? gameSpeed)
+    internal static MatchLimits Resolve(ArenaConfig cfg, int fps, int? gameSpeed,
+        TimingSettings? timing = null, int externalSeats = 0)
     {
         int? minutes = cfg.MaxGameMinutes ?? (cfg.FullGame ? 10 : (int?)null);
         int frames = cfg.MaxFrames ?? (minutes is { } m ? m * 60 * fps : 4500);
@@ -150,7 +151,8 @@ internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int Match
         // for its speed factor. VERA can run faster or slower than real time.
         int wall = cfg.MatchSeconds ?? (gameSpeed is not null
             ? (int)Math.Ceiling(seconds * 1.5) + cfg.LoadSeconds
-            : Math.Max(1800, (int)Math.Ceiling(seconds * 3) + cfg.LoadSeconds));
+            : (timing ?? TimingSettings.Competition).VeraMatchSeconds(
+                frames, externalSeats, cfg.IntervalFrames, cfg.LoadSeconds, fps));
         return new(minutes, frames, wall, fps, gameSpeed);
     }
 }
@@ -409,7 +411,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         Check(cfg.UnitCount, cfg.FullGame ? 0 : 1, 10, "unitCount");
         Check(cfg.StartingCredits, 1000, 100_000, "startingCredits");
         Check(cfg.GameSpeed, 0, 6, "gameSpeed");
-        Check(cfg.BotMs, 25, 2_000, "botMs");
+        Check(cfg.BotMs, 25, TimingSettings.MaxStepMs, "botMs");
         Check(cfg.WorkerMemoryMb, 96, 512, "workerMemoryMb");
         Check(cfg.IntervalFrames, 1, 120, "intervalFrames");
         Check(cfg.MaxOrdersPerStep, 1, 128, "maxOrdersPerStep");

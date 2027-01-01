@@ -20,6 +20,15 @@ internal static class SelfTestBot
         if (args.Length == 0 || Console.ReadLine() != "BOOT") return 2;
         string scenario = args[0];
         Reply(new { type = "ready", protocolVersion = scenario == "old-version" ? 1 : 2, name = "fixture", version = "1.0" });
+        if (scenario == "between")
+        {
+            // Start only once the parent has sampled the ready-time baseline.
+            if (!SpinWait.SpinUntil(() => File.Exists(args[1]), 15000)) return 2;
+            using var me = System.Diagnostics.Process.GetCurrentProcess();
+            var end = me.TotalProcessorTime + TimeSpan.FromMilliseconds(200);
+            do { Thread.SpinWait(4096); me.Refresh(); } while (me.TotalProcessorTime < end);
+            File.WriteAllText(args[1] + ".done", "");
+        }
         int decisions = 0;
         while (Console.ReadLine() is { } line)
         {
@@ -79,6 +88,7 @@ internal static class SelfTestBot
                 case "trace":
                     Reply(new { type = "act", tick, actionIds = new[] { Id(Action("produce")) }, log = new[] { "ERROR example", "visible" } });
                     break;
+                case "between":
                 case "wait":
                     Act();
                     break;

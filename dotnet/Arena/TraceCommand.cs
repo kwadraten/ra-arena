@@ -150,7 +150,8 @@ internal static partial class TraceCommand
         var header = Header(path);
         var timing = header.GetProperty("timing").Deserialize<TimingSettings>(Program.Json) ?? throw new InvalidDataException("Missing trace timing");
         int memory = Int(header, "workerMemoryMb");
-        if (memory is < 96 or > 512 || timing.BotWallMs is < 1 or > 30000 || timing.BotCpuMs is < 1 or > 2000 ||
+        if (memory is < 96 or > 512 || timing.BotWallMs is < 1 or > 30000 || timing.BotCpuMs is < 1 or > TimingSettings.MaxStepMs ||
+            timing.BotCpuPeakMs is { } peak && (peak <= timing.BotCpuMs || peak > TimingSettings.MaxStepMs || timing.BotCpuBankSeconds is null) ||
             timing.BotFirstWallMs < 0 || timing.FirstWallMs < timing.BotWallMs || timing.FirstWallMs > 60000 ||
             timing.BotHardWallMs < 0 || timing.HardWallMs <= timing.FirstWallMs || timing.HardWallMs > 120000 ||
             timing.BotCpuBankSeconds is <= 0 or > 3600)

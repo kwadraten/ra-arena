@@ -107,7 +107,7 @@ def run(arena, host, game, cpp, toolchain):
             play(*args, "wasm-" + name, credits, expected, reason=reason,
                  module=dict(kind="wasm", path=f"{name}.wasm"))
         # The identical finite module exhausts the local CLI cap in check_worker.py.
-        # Under supervision it should finish within the default 600 ms CPU budget without reserve.
+        # Under supervision it should finish within this fixture's explicit 600 ms budget without reserve.
         (work / "finite.wasm").write_bytes(CASES["finite"][0])
         play(*args, "finite", 1000, None, module=dict(kind="wasm", path="finite.wasm"))
         # The frame callback is empty. Only first-step initialization can consume this CPU.

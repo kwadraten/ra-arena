@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using RaArena;
 
 namespace RaArenaElo;
 
@@ -30,9 +31,31 @@ public sealed class ArenaRunner
 
     public ArenaRunner(EloConfig config, string workRoot)
     {
+        var clock = TimingSettings.Competition;
+        if (config.BotMs != clock.BotCpuMs || config.BotWallMs != clock.BotWallMs ||
+            config.IntervalFrames != TimingSettings.IntervalFrames)
+            throw new InvalidOperationException($"Ranked Elo requires botMs={clock.BotCpuMs}, botWallMs={clock.BotWallMs} and intervalFrames={TimingSettings.IntervalFrames}. Remove timing overrides to use the competition clock.");
         if (config.LongTermLadder) LadderMaps.Validate(config);
         _config = config;
         _workRoot = Path.GetFullPath(workRoot);
+    }
+
+    internal static void CheckClock(JsonElement manifest, int frames, int externalSeats)
+    {
+        int wall = TimingSettings.Competition.VeraMatchSeconds(frames, externalSeats);
+        if (!manifest.TryGetProperty("settings", out var settings) ||
+            !settings.TryGetProperty("maxFrames", out var max) || max.GetInt32() != frames ||
+            !settings.TryGetProperty("matchSeconds", out var match) || match.GetInt32() != wall ||
+            !settings.TryGetProperty("loadSeconds", out var load) || load.GetInt32() != TimingSettings.LoadSeconds ||
+            !manifest.TryGetProperty("matchLimits", out var limits) ||
+            !limits.TryGetProperty("engineFps", out var fps) || fps.GetInt32() != TimingSettings.VeraFps ||
+            !limits.TryGetProperty("maxFrames", out max) || max.GetInt32() != frames ||
+            !limits.TryGetProperty("matchSeconds", out match) || match.GetInt32() != wall ||
+            !settings.TryGetProperty("intervalFrames", out var interval) || interval.GetInt32() != TimingSettings.IntervalFrames ||
+            !settings.TryGetProperty("botMs", out var step) || step.GetInt32() != TimingSettings.Competition.BotCpuMs ||
+            !manifest.TryGetProperty("timing", out var timing) ||
+            timing.Deserialize<TimingSettings>(EloJson.Options) != TimingSettings.Competition)
+            throw new InvalidDataException("Arena did not run with the competition clock");
     }
 
     /// <summary>
@@ -283,6 +306,12 @@ public sealed class ArenaRunner
 
             string status = root.TryGetProperty("status", out var st) ? st.GetString() ?? "unknown" : "unknown";
             bool ranked = root.TryGetProperty("ranked", out var rk) && rk.GetBoolean();
+            if (ranked)
+            {
+                using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(outDir, "manifest.json")));
+                CheckClock(manifest.RootElement,
+                    _config.MaxFrames ?? _config.MaxGameMinutes * 60 * TimingSettings.VeraFps, lineup.Count);
+            }
             string? reason = root.TryGetProperty("reason", out var rs) ? rs.GetString() : null;
             string? stateHash = root.TryGetProperty("stateHash", out var sh) ? sh.GetString() : null;
             int gameFrames = root.TryGetProperty("gameTimeFrames", out var gf) ? gf.GetInt32() : 0;

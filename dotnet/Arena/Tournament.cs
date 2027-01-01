@@ -27,7 +27,7 @@ internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? 
 internal interface IEngineBackend : IDisposable
 {
     string Engine { get; }
-    MatchLimits Limits(ArenaConfig cfg);
+    MatchLimits Limits(ArenaConfig cfg, TimingSettings? timing = null, int externalSeats = 0);
     string EffectiveTiming(string requested);
     string TraceMap { get; }
     Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct);
@@ -228,7 +228,8 @@ internal static class Tournament
         string timingMode = backend.EffectiveTiming(timing.Mode);
         bool hasCpp = plan.Bots.Values.Any(bot => bot.Cpp);
         bool ranked = options.IsRanked(plan);
-        var limits = backend.Limits(plan.Settings);
+        int externalSeats = plan.Rounds.Max(r => r.BotSeats(plan.Settings));
+        var limits = backend.Limits(plan.Settings, timing, externalSeats);
         var manifest = new Dictionary<string, object?>
         {
             ["product"] = "ra-arena", ["engine"] = backend.Engine, ["runner"] = "dotnet",

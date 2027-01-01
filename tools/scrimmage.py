@@ -113,7 +113,7 @@ def main():
         bots[rival] = {"kind": "exe", "path": str(path.resolve()), "args": extra}
     cfg = dict(rules="full", map=name, gameMode=mode, unitCount=0, startingCredits=10000,
                crates=False, mcvRedeploy=True, shortGame=True, superweapons=True, shroud=True,
-               intervalFrames=16, maxFrames=args.frames, botMs=600, scenarioSeed=args.seed, repeats=1,
+               intervalFrames=16, maxFrames=args.frames, scenarioSeed=args.seed, repeats=1,
                trace="own" if args.trace else "none", traceBot="contestant", bots=bots,
                lineup=[dict(bot="contestant", side=args.side, waypoint=own),
                        dict(bot=rival, side=args.enemy, waypoint=enemy)])

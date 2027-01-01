@@ -1,0 +1,44 @@
+namespace RaArena;
+
+// External seats share one decision allowance. Engine AI does not issue
+// protocol replies and has no external process CPU budget.
+internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuBankSeconds, int BotWallMs,
+    bool NoCpuLimit, int BotFirstWallMs = 0, int BotHardWallMs = 0, int MaxPlatformStalls = 3,
+    int? BotCpuPeakMs = null)
+{
+    internal const int IntervalFrames = 16;
+    internal const int LoadSeconds = 45;
+    internal const int VeraTickMs = 22;
+    internal const int VeraFps = 1000 / VeraTickMs;
+    internal const int MaxStepMs = 2_000;
+    // Clock eligibility only. The room and its actual result have separate gates.
+    public bool Ranked => this == Competition;
+    internal static int Wall(int cpu) => Math.Max(2000, 4 * cpu);
+    internal static int FirstWall(int wall) => Math.Max(4000, 2 * wall);
+    internal static int HardWall(int first) => Math.Max(10000, 2 * first);
+    internal int FirstWallMs => BotFirstWallMs > 0 ? BotFirstWallMs : FirstWall(BotWallMs);
+    internal int HardWallMs => BotHardWallMs > 0 ? BotHardWallMs : HardWall(FirstWallMs);
+
+    // A finite per-seat reserve covers infrequent spikes. Even on a fresh
+    // reserve a bot cannot spend the entire bank in one decision.
+    internal static readonly TimingSettings Competition = Standard(800, 30, MaxStepMs);
+
+    // VERA waits for the external replies in sequence. A full legal budget
+    // for both players must leave time to advance the engine as well.
+    internal int VeraMatchSeconds(int frames, int externalSeats, int interval = IntervalFrames,
+        int load = LoadSeconds, int fps = VeraFps)
+    {
+        double game = (double)frames / fps;
+        int legacy = Math.Max(1800, load + (int)Math.Ceiling(3 * game));
+        if (externalSeats == 0 || NoCpuLimit || Mode != "lockstep") return legacy;
+        int steps = (frames + interval - 1) / interval;
+        double seat = steps * (long)BotCpuMs / 1000.0 + (BotCpuBankSeconds ?? 0);
+        return Math.Max(legacy, load + (int)Math.Ceiling(game + externalSeats * seat));
+    }
+
+    private static TimingSettings Standard(int cpu, double reserveSeconds, int peak)
+    {
+        int wall = Wall(peak), first = FirstWall(wall);
+        return new("lockstep", cpu, reserveSeconds, wall, false, first, HardWall(first), BotCpuPeakMs: peak);
+    }
+}

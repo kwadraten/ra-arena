@@ -36,9 +36,9 @@ public sealed class EloConfig
     public Dictionary<string, string> MapModes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int MaxGameMinutes { get; set; } = 35;
     public int? MaxFrames { get; set; }
-    public int IntervalFrames { get; set; } = 16;
-    public int BotMs { get; set; } = 600;
-    public int BotWallMs { get; set; } = 4000;
+    public int IntervalFrames { get; set; } = RaArena.TimingSettings.IntervalFrames;
+    public int BotMs { get; set; } = RaArena.TimingSettings.Competition.BotCpuMs;
+    public int BotWallMs { get; set; } = RaArena.TimingSettings.Competition.BotWallMs;
     public int WorkerMemoryMb { get; set; } = 256;
     public int RayonThreads { get; set; } = 2;
     public int ParallelMatches { get; set; } = 1;

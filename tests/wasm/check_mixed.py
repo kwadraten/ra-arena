@@ -28,17 +28,19 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
         moon = json.loads(subprocess.check_output(stage, cwd=ROOT, timeout=180).splitlines()[-1])
         filename = "XMP10S4.MAP" if mode == "navalwar" else "XMP02T2.MAP"
         room = dict(map=filename, rules="full", gameMode="yr:" + mode, unitCount=0,
-                    scenarioSeed=498121141, maxFrames=1024, intervalFrames=16, botMs=600, repeats=1,
+                    scenarioSeed=498121141, maxFrames=1024, intervalFrames=16, repeats=1,
                     mcvRedeploy=False, bots=dict(Moon=moon, Cpp=dict(kind="cpp", path=str(cpp))),
                     lineup=[dict(bot="Moon", side=0, waypoint=0), dict(bot="Cpp", side=0, waypoint=1)])
         match = work / "match.json"
         match.write_text(json.dumps(room), encoding="utf-8")
         basic = [arena, "run", "--config", match, "--game", game, "--vera-host", host,
-                 "--bot-wall-ms", "4000", "--trace", "none"]
+                 "--bot-wall-ms", "8000", "--trace", "none"]
         base = work / "baseline"
         subprocess.run([*basic, "--out", base], check=True, cwd=ROOT, timeout=90)
         m = json.loads((base / "manifest.json").read_bytes())
         assert not m["ranked"]
+        assert m["timing"]["botCpuMs"] == 800 and m["timing"]["botCpuBankSeconds"] == 30
+        assert m["timing"]["botCpuPeakMs"] == 2000
         config = work / "policy.json"
         subprocess.run([sys.executable, ROOT / "tools/mixed-policy.py", "--baseline", base / "manifest.json",
                         "--arena", arena, "--host", host, "--game", game, "--entrant", "Moon", "0", package,
@@ -105,7 +107,7 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
             assert not (output / "results.jsonl").exists() or not (output / "results.jsonl").stat().st_size
 
         pinned = [arena, "run", "--config", first / "match.json", "--game", game, "--vera-host", host,
-                  "--bot-wall-ms", "4000", "--trace", "none", "--mixed-policy", config]
+                  "--bot-wall-ms", "8000", "--trace", "none", "--mixed-policy", config]
         for flag in ("--allow-exe-bots", "--allow-unsandboxed-cpp", "--no-cpu-limit", "--ranked-cpp"):
             reject(flag[2:], [*pinned, flag], "Mixed matches require")
         args = json.loads((first / "match.json").read_bytes())

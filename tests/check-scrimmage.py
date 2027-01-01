@@ -26,6 +26,11 @@ def main():
                                   cwd=ROOT, timeout=120)
             assert proc.returncode == 2  # A frame-limited timeout is a completed practice round.
             result = json.loads((path / "results.jsonl").read_bytes())
+            timing = json.loads((path / "manifest.json").read_bytes())["timing"]
+            assert timing["botCpuMs"] == 800 and timing["botCpuBankSeconds"] == 30
+            assert timing["botCpuPeakMs"] == 2000
+            assert not timing["noCpuLimit"] and timing["mode"] == "lockstep"
+            assert (timing["botWallMs"], timing["botFirstWallMs"], timing["botHardWallMs"]) == (8000, 16000, 32000)
             assert result["status"] == "timeout"
             assert result["waypoints"] == ({"p1": 3, "p2": 1} if "--swap" in options else {"p1": 1, "p2": 3})
             assert len(result["traceFiles"]) == 1

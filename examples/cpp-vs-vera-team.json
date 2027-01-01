@@ -14,7 +14,6 @@
   "superweapons": false,
   "scenarioSeed": 498121141,
   "intervalFrames": 16,
-  "botMs": 600,
   "maxGameMinutes": 20,
   "repeats": 1,
   "trace": "none"

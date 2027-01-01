@@ -13,9 +13,8 @@ internal static class MixedGate
             options.VeraHost != p.Host || options.Game != p.Game ||
             Environment.ProcessPath is not { } executable || Assets.FileHash(executable) != p.ArenaSha256 ||
             Assets.FileHash(typeof(Program).Assembly.Location) != p.ArenaDllSha256 ||
-            options.Timing != new TimingSettings("lockstep", 600, null, 4000, false, 8000, 16000, 3) ||
-            cfg.BotMs != 600 || cfg.WorkerMemoryMb != 256 || cfg.IntervalFrames != 16 ||
-            cfg.MaxOrdersPerStep != 128 || cfg.MaxFrames != p.MaxFrames || cfg.MatchSeconds is not null ||
+            !options.CompetitionTiming(plan) || cfg.WorkerMemoryMb != 256 ||
+            cfg.MaxOrdersPerStep != 128 || cfg.MaxFrames != p.MaxFrames ||
             cfg.UnitCount != p.UnitCount || cfg.StartingCredits != p.StartingCredits ||
             cfg.Superweapons != p.Superweapons || cfg.McvRedeploy != p.McvRedeploy || cfg.Crates || !cfg.Shroud ||
             cfg.Lobby is not null || cfg.Scenario is not null || cfg.Defense is not null || cfg.FixedAi is not null ||

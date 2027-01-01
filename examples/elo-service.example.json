@@ -20,8 +20,6 @@
   "startingCreditsPool": [5000, 10000, 20000],
   "maxGameMinutes": 35,
   "intervalFrames": 16,
-  "botMs": 600,
-  "botWallMs": 4000,
   "workerMemoryMb": 256,
   "rayonThreads": 2,
   "initialElo": 1500.0,

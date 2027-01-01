@@ -12,7 +12,8 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
     private string[] _seats = [];
     private MapInput? _map;
     public string Engine => "YR-1.001";
-    public MatchLimits Limits(ArenaConfig cfg) => MatchLimits.Resolve(cfg, LogicFps(cfg.GameSpeed, cfg.Skirmish), cfg.GameSpeed);
+    public MatchLimits Limits(ArenaConfig cfg, TimingSettings? timing = null, int externalSeats = 0) =>
+        MatchLimits.Resolve(cfg, LogicFps(cfg.GameSpeed, cfg.Skirmish), cfg.GameSpeed);
 
     // Retail multiplayer PreCalcFrameRate table: VERA's src/net/lockstep.rs,
     // speed_frame_budget; Phobos Hooks.Timers.cpp also documents the skirmish differences.

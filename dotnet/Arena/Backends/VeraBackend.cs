@@ -9,8 +9,8 @@ namespace RaArena;
 internal sealed class VeraBackend(string map, string game, string host, string? viewer, string mode, string timing,
     Func<ProcessStartInfo>? testHost = null, MapCatalog? catalog = null, bool review = false) : IEngineBackend
 {
-    internal const int TickMs = 22;
-    internal const int LogicFps = 1000 / TickMs; // Host MatchConfig::hz(): the integer replay clock.
+    internal const int TickMs = TimingSettings.VeraTickMs;
+    internal const int LogicFps = TimingSettings.VeraFps; // Host MatchConfig::hz(): the integer replay clock.
     private string? _mapSnapshot;
     private string? _verifiedMapHash;
     private JsonElement? _mapInfo;
@@ -20,7 +20,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private bool _terrainGems;
     private bool _harvestCargo;
     public string Engine => "vera20k";
-    public MatchLimits Limits(ArenaConfig cfg) => MatchLimits.Resolve(cfg, LogicFps, null);
+    public MatchLimits Limits(ArenaConfig cfg, TimingSettings? timing = null, int externalSeats = 0) =>
+        MatchLimits.Resolve(cfg, LogicFps, null, timing, externalSeats);
     public string TraceMap => Path.GetFileName(map);
     public string EffectiveTiming(string requested) => requested;
     private bool _multiSeat;
@@ -422,8 +423,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             }
             catch (OperationCanceledException) when (wall.IsCancellationRequested && !ct.IsCancellationRequested)
             {
+                // No verified terminal state. Never rate this like a game
+                // that actually reached its frame limit.
                 return metrics.Wrap(new("timeout", null, "VERA matchSeconds reached"),
-                    metrics.Decisions, gameTimeFrames: metrics.Frames.Max());
+                    metrics.Decisions, gameTimeFrames: metrics.Frames.Max()) with { TimingFault = "match_wall" };
             }
             catch (Exception e) when (e is InvalidDataException or IOException or TimeoutException or JsonException)
             {

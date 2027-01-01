@@ -8,7 +8,7 @@ namespace RaArena;
 internal enum BotSandbox { None, WindowsAppContainer, LinuxCgroup }
 
 internal readonly record struct BotLaunch(string WorkerKind, BotSandbox Sandbox,
-    bool ChargeBetweenRequests, bool CanNegotiateBinary, bool WorkerErrors)
+    bool CanNegotiateBinary, bool WorkerErrors)
 {
     internal bool AppContainer => Sandbox == BotSandbox.WindowsAppContainer;
     internal bool LinuxCgroup => Sandbox == BotSandbox.LinuxCgroup;
@@ -16,19 +16,19 @@ internal readonly record struct BotLaunch(string WorkerKind, BotSandbox Sandbox,
 
     public static BotLaunch Resolve(BotSpec spec, bool windows, bool linux) => spec.Kind switch
     {
-        "exe" => new("external", BotSandbox.None, ChargeBetweenRequests: false,
+        "exe" => new("external", BotSandbox.None,
             CanNegotiateBinary: false, WorkerErrors: false),
         "cpp" when windows =>
             new("cpp-appcontainer", BotSandbox.WindowsAppContainer,
-                ChargeBetweenRequests: true, CanNegotiateBinary: true, WorkerErrors: false),
+                CanNegotiateBinary: true, WorkerErrors: false),
         "cpp" when linux && spec.AllowUnsandboxedCpp =>
             new("cpp-unsandboxed", BotSandbox.None,
-                ChargeBetweenRequests: true, CanNegotiateBinary: true, WorkerErrors: false),
+                CanNegotiateBinary: true, WorkerErrors: false),
         "cpp" when linux =>
             new("cpp-cgroup", BotSandbox.LinuxCgroup,
-                ChargeBetweenRequests: true, CanNegotiateBinary: true, WorkerErrors: false),
+                CanNegotiateBinary: true, WorkerErrors: false),
         "wasm" when windows => new("wasmtime-appcontainer", BotSandbox.WindowsAppContainer,
-            ChargeBetweenRequests: true, CanNegotiateBinary: false, WorkerErrors: true),
+            CanNegotiateBinary: false, WorkerErrors: true),
         _ => throw new InvalidOperationException("This platform has no compatible sandbox"),
     };
 }

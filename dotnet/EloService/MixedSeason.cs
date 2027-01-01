@@ -128,7 +128,8 @@ internal static class MixedSeason
         var room = new
         {
             rules = "full", p.GameMode, p.Map, p.MaxFrames, p.UnitCount, p.StartingCredits, p.McvRedeploy,
-            p.Superweapons, botMs = 600, workerMemoryMb = 256, intervalFrames = 16, seed, scenarioSeed = seed,
+            p.Superweapons, botMs = RaArena.TimingSettings.Competition.BotCpuMs, workerMemoryMb = 256,
+            intervalFrames = RaArena.TimingSettings.IntervalFrames, seed, scenarioSeed = seed,
             bots = seats.ToDictionary(e => e.Name, e => new { e.Kind, path = e.Input, e.Sha256,
                 receiptSha256 = e.Kind == "wasm" ? e.ReceiptSha256 : null }),
             lineup = seats.Select((e, i) => new { bot = e.Name, e.Side, waypoint = p.Waypoints[i] })
@@ -139,7 +140,7 @@ internal static class MixedSeason
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true
         };
         foreach (var arg in new[] { "run", "--config", config, "--out", output, "--trace", "none",
-            "--vera-host", p.Host, "--game", p.Game, "--bot-wall-ms", "4000", "--mixed-policy", policy })
+            "--vera-host", p.Host, "--game", p.Game, "--mixed-policy", policy })
             info.ArgumentList.Add(arg);
         if (qualification is not null)
         {
@@ -156,6 +157,7 @@ internal static class MixedSeason
             throw new InvalidDataException($"Arena rejected {Path.GetFileName(folder)}: {(await stderr).Trim()}");
         var row = JsonSerializer.Deserialize<JsonElement>(File.ReadLines(Path.Combine(output, "results.jsonl")).Single());
         var m = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(output, "manifest.json")));
+        ArenaRunner.CheckClock(m, p.MaxFrames, 2);
         if (m.GetProperty("mixedPolicySha256").GetString() != p.Id ||
             m.GetProperty("mixedQualificationSha256").GetString() != p.QualificationSha256 ||
             m.GetProperty("mapSha256").GetString() != p.MapSha256 ||

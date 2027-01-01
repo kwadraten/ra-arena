@@ -29,8 +29,6 @@
     10000
   ],
   "intervalFrames": 16,
-  "botMs": 600,
-  "botWallMs": 4000,
   "workerMemoryMb": 256,
   "rayonThreads": 2,
   "initialElo": 1500.0,

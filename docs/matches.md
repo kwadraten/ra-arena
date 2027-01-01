@@ -39,7 +39,7 @@ $elo = "dotnet/EloService/bin/Release/net8.0/RaArenaElo.exe"
 & $elo --mixed-config runtime/mixed.json --out runs/qualification
 ```
 
-资格赛会核对实际加载的地图与规则、强制选项、选手构建和运行进程，并用回放独立复核对局状态、胜方和终局哈希。锁步参数为 16 帧决策间隔、每步 600 ms CPU、4000 ms 软墙钟、8000 ms 首步墙钟、16000 ms 硬墙钟、每席 256 MiB、最多 128 条指令。限制不能通过命令行放宽。两种语言各自使用统一工具链。工具只接受主办方可信配置，构建回执和资格文件没有数字签名。
+资格赛会核对实际加载的地图与规则、强制选项、选手构建和运行进程，并用回放独立复核对局状态、胜方和终局哈希。锁步参数为 16 帧决策间隔、每席每步 800 ms CPU、每席整局 30 秒超额储备、单步 CPU 上限 2000 ms、8000 ms 软墙钟、16000 ms 首步墙钟、32000 ms 硬墙钟、每席 256 MiB、最多 128 条指令。限制不能通过命令行放宽。两种语言各自使用统一工具链。工具只接受主办方可信配置，构建回执和资格文件没有数字签名。
 
 `season.json` 记录每场的席位、种子、帧数、胜方、回放摘要和状态哈希。资格赛不产生积分。须完成全部换位且至少有一场跨语言对局由引擎裁决终局，才会生成 `qualification.json`。只有帧数封顶的资格赛保留报告，命令返回非零。通过验收的资格目录另附 `qualification-table.json`。技术资格不能代替赛事审核。主办方核准后，使用原始配置和完整保留的资格目录启动单独计分的赛季。
 
@@ -188,7 +188,15 @@ ra-arena-vera verify --config engine/round-1.json --replay replays/round-1.json 
 
 ## 时间与记录
 
-VERA 以 45 帧/游戏秒换算。`maxGameMinutes` 取 1–60，完整模式默认 10 分钟；战术模式未指定分钟时为 4500 帧。显式 `maxFrames`（30–216000）优先于分钟数。`matchSeconds` 是独立的全局墙钟保护（并非游戏秒）；VERA 默认取 30 分钟与游戏时间三倍加 `loadSeconds` 的较大值。锁步不按实时节流；`--timing realtime` 的逾期决策按等待处理。BOT CPU/墙钟预算见[进程协议](bot-protocol.md#计时限制和弃权)。原版速度表见 [CnCNet 指南](cncnet.md#原版计时)。
+VERA 以 45 帧/游戏秒换算。`maxGameMinutes` 取 1–60，完整模式默认 10 分钟，战术模式未指定分钟时为 4500 帧。显式 `maxFrames`（30–216000）优先于分钟数。锁步时依次等待各外部席位应答。`--timing realtime` 的逾期决策按等待处理。每席 CPU 和墙钟预算见[进程协议](bot-protocol.md#计时限制和弃权)。原版速度表见 [CnCNet 指南](cncnet.md#原版计时)。
+
+`matchSeconds` 保护整局的实际运行时间。默认下限是 1800 秒与三倍游戏时长加 `loadSeconds` 的较大值。有 CPU 限制的 VERA 锁步对局还要为顺序执行的所有外部席位留足时间。设游戏时长上限为 G 秒，决策步数 N 为帧数上限除以决策间隔后向上取整，外部席位数为 S。整局墙钟上限取上述下限和下式的较大值，单位为秒。
+
+```text
+loadSeconds + ceil(G + S × (N × botCpuMs / 1000 + botCpuBankSeconds))
+```
+
+内置 AI 不计入 S，未启用储备时按 0 秒算。正式赛和天梯固定 `loadSeconds=45`，禁止手工覆盖 `matchSeconds`。按默认时钟，两名外部选手在 60,000 帧和 108,000 帧的整局保护上限分别为 7,439 和 13,305 秒。对局达到帧数上限会正常结算。整局墙钟耗尽则记录 `timingFault=match_wall`，该局不计排名。
 
 `manifest.json` 登记有效限制、后端和指纹等；`results.jsonl` 每轮记录状态、各席、帧数、`gameTimeFrames`、`gameTimeSeconds` 及 `botWorkers`（按席的外部 bot 工作进程类型）。无效轮次不计分。`standings.json` 是本次运行的胜/和/负（3/1/0）统计，不等同[统一 Elo](evaluation.md)。超时、预算弃权和正常结束须区分；统计的提交指令次数不等于实际入队或产生效果。完整 VERA 回放可校验，提前终止可能不生成完整回放。
 

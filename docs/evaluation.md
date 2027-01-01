@@ -56,7 +56,7 @@ python3 tools/scrimmage.py depth native-brutal --side 8 --waypoints 0 2
 | 超级武器 | **随机**（`superweapons` 在 `false` / `true` 之间随机抽取） |
 | 初始部队数 | **随机**（`unitCount` 在 `0` / `10` 两档之间随机抽取） |
 | 初始资金 | **随机**（`startingCredits` 在 `5000` / `10000` / `20000` 三档之间随机抽取） |
-| 决策 | 每 16 逻辑帧一次（45 Hz 下约 0.356 秒）；锁步，每步 `botMs: 600`，禁止 `--no-cpu-limit` |
+| 决策 | 每 16 逻辑帧一次（45 Hz 下约 0.356 秒）；锁步，每席每步 800 ms CPU，每席整局 30 秒超额储备，单步最多 2000 ms CPU，禁止 `--no-cpu-limit` |
 | 内存 | 默认每席 256 MiB；运行仅用 CPU |
 | 单局帧上限 | 首轮 94,500 帧（`maxGameMinutes: 35`）。从第二轮起 108,000 帧（`maxGameMinutes: 40`），相当于联机 6 速以每秒 60 逻辑帧运行现实 30 分钟 |
 | 追踪 | 正式关闭 trace；自测可记录自己的一个席位 |

@@ -157,9 +157,9 @@ internal sealed class BotSession : IDisposable
             session.WantsIdentity = extensions.Contains("identity-v1");
             session.WantsCommandEvents = extensions.Contains("command-events-v1");
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
-            if (launch.ChargeBetweenRequests)
+            if (timing?.NoCpuLimit != true)
                 session._lastProcessCpu = session.CpuTime();
-            else
+            if (spec.Kind == "exe")
             {
                 bot.DisplayName = msg.Name;
                 bot.Version ??= msg.Version;
@@ -440,8 +440,7 @@ internal sealed class BotSession : IDisposable
         TimingSettings timing, CancellationToken ct, TraceStep? trace, bool realtime = false)
     {
         if (!timing.NoCpuLimit)
-            _budget ??= new(TimeSpan.FromMilliseconds(timing.BotCpuMs),
-                timing.BotCpuBankSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+            _budget ??= CpuBudget.From(timing);
         var clock = Stopwatch.StartNew();
         int softWallMs = _firstDecision ? timing.FirstWallMs : timing.BotWallMs;
         _firstDecision = false;
@@ -449,7 +448,7 @@ internal sealed class BotSession : IDisposable
         ulong? cycles = trace is null ? null : TryCpuCycles();
         try
         {
-            if (_budget is not null) before = _launch.ChargeBetweenRequests ? _lastProcessCpu ?? CpuTime() : CpuTime();
+            if (_budget is not null) before = _lastProcessCpu ?? CpuTime();
             else if (trace is not null) before = TryCpuTime();
             return await MeasuredDecisionAsync(decide, timing.HardWallMs, softWallMs, ct, before, trace, clock, realtime);
         }
@@ -486,7 +485,11 @@ internal sealed class BotSession : IDisposable
                 if (TryCpuTime() is not { } now) break; // the worker may be exiting with a protocol error
                 TimeSpan elapsed = now - start!.Value;
                 if (trace is not null) trace.CpuMs = elapsed.TotalMilliseconds;
-                if (budget.Exceeded(elapsed)) throw BotFault.CpuLimit();
+                if (budget.Exceeded(elapsed))
+                {
+                    Profile?.RecordCpu(Seat, elapsed);
+                    throw BotFault.CpuLimit();
+                }
             }
             string[] actions;
             BotFault? replyFault = null;
@@ -496,6 +499,7 @@ internal sealed class BotSession : IDisposable
             bool hardTimeout = replyFault?.HostWall == true || wall.TotalMilliseconds >= hardWallMs;
 
             TimeSpan? used = start is { } before && TryCpuTime() is { } after ? after - before : null;
+            if (used is { } measured) Profile?.RecordCpu(Seat, measured);
             if (trace is not null) trace.CpuMs = used?.TotalMilliseconds;
             if (hardTimeout) Stop(_worker);
             // Even an immediate error can follow substantial work between requests.
@@ -518,7 +522,7 @@ internal sealed class BotSession : IDisposable
                 _budget = active.Charge(used ?? throw BotFault.Create("crashed"));
                 // Native code can keep working between requests. Charge that time at
                 // the next decision instead of taking a fresh baseline after it ran.
-                if (_launch.ChargeBetweenRequests) _lastProcessCpu = start!.Value + used.Value;
+                _lastProcessCpu = start!.Value + used.Value;
             }
             return actions;
         }

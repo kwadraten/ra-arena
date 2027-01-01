@@ -50,8 +50,10 @@ internal static class BotPackagingTest
             require((await session.DecideOrdersAsync(first, 2000, Ct)).Length == 0, "v2 single WAIT remains accepted");
 
         var soft = new TimingSettings("lockstep", 400, null, 600, false, 600, 2500);
+        var profile = new PipelineProfile();
         using (var delayed = await Start("stall", FormattableString.Invariant($"{first.Frame}"), FormattableString.Invariant($"{second.Frame}")))
         {
+            delayed.Profile = profile;
             require((await delayed.DecideAsync(first, soft, null, Ct)).Length == 0 &&
                 delayed.PlatformStalls == 1 && !delayed.HardPlatformStall, "CPU-compliant replies survive a 600 ms wall stall");
             await delayed.DecideAsync(second, soft, null, Ct);
@@ -77,11 +79,31 @@ internal static class BotPackagingTest
         }
         using (var busy = await Start("cpu-spin"))
         {
+            busy.Profile = profile;
+            busy.Seat = 1;
             BotFault? fault = null;
             try { await busy.DecideAsync(first, soft with { BotCpuMs = 20 }, null, Ct); }
             catch (BotFault e) { fault = e; }
             require(fault?.Category == "cpu_limit" && busy.PlatformStalls == 0, "spinning child exceeds measured CPU budget before wall stall");
         }
+        var signal = Path.Combine(temp, "begin-work");
+        using (var early = await Start("between", signal))
+        {
+            File.WriteAllText(signal, "");
+            require(SpinWait.SpinUntil(() => File.Exists(signal + ".done"), 15000), "pre-request work completed");
+            BotFault? fault = null;
+            try { await early.DecideAsync(first, soft with { BotCpuMs = 120 }, null, Ct); }
+            catch (BotFault e) { fault = e; }
+            require(fault?.Category == "cpu_limit" && early.PlatformStalls == 0,
+                "trusted sparring workers also pay for CPU between ready and the first observation");
+        }
+        profile.Write(temp, 1, 2);
+        using var report = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(temp, "pipeline-1.json")));
+        var costs = report.RootElement.GetProperty("decisionCpuMs");
+        require(costs.GetProperty("p1").GetArrayLength() == 2 &&
+            costs.GetProperty("p1").EnumerateArray().All(t => t.GetDouble() <= soft.BotCpuMs) &&
+            costs.GetProperty("p2").GetArrayLength() == 1 && costs.GetProperty("p2")[0].GetDouble() > 20,
+            "one measured CPU sample per decision including interrupted workers, excluding wall stalls");
     }
 
     internal static async Task<BotSession> Start(string scenario, params string[] args) =>

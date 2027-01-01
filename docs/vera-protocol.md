@@ -127,6 +127,8 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 设置 `RA_ARENA_PROFILE=1` 后，裁判的 `pipeline-*.json` 记录 JSON 顶层值的累计 UTF-8 字节数、各席位裁剪步号、重试次数与级联次数、进程 CPU 时间、最大编码墙钟耗时和已协商接收事件的统计。缺事件计数包含按协议不产生事件的命令。
 
+`decisionCpuMs` 按外部席位列出每次可计量决策的进程 CPU 毫秒数。每次只记一笔。若裁判在应答前因超限终止进程，最后一笔是终止时已用的 CPU 时间。平台等待时间不计入，内置 AI 没有对应的外部进程样本。
+
 **本方单位状态（`unitState`）**。VR1 v6 主机声明 `unit-state-v1` 后，裁判写入 `unitState: true`，同时启用载具观测。非建筑的本方 `o` 行可带 `state mission moving dx dy ammo maxAmmo reloading`（制表符分隔）。任务使用引擎 INI 名，空格换成下划线。布尔字段以 0、1 表示，未知数字或布尔值用 -1。导航目标为对象时省略坐标。空中的单位和地面单位使用相同格式。运输载具在状态后为每个本方乘员追加 `rider id`，仅将席位别名传给 bot。乘员不会因此获得在场单位的操作权。敌方和盟友行均不包含这些扩展。
 
 **地图对象（`mapObjects`）。** `--version` 含 `map-objects` 的主机接受配置键 `mapObjects: true`，启用对应的 `object`、`overlay`、`garrison` 列；Arena 在主机声明该能力时自动写入。在 `terrainDelta` 下，对象标记属于地格行的一部分：砍倒一棵树或拆掉一段墙，该格会以新内容重发 `t` 行。

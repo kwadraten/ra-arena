@@ -23,7 +23,7 @@
   - **生死斗（`yr:meatgrind` / `MPMeatMD.ini`）**：纯地面消耗战，禁用大量高科/空军/特殊单位；
   - **海战模式（`yr:navalwar` / `MPNavalMD.ini`）**：禁用部分主力陆战坦克/攻城单位（如天启、幻影、V3 等），侧重海军、船厂与两栖/空军协同；
   - **巨富模式（`yr:megawealth` / `MPMWMD.ini`）**：关闭矿石生长与扩散（`GrowthPercentage=0`、`SpreadPercentage=0`）并限制常规采矿循环，侧重初始资金与油井资源的有限预算运营。
-- 建议同步查阅 `docs/bot-protocol.md` 与 `examples/cpp-sdk/arena.toml`，了解每 16 逻辑帧决策一次、锁步每步 600 ms CPU 预算、默认 256 MiB 内存、只能读取本席观测且每局为独立无状态沙箱（不可跨局读写文件）的工程约束，确保你的数学模型能够直接落地到 C++ bot。正式赛局参数固定为：`rules: "full"`（基地车开局）、`shortGame: true`、`mcvRedeploy: true`、`crates: false`（无箱子）、`unitCount: 0`（无初始部队）、`startingCredits: 10000`（初始资金 10,000）、`superweapons: true`（超级武器全开）。
+- 建议同步查阅 `docs/bot-protocol.md` 与 `examples/cpp-sdk/arena.toml`，了解每 16 逻辑帧决策一次、锁步每席每步 800 ms CPU、每席每局另有 30 秒超额储备、单步最多 2000 ms CPU、默认 256 MiB 内存、只能读取本席观测且每局为独立无状态沙箱（不可跨局读写文件）的工程约束，确保你的数学模型能够直接落地到 C++ bot。正式赛局参数固定为：`rules: "full"`（基地车开局）、`shortGame: true`、`mcvRedeploy: true`、`crates: false`（无箱子）、`unitCount: 0`（无初始部队）、`startingCredits: 10000`（初始资金 10,000）、`superweapons: true`（超级武器全开）。
 - 使用 Julia 语言自行进行任意的数学建模和仿真，可使用运筹学、线性/整数规划、排队/生产周期模型、资源与采矿经济模型、兵种交换比与时序窗口等数学工具；方法不限，但要在报告中写清假设、变量、公式、数据来源、计算结果和可通过后续对局验证的预测。
 - 根据数学建模选择自己需要的国家（0 美国、1 韩国、2 法国、3 德国、4 英国、5 利比亚、6 伊拉克、7 古巴、8 俄国、9 尤里），只能选择一个国家，并说明选择理由；后续开发的 bot.json sides 需要声明该国家。
 - 结合四种模式（标准对战、生死斗、海战、巨富）的规则差异，为后续 bot 开发提供指导，例如经济开局、生产序列、兵种/舰船选择、防御与进攻时机、换边适配等。
@@ -53,7 +53,7 @@ report.md 必须至少包含：
 - 海啸（海战）— XTsunami.MAP，gameMode: yr:navalwar
 - 深水炸弹（巨富）— XMP10S4.MAP，gameMode: yr:megawealth
 
-对局沿用 VERA20K 裁判的公开规则：完整基地车开局（`rules: "full"`），默认开启快速游戏（`shortGame: true`），允许基地重新部署（`mcvRedeploy: true`），允许在盟友基地旁建设（`buildOffAlly: true`，1v1 无队友），默认 `fogOfWar: false`；**开局条件完全固定为：无初始部队（`unitCount: 0`）、初始资金 10,000（`startingCredits: 10000`）、超级武器全开（`superweapons: true`）、无箱子（`crates: false`）**；每 16 逻辑帧决策，单局上限 108,000 帧，锁步每步 600 ms CPU 预算、默认每席 256 MiB 内存。**任何进程崩溃、内存超限、单步超时（>600 ms）或非法动作触发 `forfeit` 均直接判负**。**排名与计分口径：平局会单独统计列示，但整体排名只看胜率（胜场 / 总场次），平局同样会拉低胜率从而降低排名**——因此达到 108,000 帧上限拖平对排名不利，务必具备中后期推进清场、终结对局的能力。显式指定 gameMode 时的配置与主机要求见 docs/matches.md。
+对局沿用 VERA20K 裁判的公开规则：完整基地车开局（`rules: "full"`），默认开启快速游戏（`shortGame: true`），允许基地重新部署（`mcvRedeploy: true`），允许在盟友基地旁建设（`buildOffAlly: true`，1v1 无队友），默认 `fogOfWar: false`；**开局条件完全固定为：无初始部队（`unitCount: 0`）、初始资金 10,000（`startingCredits: 10000`）、超级武器全开（`superweapons: true`）、无箱子（`crates: false`）**；每 16 逻辑帧决策，单局上限 108,000 帧，锁步每席每步 800 ms CPU、每席每局另有 30 秒超额储备、单步最多 2000 ms CPU、默认每席 256 MiB 内存。**任何进程崩溃、内存超限、单步超过 2000 ms CPU、累计超额达到 30 秒或非法动作触发 `forfeit` 均直接判负**。**排名与计分口径：平局会单独统计列示，但整体排名只看胜率（胜场 / 总场次），平局同样会拉低胜率从而降低排名**——因此达到 108,000 帧上限拖平对排名不利，务必具备中后期推进清场、终结对局的能力。显式指定 gameMode 时的配置与主机要求见 docs/matches.md。
 - 四种模式特点提醒（务必结合对应覆盖 INI 适配）：
   - **标准对战（`yr:battle` / `MPBattleMD.ini`）**：完整科技树与常规采矿经济；
   - **生死斗（`yr:meatgrind` / `MPMeatMD.ini`）**：纯地面消耗战，禁用大量高科/空军/特殊单位；

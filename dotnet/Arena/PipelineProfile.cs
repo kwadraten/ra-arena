@@ -12,6 +12,7 @@ internal sealed class PipelineProfile
     internal int ParsedViews;
     internal double EncodeMs, HashMs;
     private readonly Dictionary<int, List<int>> _sizes = [];
+    private readonly Dictionary<int, List<double>> _decisionCpu = [];
     private readonly Dictionary<string, long> _jsonValueBytes = [];
     private readonly List<object> _clippedSteps = [];
     private long _other, _missing, _admitted, _clipped, _cascade, _cuts;
@@ -22,6 +23,17 @@ internal sealed class PipelineProfile
     {
         using var process = Process.GetCurrentProcess();
         return process.TotalProcessorTime;
+    }
+
+    // Record the actual charge once per decision. Polls during a long
+    // decision must not count as additional steps or consume the bank again.
+    internal void RecordCpu(int seat, TimeSpan used)
+    {
+        lock (_sizes)
+        {
+            if (!_decisionCpu.TryGetValue(seat, out var list)) _decisionCpu.Add(seat, list = []);
+            list.Add(used.TotalMilliseconds);
+        }
     }
 
     internal void Receiver(string bits, string events)
@@ -87,6 +99,7 @@ internal sealed class PipelineProfile
                 round, decisions, ParsedViews, ViewBytes, wallMs = Elapsed(_started),
                 ParseMs, FilterMs, DecideMs, HostReplyMs, TraceMs, BotObservationBytes, EncodeMs, HashMs,
                 refereeProcessCpuMs = (CpuTime() - _cpuStart).TotalMilliseconds,
+                decisionCpuMs = _decisionCpu.ToDictionary(p => Tournament.Seat(p.Key), p => p.Value),
                 maxEncodeMs = _maxEncodeMs, jsonValueBytes = _jsonValueBytes,
                 clipping = new { steps = _clipped, retries = _cuts, cascades = _cascade, details = _clippedSteps },
                 receiver = new { admitted = _admitted, other = _other, withoutEvent = _missing },
