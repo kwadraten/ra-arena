@@ -316,6 +316,10 @@ impl Player {
         let t = &mut self.terrain;
         let brains = &mut self.brain;
         let mut counts = BTreeMap::new();
+        // All submitted orders have a Pending entry. Its frame deadline also
+        // releases missing task receipts via acknowledge(). The upstream
+        // live client's independent wall timer can fire between two replies
+        // in lockstep, causing duplicate production on a busy referee.
         self.pending.retain_mut(|p| {
             let Some(r) = p.finish(d, &gs, c, &mut counts) else {
                 return true;
@@ -330,7 +334,6 @@ impl Player {
             }
             false
         });
-        brains[0].expire_orders(w, begin);
         t.update(packet, c, &gs)?;
         t.domains(c, &mut gs);
         if first || t.due(frame) {

@@ -214,15 +214,22 @@ fn waypoint(v:&View,u:&Object,target:&Object,held:&[Ptr])->Option<Vector>{
     let occupied=held.iter().filter(|&&p|p!=u.pointer_self).map(|p|(raw(v.snap.index[p]),0.75)).collect::<Vec<_>>();
     let stop=(contact::reach(v,u,target,false)+MARGIN).max(1.);
     let t=Exposure::new(v,u);
+    // Every accepted segment from outside tower coverage ends outside it.
+    // Leave the escape rule intact for units already under fire.
+    if t.defended()&&t.clear(vector(raw(u))){
+        let kind=march::domain(v,u);
+        let from=road::cell(raw(u));
+        if !march::possible_stop(vector(raw(target)),stop,|p|
+            p==from||march::allowed(v,p,kind)&&t.clear(vector(ground::mid(p)))){return None}
+    }
     march::detour(v,u,raw(target),stop,&HashSet::new(),&occupied,None,12000,f64::INFINITY,|a,b|t.segment(a,b))?
         .into_iter().take_while(|&q|gap(raw(u),q)<=LOOK).map(vector).filter(|&p|segment(v,u,p)).last()
 }
 fn advance_slots(v:&View,team:&[&Object],s:&mut Group,t:&Object,held:&[Ptr]){
     let walkers=team.iter().copied().filter(|o|march::allowed(v,point(o),march::domain(v,o))).collect::<Vec<_>>();
-    let motion=if walkers.is_empty(){None}else{
-        let anchor=pressure::core(v,&walkers);let a=raw(anchor);
-        waypoint(v,anchor,t,held).map(|p|(p.0-a.0 as f64,p.1-a.1 as f64))
-    };
+    let anchor=(!walkers.is_empty()).then(||pressure::core(v,&walkers));
+    let lead=anchor.and_then(|u|waypoint(v,u,t,held));
+    let motion=anchor.zip(lead).map(|(u,p)|{let a=raw(u);(p.0-a.0 as f64,p.1-a.1 as f64)});
     s.route_wait.clear();s.slots=here(team);
     let mut assigned=HashSet::new();
     let spread=maneuver_enabled(v,"SpreadInfantry");
@@ -230,7 +237,7 @@ fn advance_slots(v:&View,team:&[&Object],s:&mut Group,t:&Object,held:&[Ptr]){
         let p=u.pointer_self;let (x,y)=raw(u);
         let goal=motion.map(|(dx,dy)|(x as f64+dx,y as f64+dy)).filter(|&q|
             march::vector_distance(v,u,q,0.,LOOK+1.)<=LOOK+1.&&segment(v,u,q)&&held.iter().all(|&id|id==p||d(q,raw(v.snap.index[&id]))>=0.75))
-            .or_else(||waypoint(v,u,t,held));
+            .or_else(||if anchor.is_some_and(|a|a.pointer_self==p){lead}else{waypoint(v,u,t,held)});
         if let Some(mut q)=goal{
             let cell=road::cell(coordinates(q));
             if spread&&assigned.contains(&cell){
@@ -851,13 +858,47 @@ impl Infantry{
         for &u in units{
             if innate(v,u)!="GI"{continue}
             self.members.remove(&u.pointer_self);
-            let chosen=v.enemy.iter().copied().filter(|t|t.object_type==6&&gap(raw(t),raw(u))<=74.)
-                .map(|t|(march::distance(v,u,raw(t),2.,68.),t.pointer_self))
-                .filter(|&(cost,_)|cost<=68.).min_by_key(|&(cost,id)|(cost.to_bits(),id));
-            if let Some((_,id))=chosen{
+            let sites=v.enemy.iter().copied().filter(|t|t.object_type==6).map(|t|(t.pointer_self,raw(t)));
+            if let Some(id)=closest_base(raw(u),sites,|q,limit|march::distance(v,u,q,2.,limit)){
                 self.members.insert(u.pointer_self);
                 self.gi.insert(u.pointer_self,id);
             }
+        }
+    }
+}
+
+// Expand the shared field only as far as the best route so far. Straight-line
+// distance orders the probes. Route cost and ID alone choose the destination.
+fn closest_base(at:Pos,sites:impl Iterator<Item=(Ptr,Pos)>,mut route:impl FnMut(Pos,f64)->f64)->Option<Ptr>{
+    let mut options=sites.map(|(id,q)|(gap(q,at),id,q)).filter(|&(r,_,_)|r<=74.).collect::<Vec<_>>();
+    options.sort_unstable_by_key(|&(r,id,_)|(r.to_bits(),id));
+    let mut chosen=None;
+    let mut limit=68.;
+    for (_,id,q) in options{
+        let cost=route(q,limit);
+        if cost<=limit&&chosen.is_none_or(|best|(cost,id)<best){
+            chosen=Some((cost,id));limit=cost;
+        }
+    }
+    chosen.map(|(_,id)|id)
+}
+
+#[cfg(test)]
+#[test]
+fn closest_base_keeps_ties_detours_and_the_distance_limit(){
+    let sites=[(8,(5*256,0)),(6,(3*256,0)),(4,(9*256,0)),(1,(75*256,0))];
+    for c in [4.,6.,68.,68.01,f64::INFINITY]{
+        for a in [6.,15.,68.,f64::INFINITY]{
+            let cost=|q:Pos|match q.0/256{3=>a,5|9=>c,_=>0.};
+            let expected=sites.iter().filter(|&&(_,q)|gap(q,(0,0))<=74.&&cost(q)<=68.)
+                .min_by_key(|&&(id,q)|(cost(q).to_bits(),id)).map(|&(id,_)|id);
+            let mut probes=vec![];
+            let got=closest_base((0,0),sites.into_iter(),|q,max|{
+                probes.push((q.0/256,max));
+                if cost(q)<=max{cost(q)}else{f64::INFINITY}
+            });
+            assert_eq!(got,expected);
+            assert_eq!(probes,[(3,68.),(5,a.min(68.)),(9,a.min(c).min(68.))]);
         }
     }
 }

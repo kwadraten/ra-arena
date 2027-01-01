@@ -340,13 +340,16 @@ fn enters_zone(here:Pos,next:Pos,(z,r):Zone)->bool{
 // impossible before expanding the frontier. Larger disks, explicit goals,
 // and searches allowed to return a partial approach have their own rules.
 fn has_stop_cell(goal:Vector,stop:f64,open:impl Fn(Pos)->bool)->bool{
-    if !(0.0..=2.0).contains(&stop)||!goal.0.is_finite()||!goal.1.is_finite(){return true}
+    stop>2.||possible_stop(goal,stop,open)
+}
+pub(super) fn possible_stop(goal:Vector,stop:f64,open:impl Fn(Pos)->bool)->bool{
+    if !(0.0..=12.0).contains(&stop)||!goal.0.is_finite()||!goal.1.is_finite(){return true}
     let (x,y)=((goal.0/256.).floor()as i32,(goal.1/256.).floor()as i32);
     let r=stop.ceil()as i32+1;
     (x.saturating_sub(r)..=x.saturating_add(r)).any(|a|
         (y.saturating_sub(r)..=y.saturating_add(r)).any(|b|{
             let p=(a,b);
-            open(p)&&(d(goal,mid(p))-stop).max(0.)<=0.5
+            (d(goal,mid(p))-stop).max(0.)<=0.5&&open(p)
         }))
 }
 fn search_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&HashSet<Pos>,danger:&[Zone],
@@ -875,6 +878,16 @@ fn terminal_precheck_matches_exhaustive_grid(){
     assert!(has_stop_cell((0.,128.),0.,|p|p==(-1,0)));
     assert!(has_stop_cell((0.,128.),0.,|p|p==(0,0)));
     assert!(has_stop_cell((0.,128.),3.,|_|false));
+    // Infantry checks the full shooting disk, including the outer half cell.
+    for stop in [2.5,4.25,6.,8.5,12.]{
+        for goal in [(-257.,255.),(128.,128.),(256.,-0.25)]{
+            for offset in -15..=15{
+                let open=|(x,y):Pos|x==offset&&y==1;
+                assert_eq!(possible_stop(goal,stop,open),d(goal,mid((offset,1)))<=stop+0.5);
+            }
+        }
+    }
+    assert!(possible_stop((0.,0.),f64::INFINITY,|_|false));
 }
 
 #[cfg(test)]

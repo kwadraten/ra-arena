@@ -138,6 +138,47 @@ fn scout_turns_away_and_keeps_sweeping_after_contact() {
 }
 
 #[test]
+fn equal_escape_routes_keep_direction_but_a_new_threat_can_force_a_turn() {
+    let mut t = open_board();
+    let here = (25, 20);
+    reveal(&mut t, here, 12);
+    let map = PublicMap::default();
+    let fire = Zone {
+        radius: 9,
+        until: 240,
+    };
+    let enemy = (28, 20);
+    let exit = |heading, threats: &BTreeMap<_, _>| {
+        let r = route::find(
+            &t,
+            &map,
+            here,
+            Travel::Land,
+            9,
+            route::Goal::Escape(heading),
+            threats,
+        )
+        .unwrap();
+        assert!(r.evade && r.waypoint.0 < here.0);
+        assert!(dist(r.waypoint, enemy) > fire.radius * fire.radius);
+        r.waypoint
+    };
+    let mut threats = BTreeMap::from([(enemy, fire)]);
+    let north = exit((-1, -1), &threats);
+    let south = exit((-1, 1), &threats);
+    assert!(north.1 < here.1 && south.1 > here.1);
+    assert_eq!(dist(here, north), dist(here, south));
+    threats.insert(
+        north,
+        Zone {
+            radius: 4,
+            until: 240,
+        },
+    );
+    assert_eq!(exit((-1, -1), &threats), south);
+}
+
+#[test]
 fn nearby_tank_takes_priority_over_an_unexplored_flank() {
     let mut t = open_board();
     let here = (25, 20);

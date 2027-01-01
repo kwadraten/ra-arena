@@ -611,6 +611,8 @@ impl Brain{
         self.tasks.proposed.insert(q.target,(i,j,known));
         Some((q,when))
     }
+    // Only the upstream asynchronous transport tests have a wall-clock timeout.
+    #[cfg(test)]
     pub(crate) fn expire_orders(&mut self,w:&World,now:std::time::Instant){
         if self.tasks.awaiting.is_empty(){return}
         let due=self.tasks.awaiting.iter().filter_map(|(&tp,&(_,_,at,start))|

@@ -207,8 +207,44 @@ fn at_goal(a: Pos, b: Pos) -> bool {
 }
 
 #[cfg(test)]
-mod motion_tests {
+mod tests {
     use super::*;
+    #[test]
+    fn production_receipt_has_one_deadline_in_game_frames() {
+        let order = || Pending {
+            tick: 7,
+            index: 2,
+            frame: 112,
+            q: Order {
+                op: 1,
+                target: 65541,
+                ..Default::default()
+            },
+            origin: None,
+            submitted: false,
+            service: false,
+        };
+        let c = Catalog::default();
+        let mut counts = BTreeMap::new();
+        let mut gs = GameState::default();
+        let mut missing = order();
+        let wrong = json!({"orderResults":[{"tick":8,"index":2,"status":"admitted"}]});
+        for f in [128, 144, 160, 176, 192, 207] {
+            gs.current_frame = f;
+            assert!(missing.finish(&wrong, &gs, &c, &mut counts).is_none());
+        }
+        gs.current_frame = 208;
+        let expired = missing.finish(&wrong, &gs, &c, &mut counts).unwrap();
+        assert_eq!((expired.status, expired.code, expired.frame), (2, -14, 112));
+        // A real receipt at the boundary takes priority over expiration.
+        let actual = json!({"orderResults":[{"tick":7,"index":2,"status":"admitted"}]});
+        let accepted = order().finish(&actual, &gs, &c, &mut counts).unwrap();
+        assert_eq!(
+            (accepted.status, accepted.code, accepted.frame),
+            (1, 0, 112)
+        );
+    }
+
     #[test]
     fn only_confirmed_stalled_leg_expires_on_motion_or_timeout() {
         let mut m = Movement::default();

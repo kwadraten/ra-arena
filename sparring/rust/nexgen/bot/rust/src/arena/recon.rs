@@ -240,6 +240,7 @@ impl Recon {
             .base
             .unconfirmed()
             .filter(|&p| yard.is_none() && t.unexplored(p));
+        let previous = scout.pos;
         scout.pos = here;
         if let Some(ty) = yard {
             // The entire foundation must be in sight at placement time.
@@ -312,10 +313,24 @@ impl Recon {
                     .and_modify(|z| z.radius = z.radius.max(zone.radius))
                     .or_insert(zone);
             }
-            let posts = yard.map(|ty| coast::posts(brain, snap, io, ty, sight));
-            let goal = posts
-                .as_ref()
-                .map_or_else(|| self.surveyed.explore(prior), route::Goal::Shore);
+            let posts;
+            let goal = if !safe(here) {
+                // Preserve the *direction* of an escape when equal exits
+                // trade places. The old destination may already be behind us.
+                let heading = scout
+                    .route
+                    .as_ref()
+                    .filter(|r| r.evade)
+                    .map_or((0, 0), |r| {
+                        (r.waypoint.0 - previous.0, r.waypoint.1 - previous.1)
+                    });
+                route::Goal::Escape(heading)
+            } else if let Some(ty) = yard {
+                posts = coast::posts(brain, snap, io, ty, sight);
+                route::Goal::Shore(&posts)
+            } else {
+                self.surveyed.explore(prior)
+            };
             scout.route = route::find(t, map, here, domain, sight, goal, &danger);
             scout.prior = prior;
             scout.arrived = None;

@@ -58,6 +58,7 @@ pub(super) struct Route {
 pub(super) enum Goal<'a> {
     Explore(Option<Pos>, &'a [u8]),
     Shore(&'a BTreeMap<Pos, i32>),
+    Escape(Pos),
 }
 
 // The predicted disk can include a cliff or a hidden corner that the
@@ -116,10 +117,14 @@ pub(super) fn find(
     let evade = risk[ix(start)] > 0;
     // During an interception, looking for new information can send a scout
     // along a firing line instead of taking the short path out of range.
-    let (prior, surveyed, posts) = match goal {
-        Goal::Explore(prior, visited) => (prior, visited, None),
-        Goal::Shore(posts) => (None, &[][..], Some(posts)),
+    let (prior, surveyed, posts, heading) = match goal {
+        Goal::Explore(prior, visited) => (prior, visited, None, (0, 0)),
+        Goal::Shore(posts) => (None, &[][..], Some(posts), (0, 0)),
+        Goal::Escape(heading) => (None, &[][..], None, heading),
     };
+    // Clearance and the first reachable safe layer take precedence. Use
+    // momentum only to break ties, so it can never keep us running into fire.
+    let forward = |p: Pos| (p.0 - start.0) * heading.0 + (p.1 - start.1) * heading.1;
     if !evade && posts.is_some_and(|v| v.is_empty()) {
         return None;
     }
@@ -139,7 +144,7 @@ pub(super) fn find(
             if steps > 0 {
                 if evade && danger < risk[ix(start)] {
                     // Get out first even in a fully explored cul-de-sac.
-                    let key = (danger, steps, p);
+                    let key = (danger, steps, -forward(p), p);
                     if exit.is_none_or(|old| key < old) {
                         exit = Some(key)
                     }
@@ -179,7 +184,7 @@ pub(super) fn find(
                             .min()
                     };
                     if let Some(value) = value {
-                        let key = (value, -steps, p);
+                        let key = (value, -steps, forward(p), p);
                         if best.is_none_or(|old| key > old) {
                             best = Some(key)
                         }
@@ -205,15 +210,15 @@ pub(super) fn find(
         if evade && best.is_some() {
             break;
         }
-        if best.is_some_and(|(v, _, _)| v >= 5_000_000 / (steps + 10)) {
+        if best.is_some_and(|(v, _, _, _)| v >= 5_000_000 / (steps + 10)) {
             break;
         }
         first = end;
         steps += 1;
     }
     let post = best
-        .map(|(_, _, p)| p)
-        .or_else(|| exit.map(|(_, _, p)| p))?;
+        .map(|(_, _, _, p)| p)
+        .or_else(|| exit.map(|(_, _, _, p)| p))?;
     let mut p = post;
     let mut path = vec![];
     while p != start {

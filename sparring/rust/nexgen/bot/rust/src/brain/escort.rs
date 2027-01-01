@@ -481,11 +481,15 @@ fn groups<'a>(planner:&Director,v:&View<'a>,nest:bool)->Vec<Wing<'a>>{
     result
 }
 fn pick<'a,'b>(v:&View,u:&Object,wings:&'b[Wing<'a>],dog:bool,old:Option<i64>)->Option<&'b Wing<'a>>{
-    let mut choices:Vec<_>=wings.iter().filter(|w|dog||w.id>0).filter_map(|w|{
+    // A dog keeps its assigned squad whenever it can reach it.
+    let assigned=|w:&Wing<'_>|dog&&w.id>0&&Some(w.id)==old;
+    if let Some(w)=wings.iter().find(|w|assigned(w)&&march::vector_distance(v,u,w.center,2.,f64::INFINITY).is_finite()){
+        return Some(w)
+    }
+    let mut choices:Vec<_>=wings.iter().filter(|w|(dog||w.id>0)&&!assigned(w)).filter_map(|w|{
         let route=march::vector_distance(v,u,w.center,2.,f64::INFINITY);route.is_finite().then(||(w,route,d(w.center,raw(u))))
     }).collect();
     if dog{
-        if let Some(&(w,_,_))=choices.iter().find(|(g,_,_)|g.id>0&&Some(g.id)==old){return Some(w)}
         if active_role(v,u)!="NESTDOGMOV"&&choices.iter().any(|(g,_,n)|g.id>0&&*n<=24.){choices.retain(|(g,_,n)|g.id>0&&*n<=24.)}
     }
     if let Some(&(last,_,prev))=choices.iter().find(|(w,_,_)|Some(w.id)==old){
