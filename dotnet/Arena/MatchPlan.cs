@@ -51,11 +51,11 @@ internal sealed record ArenaConfig
     public bool AllowSetArchive { get; init; }
     public bool AllowPaidSuperweapons { get; init; }
     public int GameSpeed { get; init; } = 3;
-    public int BotMs { get; init; } = TimingSettings.Competition.BotCpuMs;
-    public int WorkerMemoryMb { get; init; } = 256;
-    public int IntervalFrames { get; init; } = TimingSettings.IntervalFrames;
+    public int BotMs { get; init; } = CompetitionLimits.Clock.BotCpuMs;
+    public int WorkerMemoryMb { get; init; } = CompetitionLimits.WorkerMemoryMb;
+    public int IntervalFrames { get; init; } = CompetitionLimits.IntervalFrames;
     public int MaxOrdersPerStep { get; init; } = 128;
-    public int LoadSeconds { get; init; } = TimingSettings.LoadSeconds;
+    public int LoadSeconds { get; init; } = CompetitionLimits.LoadSeconds;
     public int? MatchSeconds { get; init; }
     public int? MaxFrames { get; init; }
     public int? MaxGameMinutes { get; init; }
@@ -151,7 +151,7 @@ internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int Match
         // for its speed factor. VERA can run faster or slower than real time.
         int wall = cfg.MatchSeconds ?? (gameSpeed is not null
             ? (int)Math.Ceiling(seconds * 1.5) + cfg.LoadSeconds
-            : (timing ?? TimingSettings.Competition).VeraMatchSeconds(
+            : (timing ?? CompetitionLimits.Clock).VeraMatchSeconds(
                 frames, externalSeats, cfg.IntervalFrames, cfg.LoadSeconds, fps));
         return new(minutes, frames, wall, fps, gameSpeed);
     }

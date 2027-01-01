@@ -13,7 +13,7 @@ internal static class MixedGate
             options.VeraHost != p.Host || options.Game != p.Game ||
             Environment.ProcessPath is not { } executable || Assets.FileHash(executable) != p.ArenaSha256 ||
             Assets.FileHash(typeof(Program).Assembly.Location) != p.ArenaDllSha256 ||
-            !options.CompetitionTiming(plan) || cfg.WorkerMemoryMb != 256 ||
+            !options.UsesCompetitionLimits(plan) ||
             cfg.MaxOrdersPerStep != 128 || cfg.MaxFrames != p.MaxFrames ||
             cfg.UnitCount != p.UnitCount || cfg.StartingCredits != p.StartingCredits ||
             cfg.Superweapons != p.Superweapons || cfg.McvRedeploy != p.McvRedeploy || cfg.Crates || !cfg.Shroud ||

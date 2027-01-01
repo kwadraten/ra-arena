@@ -14,7 +14,7 @@ internal static class TimingOptions
         if (unlimited && (cpu is not null || bank is not null))
             throw new ArgumentException("--no-cpu-limit cannot be combined with CPU budget options");
         int cpuMs = Integer(cpu, "bot-cpu-ms", botMs, 1, TimingSettings.MaxStepMs);
-        var clock = TimingSettings.Competition;
+        var clock = CompetitionLimits.Clock;
         // Keep custom step sizes and realtime experiments opt-in for banks.
         bool standardStep = !unlimited && mode == clock.Mode && cpuMs == clock.BotCpuMs;
         double? seconds = standardStep ? clock.BotCpuBankSeconds : null;
@@ -95,13 +95,14 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         return result;
     }
 
-    internal bool CompetitionTiming(MatchPlan plan) =>
-        plan.Settings.MatchSeconds is null && plan.Settings.LoadSeconds == TimingSettings.LoadSeconds &&
-        plan.Settings.IntervalFrames == TimingSettings.IntervalFrames &&
-        plan.Settings.BotMs == TimingSettings.Competition.BotCpuMs && Timing.Ranked;
+    internal bool UsesCompetitionLimits(MatchPlan plan) =>
+        plan.Settings.MatchSeconds is null && plan.Settings.LoadSeconds == CompetitionLimits.LoadSeconds &&
+        plan.Settings.IntervalFrames == CompetitionLimits.IntervalFrames &&
+        plan.Settings.WorkerMemoryMb == CompetitionLimits.WorkerMemoryMb &&
+        plan.Settings.BotMs == CompetitionLimits.Clock.BotCpuMs && Timing.Ranked;
 
     internal bool IsRanked(MatchPlan plan) =>
-        !plan.Settings.Adaptive && CompetitionTiming(plan) && !plan.Settings.TrustedBots && (MixedPolicy?.Ranked ??
+        !plan.Settings.Adaptive && UsesCompetitionLimits(plan) && !plan.Settings.TrustedBots && (MixedPolicy?.Ranked ??
             (RankedCpp && plan.Bots.Count > 0 && plan.Bots.Values.All(b => b.Cpp)));
 
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
@@ -128,8 +129,8 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         if (allowUnsandboxedCpp && (!OperatingSystem.IsLinux() || !useCpp))
             throw new ArgumentException("--allow-unsandboxed-cpp is for trusted, unranked Linux C++ development only");
         if (!RankedCpp) return;
-        if (!CompetitionTiming(plan))
-            throw new ArgumentException($"--ranked-cpp requires botMs={TimingSettings.Competition.BotCpuMs}, intervalFrames={TimingSettings.IntervalFrames} and default lockstep and round clocks. Remove timing overrides.");
+        if (!UsesCompetitionLimits(plan))
+            throw new ArgumentException($"--ranked-cpp requires botMs={CompetitionLimits.Clock.BotCpuMs}, intervalFrames={CompetitionLimits.IntervalFrames}, workerMemoryMb={CompetitionLimits.WorkerMemoryMb} and default lockstep and round clocks. Remove resource overrides.");
         bool supportedRankedTarget = (OperatingSystem.IsLinux() && CppBotArtifact.Target == "linux-x64") ||
             (OperatingSystem.IsWindows() && CppBotArtifact.Target == "win-x64");
         if (!supportedRankedTarget ||

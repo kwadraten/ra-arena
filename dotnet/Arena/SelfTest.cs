@@ -735,7 +735,7 @@ internal static class SelfTest
             throw new InvalidOperationException("Expected review rejection");
         }
         var cppGate = OptionsFor(new(), "--ranked-cpp");
-        Require(cppGate.CompetitionTiming(cppPlan) && defaults.Timing == TimingSettings.Competition,
+        Require(cppGate.UsesCompetitionLimits(cppPlan) && defaults.Timing == CompetitionLimits.Clock,
             "practice, mixed and C++ ranking share a clock");
         foreach (var (option, value) in new[] { ("--bot-cpu-ms", "600"), ("--bot-cpu-bank", "20"),
             ("--bot-cpu-ms", "2000"), ("--bot-cpu-bank", "0"),
@@ -747,12 +747,15 @@ internal static class SelfTest
             catch (ArgumentException e) when (e.Message.StartsWith("--ranked-cpp requires botMs=", StringComparison.Ordinal)) { continue; }
             throw new InvalidOperationException($"ranked clock override accepted: {option}");
         }
-        Require(!cppGate.CompetitionTiming(cppPlan with { Settings = new() { BotMs = 600 } }),
+        Require(!cppGate.UsesCompetitionLimits(cppPlan with { Settings = new() { BotMs = 600 } }),
             "legacy room cannot hide a different budget");
-        Require(!cppGate.CompetitionTiming(cppPlan with { Settings = new() { IntervalFrames = 8 } }),
+        Require(!cppGate.UsesCompetitionLimits(cppPlan with { Settings = new() { IntervalFrames = 8 } }),
             "more frequent decisions cannot double a ranked clock");
-        Require(!cppGate.CompetitionTiming(cppPlan with { Settings = new() { MatchSeconds = 5 } }) &&
-            !cppGate.CompetitionTiming(cppPlan with { Settings = new() { LoadSeconds = 300 } }),
+        Require(!cppGate.UsesCompetitionLimits(cppPlan with { Settings = new() { WorkerMemoryMb = 512 } }) &&
+            !cppGate.UsesCompetitionLimits(cppPlan with { Settings = new() { WorkerMemoryMb = 128 } }),
+            "ranked rooms cannot change the per-seat memory limit");
+        Require(!cppGate.UsesCompetitionLimits(cppPlan with { Settings = new() { MatchSeconds = 5 } }) &&
+            !cppGate.UsesCompetitionLimits(cppPlan with { Settings = new() { LoadSeconds = 300 } }),
             "ranked rooms cannot override the match wall");
         Require(OptionsFor(new(), "--bot-cpu-bank", "0").Timing is { BotCpuBankSeconds: null, BotCpuPeakMs: null } &&
             OptionsFor(new(), "--no-cpu-limit").Timing is { BotCpuBankSeconds: null, BotCpuPeakMs: null },
@@ -1341,7 +1344,7 @@ internal static class SelfTest
         Require(vera.Limits(new()).MaxFrames == 4500 && yr.Limits(new()).MaxFrames == 4500,
             "tactical frame cap stays short");
         var ladder = full with { MaxFrames = 60000 };
-        var clock = TimingSettings.Competition;
+        var clock = CompetitionLimits.Clock;
         Require(vera.Limits(ladder, clock, 0).MatchSeconds == 4045 &&
             vera.Limits(ladder, clock, 1).MatchSeconds == 4409 &&
             vera.Limits(ladder, clock, 2).MatchSeconds == 7439 &&

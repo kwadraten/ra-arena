@@ -158,29 +158,31 @@ internal static class Program
             var storage = new EloStorage(tmp);
             var state = storage.LoadState();
             var cfg = new EloConfig { DataDir = tmp, Mode = "ffa", Map = "plot", SeatsPerMatch = 7 };
-            Require(cfg is { BotMs: 800, BotWallMs: 8000, IntervalFrames: 16 } &&
+            Require(cfg is { BotMs: 800, BotWallMs: 8000, IntervalFrames: 16, WorkerMemoryMb: 256 } &&
+                Throws(() => new ArenaRunner(new EloConfig { WorkerMemoryMb = 512 }, tmp)) &&
                 Throws(() => new ArenaRunner(new EloConfig { BotMs = 600 }, tmp)) &&
                 Throws(() => new ArenaRunner(new EloConfig { IntervalFrames = 8 }, tmp)) &&
                 Throws(() => new ArenaRunner(new EloConfig { BotWallMs = 4000 }, tmp)),
-                "Elo rejects outdated competition clocks before launching a round");
-            var clock = RaArena.TimingSettings.Competition;
+                "Elo rejects nonstandard competition limits before launching a round");
+            var clock = RaArena.CompetitionLimits.Clock;
             JsonElement Manifest(RaArena.TimingSettings timing, int intervalFrames = 16, int botMs = 800,
-                int maxFrames = 60000, int matchSeconds = 7439, int wall = 7439) =>
+                int maxFrames = 60000, int matchSeconds = 7439, int wall = 7439, int workerMemoryMb = 256) =>
                 JsonSerializer.SerializeToElement(new
                 {
                     timing,
-                    settings = new { intervalFrames, botMs, maxFrames, matchSeconds, loadSeconds = 45 },
+                    settings = new { intervalFrames, botMs, maxFrames, matchSeconds, loadSeconds = 45, workerMemoryMb },
                     matchLimits = new { maxFrames, matchSeconds = wall, engineFps = 45 }
                 }, EloJson.Options);
-            ArenaRunner.CheckClock(Manifest(clock), 60000, 2);
+            ArenaRunner.CheckLimits(Manifest(clock), 60000, 2);
             foreach (var m in new[] { Manifest(clock with { BotCpuMs = 600 }), Manifest(clock with { NoCpuLimit = true }),
                 Manifest(clock with { BotCpuBankSeconds = 20 }), Manifest(clock with { BotWallMs = 4000 }),
                 Manifest(clock with { BotCpuPeakMs = null }), Manifest(clock, 8), Manifest(clock, botMs: 2000),
+                Manifest(clock, workerMemoryMb: 128), Manifest(clock, workerMemoryMb: 512),
                 Manifest(clock, matchSeconds: 4045), Manifest(clock, wall: 4045), Manifest(clock, maxFrames: 30000) })
             {
-                try { ArenaRunner.CheckClock(m, 60000, 2); }
+                try { ArenaRunner.CheckLimits(m, 60000, 2); }
                 catch (InvalidDataException) { continue; }
-                throw new InvalidOperationException("Elo accepted a mismatched manifest clock");
+                throw new InvalidOperationException("Elo accepted mismatched manifest limits");
             }
 
             // 1. Test 1v1 ELO zero-sum update
