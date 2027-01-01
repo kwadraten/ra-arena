@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "nexgen-arena"
+autobins = false
+publish = false
+license = "GPL-3.0-only"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+prost = "0.13"
+prost-types = "0.13"
+anyhow = "1"
+calamine = "0.29"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+blake2 = "=0.10.6"
+flate2 = "1"
+indexmap = "=2.15.0"
+libloading = "0.8"
+encoding_rs = "0.8"
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[build-dependencies]
+prost-build = "0.13"
+
+[profile.release]
+codegen-units = 12
+debug = 0
+
+[[bin]]
+name = "nexgen-arena"
+path = "src/main.rs"
+
+[profile.play]
+inherits = "release"
+opt-level = 1
+codegen-units = 128
+incremental = true
+
+[profile.play.package."*"]
+opt-level = 3

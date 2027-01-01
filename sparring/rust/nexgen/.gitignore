@@ -1,0 +1,6 @@
+# The upstream source directory itself is named bot.
+!/bot/
+/player/
+/maps/
+/target/
+/.ruff_cache/

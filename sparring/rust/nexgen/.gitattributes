@@ -1,0 +1,7 @@
+# Preserve original bytes for audit_port.py, as specified by NexGen upstream.
+bot/** -text whitespace=cr-at-eol
+YURI/** -text whitespace=cr-at-eol
+LICENSE -text whitespace=cr-at-eol
+*.xlsx binary
+*.gz binary
+*.sh text eol=lf
