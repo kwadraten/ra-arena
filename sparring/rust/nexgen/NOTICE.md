@@ -4,7 +4,7 @@ This is a modified version of NexGen for RA Arena, dated 2027-01-01. Distributed
 
 ## 来源
 
-- [NexGen](https://github.com/BringMe-The-Horizon/NexGen/tree/ccf1bc8709245004c12434c5b4c24e7bb8fd08f5) 的 `bot/rust`、`bot/native`、`YURI` 和 `tools/ra2yrcpp-src`。感谢[原作者](https://www.bilibili.com/video/BV1EU2ezhENP)开放源码。保留了 [YURI 许可](YURI/LICENSE.md)、[ra2yrproto 许可](bot/rust/ra2yrproto/LICENSE) 及相同文本的 [GPLv3](LICENSE)。[上游说明](https://github.com/BringMe-The-Horizon/NexGen/blob/ccf1bc8709245004c12434c5b4c24e7bb8fd08f5/README.md)列出了第三方项目。
+- [NexGen](https://github.com/BringMe-The-Horizon/NexGen/tree/ccf1bc8709245004c12434c5b4c24e7bb8fd08f5) 的 `bot/rust`、`bot/native`、`YURI` 和 `tools/ra2yrcpp-src`。感谢原作者 [BringMe-The-Horizon](https://github.com/BringMe-The-Horizon/NexGen)（哔哩哔哩 @ [**TokidoSaya_彩**](https://space.bilibili.com/639738333/?spm_id_from=333.788.upinfo.detail.click)）开放源码。[原视频](https://www.bilibili.com/video/BV1EU2ezhENP)由作者发布。保留了 [YURI 许可](YURI/LICENSE.md)、[ra2yrproto 许可](bot/rust/ra2yrproto/LICENSE) 及相同文本的 [GPLv3](LICENSE)。[上游说明](https://github.com/BringMe-The-Horizon/NexGen/blob/ccf1bc8709245004c12434c5b4c24e7bb8fd08f5/README.md)列出了第三方项目。
 - 感谢 shmocz 的 [ra2yrcpp](https://github.com/shmocz/ra2yrcpp) 和 [ra2yrproto](https://github.com/shmocz/ra2yrproto)。沿用 NexGen 中的协议定义以及可独立运行的矿车、主工厂选择、出售预测头文件和配套测试。
 - `readers/` 取自 [RA Arena 同版离线读图工具](https://github.com/kwadraten/ra-arena/tree/9b410e9b71e775a3a8682fc071ff10bd67b15e29/sparring/rust/ares/research/rules)，按 GPLv3 分发。规则和地形在本地从用户的游戏安装中读取。
 - 构建依赖以 `bot/rust/Cargo.lock` 为准。各依赖的权利和许可由其原作者保留。没有打包 Windows 客户端、原版游戏程序、资源、地图或其他选手的可执行文件。
