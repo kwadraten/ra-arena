@@ -26,6 +26,22 @@ impl Tile {
     fn water(self) -> bool {
         self.known && self.pass & 32 != 0
     }
+    fn may_ramp(self) -> bool {
+        self.flags.is_none_or(|n| n & 255 != 0)
+    }
+    fn land_step(self, to: Tile, occupied_origin: bool) -> bool {
+        if !(self.land() || occupied_origin && self.known && !self.water()) || !to.land() {
+            return false;
+        }
+        if self.deck || to.deck {
+            return true;
+        }
+        match (self.level - to.level).abs() {
+            0 => true,
+            1 => self.may_ramp() || to.may_ramp(),
+            _ => false,
+        }
+    }
 }
 pub(super) fn ix(p: Pos) -> usize {
     (p.1 * 512 + p.0) as usize
@@ -205,11 +221,21 @@ impl Terrain {
             self.playable_cells += usize::from(self.playable(p));
             self.side = self.side.max(1 + p.0.max(p.1) as u32);
         }
-        self.dirty |= !old.known
+        // Two flat cells one level apart lose their provisional link when
+        // both slopes become known. Other site flags need no graph rebuild.
+        self.dirty = self.dirty
+            || !old.known
             || old.level != t.level
             || old.deck != t.deck
             || old.water() != t.water()
-            || old.land() != t.land();
+            || old.land() != t.land()
+            || old.may_ramp() != t.may_ramp()
+                && self.playable(p)
+                && DIR.iter().any(|&(dx, dy)| {
+                    let q = (p.0 + dx, p.1 + dy);
+                    let other = self.cell(q);
+                    self.playable(q) && old.land_step(other, false) != t.land_step(other, false)
+                });
         self.grid[n] = t;
     }
     pub(super) fn coverage(&self) -> (usize, usize) {
@@ -363,17 +389,7 @@ impl Terrain {
         if water {
             return t.water() && u.water();
         }
-        if !(t.land() || occupied_origin && t.known && !t.water()) || !u.land() {
-            return false;
-        }
-        if t.deck || u.deck {
-            return true;
-        }
-        match (t.level - u.level).abs() {
-            0 => true,
-            1 => t.flags.is_none_or(|n| n & 255 != 0) || u.flags.is_none_or(|n| n & 255 != 0),
-            _ => false,
-        }
+        t.land_step(u, occupied_origin)
     }
     pub fn due(&self, f: u32) -> bool {
         self.dirty && f.saturating_sub(self.last) >= 144
@@ -385,11 +401,13 @@ impl Terrain {
             frame: f,
             width: self.side,
             height: self.side,
+            cells: Vec::with_capacity(self.playable_cells),
             ..Default::default()
         };
         let mut map = MapData {
             width: self.side,
             height: self.side,
+            cells: Vec::with_capacity(self.playable_cells),
             ..Default::default()
         };
         for &idx in &self.known {
@@ -402,14 +420,12 @@ impl Terrain {
             let mut transport = 0;
             for (i, &(dx, dy)) in DIR.iter().enumerate() {
                 let q = (p.0 + dx, p.1 + dy);
-                if self.adjacent(p, q, false) {
+                let reachable = self.adjacent(p, q, false);
+                if reachable {
                     land |= 1 << i
                 }
-                if self.cell(q).known
-                    && (self.cell(q).water()
-                        || self.adjacent(p, q, false)
-                        || t.water() && self.cell(q).land())
-                {
+                let other = self.cell(q);
+                if other.known && (other.water() || reachable || t.water() && other.land()) {
                     transport |= 1 << i
                 }
             }

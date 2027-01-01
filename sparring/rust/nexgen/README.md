@@ -38,6 +38,8 @@
 
 ## 建立对局
 
+更新旧地图缓存时，请重新运行 `prepare_map.py`。它用公开高程与规则判断悬崖背面能否通行，生成的地图可供双方共用。对局中以本席实际看到的坡道、桥梁和障碍为准。
+
 `build.sh` 每次打包都会将完整的公开对位表复制到 `data/duel_maps.json`，不会写入本局席位。单独导出源码且缺少公开表时，脚本会提示并生成空表，多出生点地图需要自行侦察。更新旧安装时请重新运行构建脚本。
 
 从本目录执行。需要已构建的 RA Arena 裁判与 VERA 主机、已授权的本地尤复数据、相同版本的规则与地形控制 INI、Rust 和 Cargo、protoc、g++、ar 以及 Python 3.11 或更新版本。将下面的路径替换为本机路径。对手 Buro 可从 RA Arena 的 [buro-dev 分支](https://github.com/kwadraten/ra-arena/tree/buro-dev/sparring/rust/buro) 单独构建。

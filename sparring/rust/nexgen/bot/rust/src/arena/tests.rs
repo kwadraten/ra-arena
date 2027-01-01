@@ -93,6 +93,40 @@ fn visible_tile_decoder_preserves_unknowns_and_nonterrain_payloads() {
     assert!(packet(view).terrain.is_empty());
 }
 #[test]
+fn slope_evidence_only_republishes_changed_land_links() {
+    let mut t = Terrain::default();
+    t.install(&json!({"rows":[[10,10,1,67,0],[10,11,1,67,1]]}))
+        .unwrap();
+    let at = (10, 10);
+    let next = (11, 10);
+    let update = |t: &mut Terrain, flags: u32| {
+        t.update(
+            &packet(json!({"terrain":[
+                {"x":10,"y":10,"kind":0,"height":0,"siteFlags":256},
+                {"x":11,"y":10,"kind":0,"height":1,"siteFlags":flags}
+            ]})),
+            &fixture(),
+            &GameState::default(),
+        )
+        .unwrap();
+    };
+    assert!(t.adjacent(at, next, false));
+    let (before, _) = t.publish_map(0);
+    update(&mut t, 256);
+    assert!(!t.adjacent(at, next, false));
+    assert!(!t.due(143) && t.due(144));
+    let (flat, _) = t.publish_map(144);
+    assert_ne!(before.cells[0].land_edges, 0);
+    assert_eq!(flat.cells[0].land_edges, 0);
+    update(&mut t, 256 | (1 << 19));
+    assert!(!t.due(288));
+    update(&mut t, 1);
+    assert!(t.due(288) && t.adjacent(at, next, false));
+    let (ramp, _) = t.publish_map(288);
+    assert_eq!(ramp.cells[0].land_edges, before.cells[0].land_edges);
+}
+
+#[test]
 fn visible_facts_override_static_tiles() {
     let mut t = Terrain::default();
     t.install(&json!({"rows":[[12,20,4,67,1],[13,20,4,4,0]]}))

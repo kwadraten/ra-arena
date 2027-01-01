@@ -232,12 +232,26 @@ def geometry(base, left, top, w, h, x, y):
     )
 
 
-def classify(meta, overlay, names, rules):
+# VERA's authored-map cliff rule uses asymmetric offsets in map coordinates.
+# All inputs come from the map and its public rule overrides.
+CLIFF_PROBES = ((0, -1), (-1, 0), (2, 2), (1, 1), (-1, 1), (1, -1))
+
+
+def behind_cliff(tiles, x, y, level):
+    for dx, dy in CLIFF_PROBES:
+        neighbor = tiles.get((x + dx, y + dy))
+        if neighbor is not None and neighbor[2] >= level + 4:
+            return True
+    return False
+
+
+def classify(meta, overlay, names, rules, *, cliff=False):
     if meta is None or meta[0] >= len(LAND):
         return UNKNOWN
     terrain, ramp = meta
     land = LAND[terrain]
     bits = WATER if land == "Water" else 0
+    cliff_sensitive = land in ("Clear", "Water", "Beach", "Ice")
     if overlay != 255:
         if overlay >= len(names):
             return bits | UNKNOWN
@@ -251,11 +265,14 @@ def classify(meta, overlay, names, rules):
         ):
             return bits | BRIDGE
         if enabled(info, "wall") or enabled(info, "isarock"):
-            return bits | BLOCK
+            return BLOCK
+        cliff_sensitive |= enabled(info, "railroad") or enabled(info, "nousetilelandtype")
         if name.startswith(("TIB", "GEM")):
             land = "Tiberium"
         elif enabled(info, "nousetilelandtype"):
             land = info.get("land", "")
+    if cliff and cliff_sensitive:
+        return BLOCK
     attrs = rules.get(land, {})
     if "track" not in attrs or "foot" not in attrs:
         return bits | UNKNOWN
@@ -338,9 +355,11 @@ def build(data, rules_data, art_data, ini, yr):
     }
     tables, digest = assets(yr, mixes, {v[0] for v in keys.values()} - {None})
     cells = {}
+    cliffs = rules.get("General", {}).get("cliffbackimpassability") == "2"
     for (x, y), (name, sub, z) in keys.items():
         meta = tables.get(name, {}).get(sub)
-        flags = classify(meta, overlay[y * 512 + x], ids, rules)
+        flags = classify(meta, overlay[y * 512 + x], ids, rules,
+                         cliff=cliffs and behind_cliff(keys, x, y, z))
         cells[x, y] = (occupied_mask(flags, (x, y), blocked, gates, valid), z)
     return {
         "schema": 1,

@@ -11,7 +11,7 @@ cd "$root"
 if [[ -f ../../../examples/ladder/maps.json ]]; then
     cmp ../../../examples/ladder/maps.json "$player/data/duel_maps.json"
 fi
-python3 -B -m unittest -q test_verdict
+PYTHONPATH=readers python3 -B -m unittest -q test_verdict test_cliff_terrain
 for script in smoke exercise technology; do
     python3 -B "$script.py" --nexgen "$player/nexgen-arena" --maps "$maps"
 done
