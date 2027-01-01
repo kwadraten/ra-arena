@@ -14,7 +14,7 @@ Submit **only C++20 source files**, required headers and `bot.json`. Start with 
 - **Countries** — Choose one country (`0..8`) per entry. Yuri (`9`) is disabled.
 - **Match settings** — Each match lasts up to **60,000 frames**. Players start with **10,000 credits** and no starting troops (`unitCount: 0`). All superweapons are enabled (`superweapons: true`), crates are disabled (`crates: false`) and players can redeploy their MCVs (`mcvRedeploy: true`).
 - **Scoring** — Official matches use a single Elo system that treats 1v1 as normalized multiplayer Elo with $N=2$. Alongside the overall standings, the ladder tracks Battle, Naval War, kill score and end-of-match survival separately. Cumulative kill score and final survival score carry equal weight (50% each). VERA20K’s built-in AIs compete as individual entries on the same ladder. Other seasons follow their own scoring rules.
-- **Practice opponents** — The 1v1 benchmarks are VERA20K 0.5.0’s built-in Medium AI, Brutal AI and Vera AI, plus Ares from the organizers. For local practice, you can also play against other built-in AIs and study the replays. Native AIs earn 1.25× the usual mining income.
+- **Practice opponents** — The 1v1 benchmarks are VERA20K 0.5.0’s built-in Medium AI, Brutal AI and Vera AI, plus Buro from the organizers. For local practice, you can also play against other built-in AIs and study the replays. Native AIs earn 1.25× the usual mining income.
 
 [Evaluation and testing guide](docs/evaluation.md) · [Contestant prompt](examples/ladder/AGENT_PROMPT.md) · [1v1 test configuration](examples/ladder/maps.json)
 
@@ -46,5 +46,5 @@ This development skirmish pits the template bot using the public rules against t
 
 ## Organizers and compatibility backend
 
-- **Sparring benchmarks** include VERA20K 0.5.0’s built-in Medium AI, Brutal AI and Vera AI, plus Ares and Vanguard from the organizers. The three native AIs earn 1.25× mining income. Ares and Vanguard receive no economic bonus. See [Ares](sparring/rust/ares/README.md) and [Vanguard](sparring/rust/vanguard/README.md) for Rust source and build instructions, the [skirmish](examples/cpp-vs-brutal.json) and [Vera AI duel](examples/cpp-vs-vera.json) configurations for examples, and the [sparring deployment guide](docs/sparring-deployment.md) for reproduction steps.
+- **Sparring benchmarks** include VERA20K 0.5.0’s built-in Medium AI, Brutal AI and Vera AI, plus Buro and Vanguard from the organizers. The three native AIs earn 1.25× mining income. Buro and Vanguard receive no economic bonus. See [Buro](sparring/rust/buro/README.md) and [Vanguard](sparring/rust/vanguard/README.md) for Rust source and build instructions, the [skirmish](examples/cpp-vs-brutal.json) and [Vera AI duel](examples/cpp-vs-vera.json) configurations for examples, and the [sparring deployment guide](docs/sparring-deployment.md) for reproduction steps.
 - The [local CnCNet compatibility backend](docs/cncnet.md) runs trusted external protocol programs and requires explicit permission to execute them. Matches are unranked. The backend cannot control online clients.

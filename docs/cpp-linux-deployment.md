@@ -62,14 +62,14 @@ g++ -std=c++20 -O2 -Wall -Wextra tests/linux-cpp-sandbox-probe.cpp -o runtime/cp
 ## 5. 复测流程与自测约定
 
 1. 外部 Linux x64 构建环境产出 `linux-x64` staging，评分机按 §2 登记来源、校验并导入。Windows 产物不进入正式复测目录或配置。
-2. 复测配置：参赛席 `{ "kind": "cpp", "path": "<staging>" }`；允许 `native-easy`/`native-medium`/`native-brutal` 引擎内置 AI 席；**不设 `trustedBots`、不加 `--allow-exe-bots`、不含 `exe` 席位**。主办方 Ares 与 Vanguard 陪练仅用于不排名的本地自测，不进入正式复测配置。
+2. 复测配置：参赛席 `{ "kind": "cpp", "path": "<staging>" }`；允许 `native-easy`/`native-medium`/`native-brutal` 引擎内置 AI 席；**不设 `trustedBots`、不加 `--allow-exe-bots`、不含 `exe` 席位**。主办方 Buro 与 Vanguard 陪练仅用于不排名的本地自测，不进入正式复测配置。
 3. 正式运行：`--engine vera --mode headless --timing lockstep --ranked-cpp --trace none`，不加 `--no-cpu-limit`；`manifest.json` 须含正式排名标记与 `ranked: true`。
 4. 开发自测：不加 `--ranked-cpp` 的跑局（`cppMode: "development"`）用于功能验证，默认同样走 cgroups 轻量隔离，可开 `--trace own` 查看公开 `cpp` 席决策与 `act.log`；在无 cgroups v2 写权限的受限 Linux 本机环境可显式加 `--allow-unsandboxed-cpp` 做可信功能自测。开发自测**均不排名**，不得作为验收证据。
 5. [模型验收规范](cpp-model-evaluation.md)仅适用于选择采用模型的主办方自研 bot，不是选手的提交要求。
 
 ## 6. 公开陪练
 
-公开 1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Ares、Vanguard。内置 AI 席位按引擎内置处理（三个 native AI 有 1.25 倍采矿收入）；Ares 与 Vanguard 是可信 Rust 陪练，与选手同规则，无经济加成，仅用于不排名的本地自测。构建、配置与四图自测说明见 [陪练部署指南](sparring-deployment.md)。
+公开 1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、Vanguard。内置 AI 席位按引擎内置处理（三个 native AI 有 1.25 倍采矿收入）；Buro 与 Vanguard 是可信 Rust 陪练，与选手同规则，无经济加成，仅用于不排名的本地自测。构建、配置与四图自测说明见 [陪练部署指南](sparring-deployment.md)。
 
 ## 长期天梯的地图配置
 

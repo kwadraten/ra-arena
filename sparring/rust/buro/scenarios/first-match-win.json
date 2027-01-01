@@ -1,0 +1,20 @@
+{
+  "rules": "full",
+  "map": "PCOFDUNE.MAP",
+  "bots": {
+    "buro": { "kind": "exe", "path": "../../../../runtime/buro/target/release/buro-bot.exe" }
+  },
+  "lineup": [
+    { "bot": "buro", "side": 6, "waypoint": 0 },
+    { "bot": "native-brutal", "side": 0, "waypoint": 1 }
+  ],
+  "intervalFrames": 16,
+  "maxFrames": 18000,
+  "scenarioSeed": 42,
+  "botMs": 600,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "unitCount": 0,
+  "repeats": 1,
+  "trace": "none"
+}

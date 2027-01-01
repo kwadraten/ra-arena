@@ -1,6 +1,6 @@
 # RA Arena 公开自测的赛后 JSON 复盘
 
-C++ 和 WASM 自测共用同一条命令。用当前版本的 RaArena 和 ra-arena-vera 运行公开自测，在原有 `run` 参数中加 `--review`。该开关默认关闭。`RaArena review` 只查询已生成的复盘包。对战内置 AI 可以查全图和统计，其自主指令不在 `--orders` 中。对战 Ares、Vanguard 或其他选手的可信二进制时，使用 `--allow-exe-bots --review`。可查询双方已接纳的游戏指令，但不会开放对手的进程日志、原始回复或私有轨迹。`--trace own --trace-bot contestant` 仍只记录[本席决策](trace.md)。复盘只在本局结束、回放逐帧复算并核对结果后发布。比赛期间仍按本席视野决策，SDK、决策间隔与操作预算不变。
+C++ 和 WASM 自测共用同一条命令。用当前版本的 RaArena 和 ra-arena-vera 运行公开自测，在原有 `run` 参数中加 `--review`。该开关默认关闭。`RaArena review` 只查询已生成的复盘包。对战内置 AI 可以查全图和统计，其自主指令不在 `--orders` 中。对战 Buro、Vanguard 或其他选手的可信二进制时，使用 `--allow-exe-bots --review`。可查询双方已接纳的游戏指令，但不会开放对手的进程日志、原始回复或私有轨迹。`--trace own --trace-bot contestant` 仍只记录[本席决策](trace.md)。复盘只在本局结束、回放逐帧复算并核对结果后发布。比赛期间仍按本席视野决策，SDK、决策间隔与操作预算不变。
 
 开发者可在赛后查看双方处于黑幕中的单位、建筑、生产和经济。保持 `shroud: true` 即可，不需要关闭黑幕。请使用配套的主机（`--version` 含 `postgame-orders-v1`）。引擎对局期间将指令暂存在匿名文件中，对局结束后才输出指令文件。全图快照在赛后复算生成。可信 exe 和无沙箱开发模式没有文件系统隔离，只运行可信程序。
 

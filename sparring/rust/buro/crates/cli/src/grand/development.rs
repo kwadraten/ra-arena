@@ -1,0 +1,947 @@
+//! Price strategic projects from this seat's actual queues. Long-run
+//! scenarios remain priors; only an offered root can request production.
+use crate::operations::Directive as Operation;
+use crate::{
+    combat::Turn,
+    economy::*,
+    investment::Investment,
+    knowledge::{self, CodeSet, ShareStance, TechLadder},
+    macro_budget::Outlook,
+    memory::Strategy,
+    production::Production,
+    rules::{Kind, Unlocks},
+    strategic::threat,
+    world::*,
+};
+use buro_strategy::outlook::{self, Goal, Input, PERIOD, Plan, Project};
+use buro_strategy::pomcp::EventTrigger;
+use serde_json::{Value, json};
+mod changes;
+
+#[derive(Debug, Clone)]
+pub struct Decision {
+    pub goal: Option<Goal>,
+    pub order: Option<&'static str>,
+    pub post: Option<Cell>,
+    pub report: Option<Plan>,
+    pub pressure: i32,
+    pub changed: bool,
+    pub stalled: bool,
+    pub weights: [u8; 3],
+    pub field: i32,
+    pub completed: bool,
+    pub failed: bool,
+    pub tracked: Option<&'static str>,
+    pub admission: bool,
+    pub allocation: buro_strategy::director::StrategicAllocation,
+    pub director_input: buro_strategy::director::DirectorInput,
+    pub propensity: f64,
+    pub reaction: buro_strategy::reactions::ReactionReport,
+    pub pomcp: buro_strategy::pomcp::PomcpPlan,
+}
+
+impl Default for Decision {
+    fn default() -> Self {
+        Self {
+            goal: None,
+            order: None,
+            post: None,
+            report: None,
+            pressure: 0,
+            changed: false,
+            stalled: false,
+            weights: [0; 3],
+            field: 0,
+            completed: false,
+            failed: false,
+            tracked: None,
+            admission: false,
+            allocation: Default::default(),
+            director_input: Default::default(),
+            propensity: 1.0,
+            reaction: Default::default(),
+            pomcp: Default::default(),
+        }
+    }
+}
+impl Decision {
+    /// Called by the diagnostics writer after command arbitration. Candidate
+    /// indices address the adjacent strategicSearch.candidates array.
+    pub fn comparison(&self) -> Option<Value> {
+        use buro_strategy::outlook::simulation::{LIMIT, REPLIES, SCALE};
+        let plan = self.report.as_ref()?;
+        Some(match plan.compare(LIMIT) {
+            Err(reason) => json!({"skipped":format!("{reason:?}")}),
+            Ok(trial) => {
+                let answer = &trial.equilibrium;
+                let pure = trial.rows[answer.pure];
+                let accepted = trial.rows[0];
+                let baseline = trial.payoff[0].iter().copied().min()?;
+                json!({
+                    "rows":trial.rows,"replies":REPLIES.map(|r|format!("{r:?}")),
+                    "change":trial.payoff,"steps":trial.steps,"fallbacks":trial.contingencies,
+                    "incumbent":accepted,"pure":pure,"different":pure!=accepted,
+                    "security":baseline,"basisChecks":answer.checked,"scale":SCALE,
+                    "ownMix":answer.ours,"opponentMix":answer.theirs,
+                    "lower":answer.lower,"upper":answer.upper
+                })
+            }
+        })
+    }
+
+    pub fn diagnostic(&self, submitted: Option<&str>) -> Option<Value> {
+        let Some(plan) = self.report.as_ref() else {
+            return (self.completed || self.failed || self.admission).then(||json!({"trackedProject":self.tracked,"observedDelivery":self.completed,"proposalLapsed":self.failed,"queueObserved":self.admission}));
+        };
+        Some(
+            json!({"goal":format!("{:?}",plan.best.maneuvers[0]),"maneuvers":plan.best.maneuvers.map(|p|format!("{p:?}")),"path":plan.best.path.map(|p|format!("{p:?}")),
+          "weights":self.weights,"nodes":plan.nodes,"pruned":plan.pruned,"proposedProject":self.order,"submittedProject":submitted,"trackedProject":self.tracked,"queueObserved":self.admission,
+          "post":self.post.map(|p|[p.0,p.1]),"changed":self.changed,"stalled":self.stalled,
+          "pressure":self.pressure,"field":self.field,"observedDelivery":self.completed,"proposalLapsed":self.failed,
+          "directorPosture":format!("{:?}",self.allocation.posture),
+          "reactionPloy":format!("{:?}",self.reaction.recommended_ploy),
+          "evpi":self.reaction.evpi,
+          "pomcpRoot":format!("{:?}",self.pomcp.best_root),
+          "pomcpSims":self.pomcp.simulations,
+          "trigger":self.pomcp.trigger.map(|e|format!("{e:?}")),
+          "candidates":plan.roots.iter().map(|r|json!([format!("{:?}",r.path[0]),r.value,r.low,r.outcomes,format!("{:?}",r.maneuvers[0])])).collect::<Vec<_>>()}),
+        )
+    }
+}
+struct Request {
+    code: &'static str,
+    frame: u32,
+    accepted: bool,
+}
+#[derive(Default)]
+pub struct Planner {
+    changes: changes::Changes,
+    active: Option<Goal>,
+    since: u32,
+    focus: Option<Cell>,
+    distance: i32,
+    progress: u32,
+    request: Option<Request>,
+    avoid: Option<(&'static str, u32)>,
+    pomcp: buro_strategy::pomcp::RollingPlanner,
+    last_allocation: buro_strategy::director::StrategicAllocation,
+    last_reaction: buro_strategy::reactions::ReactionReport,
+    last_pomcp: buro_strategy::pomcp::PomcpPlan,
+}
+fn cap(x: i64) -> i32 {
+    x.clamp(0, 1_000_000) as i32
+}
+
+/// Normalize streams once at the boundary. Stock is a balance, not a rate.
+/// The rolling planner asks for 900 frames, the outlook advances by PERIOD.
+fn flows(
+    a: &mut Input,
+    b: &Outlook,
+    budget: &crate::production::Forecast,
+    enemy: Option<&crate::memory::Estimate>,
+    rates: bool,
+) -> i64 {
+    let period = i64::from(PERIOD);
+    let from_map = |amount: i64| cap(amount.saturating_mul(period) / crate::macro_budget::HORIZON);
+    let rival = |amount: i64| {
+        cap(if rates {
+            amount.saturating_mul(period) / 900
+        } else {
+            amount
+        })
+    };
+    a.enemy_income = rival(enemy.map_or(0, |p| p.forecast_income900()));
+    a.enemy_capacity = rival(enemy.map_or(0, |p| p.forecast_capacity900()));
+    a.recurring = from_map(b.oils);
+    if b.claim > 0 {
+        a.stock = cap(b.local.min(b.claim));
+        a.mining = from_map(b.income.saturating_sub(b.oils));
+    } else {
+        let residual = budget.variable_income(if rates { i64::from(a.recurring) } else { 0 });
+        a.mining = cap(residual);
+        a.stock = cap(residual * 3);
+    }
+    if rates {
+        (i64::from(a.mining) * 900 / period).min(i64::from(a.stock))
+            + i64::from(a.recurring) * 900 / period
+    } else {
+        i64::from(a.mining) * 3
+    }
+}
+
+/// The search prices control as new income denied to the rival. A district
+/// already secured by this army is only worth the guard needed to keep it.
+/// Keep the full bid on an uncertain sighting, or if the column still
+/// lacks the strength to move after covering the base and convoy.
+fn remaining_control(a: &Input, op: &Operation, control: Option<(bool, i32)>, guard: i32) -> i32 {
+    let Some((true, risk)) = control else {
+        return a.contest;
+    };
+    if !a.can_attack || a.pressure > 0 || !op.can_spare_column() || op.heavy_losses() {
+        return a.contest;
+    }
+    a.contest.min(guard.saturating_add(risk.max(0)))
+}
+fn quote(t: &Turn, p: &Production, code: &str, cat: &str) -> Option<Project> {
+    if !p.can_request(cat)
+        || !t
+            .w
+            .offers
+            .iter()
+            .any(|a| a["kind"] == "produce" && a["type"] == code && a["category"] == cat)
+    {
+        return None;
+    }
+    let cost = p.quote(t, code, cat)?;
+    let item = t.book.get(code, cat, 0, None);
+    let period = p.period(t, code, cat, 0);
+    if !(1..=50000).contains(&cost)
+        || period == 0
+        || cat == "building"
+            && item.power < 0
+            && t.w.surplus.is_none_or(|power| power + item.power < 0)
+    {
+        return None;
+    }
+    let build = (period * 54) as i32
+        + if cat == "building" {
+            t.book.builds.max(0)
+        } else {
+            0
+        };
+    if build > 3 * PERIOD {
+        return None;
+    }
+    Some(Project {
+        cost,
+        build,
+        ..Default::default()
+    })
+}
+// Search only projects with a public root offer. A forecast of what
+// becomes possible does not put any unit into the production queue.
+fn match_confidence(t: &Turn, code: &str) -> i32 {
+    let unit = t.book.get(code, "", 0, None);
+    if !unit.cost_known || !unit.body_known || unit.price <= 0 {
+        return 0;
+    }
+    let works = |d: &crate::rules::Stats| {
+        d.body_known && (unit.hit(d).damage > 0 || unit.can_control(d) || unit.channel(d).is_some())
+    };
+    if t.intel.targets.iter().any(|d| d.enemy && works(&d.stats)) {
+        return 100;
+    }
+    if !t.policy.knobs.on("tech-path") {
+        return 0;
+    }
+    t.intel
+        .knowledge
+        .contacts
+        .iter()
+        .filter(|c| {
+            c.health > 0
+                && (45..100).contains(&c.quality)
+                && t.w
+                    .frame
+                    .checked_sub(c.seen)
+                    .is_some_and(|age| age <= if c.fixed { 2400 } else { 640 })
+        })
+        .take(64)
+        .filter(|c| works(&t.book.get(&c.code, &c.category, 0, None)))
+        .map(|c| c.quality.min(80))
+        .max()
+        .unwrap_or(0)
+}
+
+fn preview(
+    t: &Turn,
+    p: &Production,
+    tech: &Unlocks,
+    root: &str,
+    mut q: Project,
+    need: bool,
+) -> Option<Project> {
+    let potential = |completed: &[&str]| {
+        knowledge::code_set(CodeSet::Counters)
+            .iter()
+            .filter(|k| !p.requested(k) && !tech.queued(k) && tech.opens(k, completed))
+            .map(|k| match_confidence(t, k))
+            .max()
+            .unwrap_or(0)
+    };
+    let base = if need { 250 } else { 105 };
+    let direct = potential(&[root]);
+    if direct > 0 {
+        q.counter = base * direct / 100;
+        return Some(q);
+    }
+    if t.book.kind(root) != Kind::Radar {
+        return None;
+    }
+    // A radar can be an intermediate condition for the laboratory.
+    // Price both structures and their time and power; issue only the radar.
+    t.book
+        .codes_of_kind(Kind::Lab)
+        .iter()
+        .filter(|lab| !p.requested(lab) && !tech.queued(lab) && tech.opens(lab, &[root]))
+        .filter_map(|lab| {
+            let spec = t.book.get(lab, "building", 0, None);
+            let power = t.book.get(root, "building", 0, None).power + spec.power;
+            if !spec.cost_known
+                || spec.price <= 0
+                || power < 0 && t.w.surplus.is_none_or(|now| now + power < 0)
+            {
+                return None;
+            }
+            let confidence = potential(&[root, lab]);
+            if confidence == 0 {
+                return None;
+            }
+            let cost = q.cost.checked_add(spec.price)?;
+            let build = q
+                .build
+                .checked_add(
+                    t.book
+                        .duration(spec, t.w.count_codes(t.book.codes_of_kind(Kind::ConYard)))?,
+                )?
+                .checked_add(t.book.builds.max(0))?;
+            if cost > 50000 || build > 3 * PERIOD {
+                return None;
+            }
+            Some(Project {
+                counter: base * confidence * 3 / 400,
+                cost,
+                build,
+                ..q
+            })
+        })
+        .max_by_key(|v| (v.counter, -v.cost, -v.build))
+}
+
+#[derive(Default)]
+struct Projects {
+    items: [Option<Project>; 3],
+    codes: [Option<&'static str>; 3],
+    capacity: i32,
+}
+impl Projects {
+    fn from(t: &Turn, m: &Investment, b: &Outlook, p: &Production, operation: &Operation) -> Self {
+        let mut x = Self::default();
+        let w = t.w;
+        let Some(family) = YARD.iter().position(|&y| w.count(&[y]) > 0) else {
+            return x;
+        };
+        let vehicle = knowledge::FACTION_TANKS[family];
+        let unit = t.book.get(vehicle, "vehicle", 0, None);
+        let price = if unit.cost_known {
+            unit.price.clamp(0, 100000)
+        } else {
+            0
+        };
+        let capacity = |extra| {
+            let period = p.period(t, vehicle, "vehicle", extra) as i32;
+            if period > 0 {
+                (price * PERIOD / (period * 54)).min(50000)
+            } else {
+                0
+            }
+        };
+        x.capacity = capacity(0);
+        if m.selling || m.destination.is_some() || m.imminent || !t.policy.knobs.on("economy") {
+            return x;
+        }
+        // Amount still outside our present docks. No incremental claim for
+        // sending more miners to a field already counted as exhausted.
+        let deposits = b.claim.saturating_sub(b.local).max(0);
+        let far = m.next_field.or(b.support);
+        let remaining = far
+            .and_then(|q| m.remaining(q))
+            .is_none_or(|(n, _, _)| n >= 8);
+        if w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
+            && w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
+            && m.active > 0
+            && b.claim > 0
+        {
+            let refinery = REFINERY[family];
+            let worker = MINER[family];
+            let resource = if m.active < b.workers.min(m.desired) && family != 2 {
+                quote(t, p, worker, "vehicle").map(|mut z| {
+                    z.queue_cost = (x.capacity * z.build.min(PERIOD) / PERIOD).min(50000);
+                    (worker, z)
+                })
+            } else {
+                None
+            };
+            if let Some((code, mut project)) = resource.or_else(|| {
+                (m.extension_gain > 0
+                    && remaining
+                    && far.is_some()
+                    && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) < 5
+                    && t.policy.knobs.on("expansion")
+                    && m.stretch.is_some())
+                .then(|| quote(t, p, refinery, "building").map(|z| (refinery, z)))
+                .flatten()
+            }) {
+                let flow = ((b.income - b.oils).max(0) * i64::from(PERIOD)
+                    / 3600
+                    / (m.active.max(1) as i64))
+                    .min(4500);
+                let is_ref = code == refinery;
+                if is_ref {
+                    project.extra_stock = cap(deposits.min(25000));
+                    project.exposure = far
+                        .and_then(|q| t.intel.directive.position.ratings.get(&q))
+                        .map_or(120, |s| (100 - s.rating.share) * 4 + s.rating.exposure * 2);
+                }
+                let gain = if is_ref {
+                    (m.extension_gain + i64::from(project.cost)).max(0) / 4
+                } else {
+                    flow
+                };
+                project.extra_income = cap(gain.min(flow.max(400)).min(4500));
+                if project.extra_income > 0 {
+                    x.items[0] = Some(project);
+                    x.codes[0] = Some(code);
+                }
+            }
+        }
+        if w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
+            && w.count_codes(t.book.codes_of_kind(Kind::Factory)) < 6
+            && (m.capital() == 0 || w.cash.unwrap_or(0) >= m.capital() + 6500)
+            && let Some(mut q) = quote(t, p, FACTORY[family], "building")
+        {
+            q.extra_capacity = (capacity(1) - x.capacity).max(0);
+            if q.extra_capacity > 0 {
+                x.items[1] = Some(q);
+                x.codes[1] = Some(FACTORY[family]);
+            }
+        }
+        let counter = t.intel.directive.counter;
+        let siege = t.policy.knobs.on("siege-shift")
+            && (operation.siege_pressure()
+                || t.intel
+                    .targets
+                    .iter()
+                    .filter(|e| e.enemy && e.stats.building && e.stats.primary.base > 0)
+                    .count()
+                    >= 2);
+        let need = matches!(
+            counter,
+            Strategy::Air | Strategy::Superweapon | Strategy::MassArmor | Strategy::Technology
+        ) || siege;
+        if w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
+            && (need || t.intel.directive.core >= 3)
+        {
+            let choices = if w.count_codes(t.book.codes_of_kind(Kind::Radar)) == 0 {
+                knowledge::tech_ladder(TechLadder::Radar)
+            } else if w.count_codes(t.book.codes_of_kind(Kind::Lab)) == 0 {
+                knowledge::tech_ladder(TechLadder::Lab)
+            } else {
+                &[]
+            };
+            if choices.is_empty() {
+                return x;
+            }
+            let tech = t.book.unlocks(t.w, t.policy.superweapons);
+            for &code in choices {
+                if p.requested(code) || tech.queued(code) {
+                    continue;
+                }
+                let Some(mut q) = quote(t, p, code, "building") else {
+                    continue;
+                };
+                if t.policy.knobs.on("tech-path") {
+                    if let Some(project) = preview(t, p, &tech, code, q, need) {
+                        x.items[2] = Some(project);
+                        x.codes[2] = Some(code);
+                        break;
+                    }
+                    continue;
+                }
+                // Only value a compatible counter when the rules actually
+                // contain a path to it and observed targets can be affected.
+                let unlocked = knowledge::code_set(CodeSet::Unlocks)
+                    .iter()
+                    .copied()
+                    .filter(|k| {
+                        t.book.requires(k, code)
+                            && !p.requested(k)
+                            && !tech.queued(k)
+                            && tech.opens(k, &[code])
+                    })
+                    .any(|k| {
+                        let s = t.book.get(k, "", 0, None);
+                        s.cost_known
+                            && s.body_known
+                            && t.intel.targets.iter().any(|d| {
+                                d.enemy
+                                    && (s.hit(&d.stats).damage > 0
+                                        || s.can_control(&d.stats)
+                                        || s.channel(&d.stats).is_some())
+                            })
+                    });
+                if !unlocked {
+                    continue;
+                }
+                q.counter = if need { 250 } else { 105 };
+                x.items[2] = Some(q);
+                x.codes[2] = Some(code);
+                break;
+            }
+        }
+        x
+    }
+}
+
+// Replacement exposure and available matchups are different measurements.
+// Losing sight of a vulnerable target must never look like losing our controller.
+pub fn field(t: &Turn) -> i32 {
+    let mut total = 0i64;
+    let known = t
+        .intel
+        .targets
+        .iter()
+        .filter(|x| x.enemy && x.stats.body_known)
+        .take(48)
+        .collect::<Vec<_>>();
+    let screen = t.w.count(TANK);
+    for &u in
+        t.w.units
+            .iter()
+            .filter(|u| crate::combat::combatant(t.book, u.code))
+            .take(384)
+    {
+        let links = &t.intel.knowledge.links;
+        if !links.reversible_cells.is_empty()
+            && links.reversible_cells.contains(&(u.pos, u.code.to_owned()))
+        {
+            continue;
+        }
+        let s = t.book.profile(u);
+        if !s.cost_known {
+            continue;
+        }
+        let cost = i64::from(crate::valuation::strength(s, u.hp.unwrap_or(100)));
+        let worth = if s.control_slots > 0 {
+            let held = links
+                .held
+                .get(&crate::psychic::Host::Unit(t.ids.id(u)))
+                .copied()
+                .unwrap_or(0);
+            if held > 0 {
+                85
+            } else if screen == 0 {
+                15
+            } else if known.iter().any(|e| s.can_control(&e.stats)) {
+                75
+            } else {
+                25
+            }
+        } else if s.primary.spawner {
+            let child = t
+                .book
+                .child_type(u.code)
+                .map(|id| t.book.get(id, "aircraft", 0, None));
+            if known.iter().any(|e| {
+                e.stats.building
+                    && t.book.sortie(u.code, &s, &e.stats).is_some()
+                    && !known.iter().any(|aa| {
+                        aa.center().d(e.center()) <= 144
+                            && child.is_some_and(|c| aa.stats.hit(&c).damage > 0)
+                    })
+            }) {
+                55
+            } else {
+                10
+            }
+        } else if threat(s) > 0 {
+            if known.is_empty() || known.iter().any(|e| s.hit(&e.stats).damage > 0) {
+                100
+            } else {
+                40
+            }
+        } else if known
+            .iter()
+            .any(|e| s.can_parasite(&e.stats) || s.channel(&e.stats).is_some())
+        {
+            50
+        } else {
+            0
+        };
+        total += cost * worth / 100;
+    }
+    cap(total)
+}
+impl Planner {
+    #[cfg(test)]
+    pub fn last_allocation(&self) -> &buro_strategy::director::StrategicAllocation {
+        &self.last_allocation
+    }
+
+    #[cfg(test)]
+    pub fn last_reaction(&self) -> &buro_strategy::reactions::ReactionReport {
+        &self.last_reaction
+    }
+
+    #[cfg(test)]
+    pub fn last_pomcp(&self) -> &buro_strategy::pomcp::PomcpPlan {
+        &self.last_pomcp
+    }
+
+    fn reconcile(
+        &mut self,
+        now: u32,
+        production: &Production,
+    ) -> (Option<&'static str>, bool, bool, bool) {
+        let Some(r) = self.request.as_mut() else {
+            return (None, false, false, false);
+        };
+        let code = r.code;
+        let admitted = !r.accepted && production.accepted_at(code, r.frame);
+        r.accepted |= admitted;
+        let outcome = production.receipt(code, r.frame);
+        let failed = outcome == Some(false)
+            || (outcome.is_none() && !production.submitted_at(code, r.frame));
+        if outcome.is_some() || failed {
+            self.request = None;
+            if failed {
+                self.avoid = Some((code, now.saturating_add(512)));
+            }
+        }
+        (Some(code), admitted, outcome == Some(true), failed)
+    }
+    pub fn submitted(&mut self, t: &Turn, production: &Production) -> Option<&'static str> {
+        let code = t.intel.directive.development.order?;
+        if self.request.is_some() || !production.submitted_at(code, t.w.frame) {
+            return None;
+        }
+        self.request = Some(Request {
+            code,
+            frame: t.w.frame,
+            accepted: false,
+        });
+        Some(code)
+    }
+    fn stalled(&mut self, t: &Turn, focus: Option<Cell>) -> bool {
+        let now = t.w.frame;
+        let Some(p) = focus else {
+            self.focus = None;
+            return false;
+        };
+        let distance =
+            t.w.units
+                .iter()
+                .filter(|u| crate::valuation::line(t.book.profile(**u), u.category))
+                .map(|u| p.d(u.pos).isqrt())
+                .min()
+                .unwrap_or(999);
+        // This sample closes the previous maneuver and opens the next one.
+        // Time spent securing a post must not exhaust a new assault on its
+        // first step. Continuous pressure keeps the same progress baseline.
+        if !matches!(self.active, Some(Goal::Attack | Goal::Contain))
+            || self.focus.is_none_or(|q| q.d(p) > 64)
+            || distance + 3 <= self.distance
+            || distance <= 10
+        {
+            self.progress = now;
+            self.distance = distance;
+            self.focus = Some(p);
+        }
+        now.saturating_sub(self.progress) >= 960
+    }
+
+    pub fn choose(
+        &mut self,
+        t: &Turn,
+        market: &Investment,
+        b: &Outlook,
+        production: &Production,
+        operation: &Operation,
+    ) -> Decision {
+        let d = &t.intel.directive;
+        let w = t.w;
+        let flags = t.policy.knobs;
+        if self.changes.rewound(w.frame) {
+            // A prior timeline cannot own an order, cooldown or switch cost.
+            *self = Self::default();
+        } else if self.changes.discontinuous(w.frame) {
+            self.changes = Default::default();
+            self.focus = None;
+            self.active = None;
+            self.since = 0;
+            self.pomcp = Default::default();
+        }
+        let (tracked, admission, completed, failed) = self.reconcile(w.frame, production);
+        let feedback = Decision {
+            tracked,
+            admission,
+            completed,
+            failed,
+            ..Default::default()
+        };
+        if !flags.on("strategy-search")
+            || !flags.on("development")
+            || t.book.registered.is_empty()
+            || w.count_codes(t.book.codes_of_kind(Kind::Factory)) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
+            || (w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0 && !t.policy.megawealth())
+            || market.selling
+        {
+            self.active = None;
+            self.changes = Default::default();
+            self.pomcp = Default::default();
+            self.focus = None;
+            self.last_allocation = Default::default();
+            self.last_reaction = Default::default();
+            self.last_pomcp = Default::default();
+            return feedback;
+        }
+        if d.trade.active() {
+            // Pause strategic development without discarding its goal,
+            // allocation or reaction state; resume when the trade ends.
+            self.focus = None;
+            return feedback;
+        }
+        let mut projects = Projects::from(t, market, b, production, operation);
+        for (i, code) in projects.codes.iter().enumerate() {
+            if self.request.is_some()
+                || self
+                    .avoid
+                    .is_some_and(|(c, until)| w.frame < until && Some(c) == *code)
+            {
+                projects.items[i] = None;
+            }
+        }
+        let contacts = &t.intel.knowledge;
+        // Price the same ground objective that the campaign evaluated.
+        let goal = operation.goal.or(d.objective);
+        let owner = goal.and_then(|q| {
+            t.intel
+                .targets
+                .iter()
+                .filter(|e| e.enemy && e.stats.building && e.center().d(q) <= 400)
+                .min_by_key(|e| e.center().d(q))
+                .map(|e| text(e.object.raw, "owner"))
+        });
+        let pro = owner
+            .and_then(|key| contacts.enemies.get(key))
+            .or_else(|| contacts.primary());
+        let mut a = Input::default();
+        let budget = production.forecast(t, PERIOD as u32);
+        a.cash = cap(i64::from(w.cash.unwrap_or(0)) - i64::from(budget.committed));
+        let own_income900 = flows(&mut a, b, &budget, pro, flags.on("outlook-rates"));
+        a.capacity = projects.capacity;
+        a.field = if flags.on("exchange") {
+            field(t)
+        } else {
+            cap(d.field)
+        };
+        a.pressure = cap(d.local_pressure);
+        a.enemy_field = cap(pro.map_or(0, |p| p.field)).max(a.pressure);
+        a.enemy_reserve = cap(pro.map_or(0, |p| p.forecast_hidden()));
+        a.third_party = cap(contacts
+            .enemies
+            .values()
+            .map(|p| p.field)
+            .sum::<i64>()
+            .saturating_sub(i64::from(a.enemy_field))
+            / 5);
+        let fronts = operation.sector.or(b.proposed_post(market.next_field));
+        let (contact, post) = operation.arrivals(t, goal, fronts);
+        let mut visible = false;
+        if let Some(pos) = goal {
+            for e in t
+                .intel
+                .targets
+                .iter()
+                .filter(|e| e.enemy && e.center().d(pos) <= 400)
+            {
+                if !e.stats.building || owner.is_some_and(|k| k != text(e.object.raw, "owner")) {
+                    continue;
+                }
+                visible = true;
+                a.target_value = (a.target_value + e.value.clamp(0, 6000)).min(30000);
+                if threat(e.stats) > 0 || e.stats.control_slots > 0 {
+                    a.enemy_guard += crate::valuation::strength(e.stats, 100).min(5000);
+                }
+                if t.book.kind(e.object.code) == Kind::Superweapon {
+                    a.urgency = 3000;
+                }
+            }
+            a.enemy_guard = a.enemy_guard.min(100000);
+            a.travel = contact.unwrap_or(1600).min(3600);
+            a.relief = (a.enemy_capacity * a.travel.min(PERIOD) / PERIOD).min(100000);
+            a.can_attack = operation.attack_feasible()
+                && contact.is_some()
+                && !d.phase.holding()
+                && visible
+                && a.target_value > 0
+                && d.core >= 2
+                && a.travel < PERIOD * 2
+                && flags.on("fronts");
+        }
+        let reference = if b.unit_price > 0 { b.unit_price } else { 900 };
+        a.escort = cap(i64::from(reference.clamp(200, 2500)) * operation.committed.min(24) as i64);
+        a.control_travel = post.map(|f| f.min(3600));
+        a.contest = fronts.map_or(0, |q| {
+            let supply = t.map.atlas.bales(q).map_or(2200, |(ore, gems)| {
+                cap(i64::from(ore) * i64::from(t.book.ore)
+                    + i64::from(gems) * i64::from(t.book.gems))
+            });
+            cap(d.position.control(q, i64::from(supply.min(8000)))).min(11000)
+        });
+        let losing = d.losses > d.field.max(1000) / 2;
+        if !losing
+            && d.volley.is_none()
+            && a.can_attack
+            && flags.on("held-sector")
+            && !matches!(
+                d.country,
+                crate::campaign::Country::Unknown | crate::campaign::Country::Yuri
+            )
+            && crate::campaign::land_duel(w, t.policy)
+            && let Some(post) = fronts
+        {
+            a.contest = remaining_control(
+                &a,
+                operation,
+                operation.ownership(post),
+                reference.clamp(200, 2500),
+            );
+        }
+        a.can_contain = !d.phase.holding()
+            && !operation.halted()
+            && a.control_travel.is_some()
+            && a.contest > 0
+            && d.core >= 3
+            && flags.on("fronts")
+            && flags.on("containment")
+            && fronts.is_some_and(|p| w.home.d(p) > 144);
+        a.protected = cap(w
+            .bases
+            .iter()
+            .filter(|b| b.pos.d(w.home) < 256)
+            .filter_map(|&b| crate::shelters::reserve(t, b))
+            .filter(|s| threat(*s) > 0 || s.control_slots > 0)
+            .map(|s| i64::from(crate::valuation::strength(s, 100)))
+            .sum());
+        a.projects = projects.items;
+        a.switch_cost = if w.frame.saturating_sub(self.since) < 320 {
+            220
+        } else {
+            40
+        };
+        let stalled = self.stalled(
+            t,
+            goal.filter(|_| !operation.halted() && !d.phase.holding()),
+        );
+        let trigger = self.changes.observe(t, operation, &a, stalled, losing);
+        a.stalled =
+            stalled || budget.stalled > 0 || losing || trigger == EventTrigger::MajorBattleLoss;
+        a.prior = if trigger == EventTrigger::None {
+            self.active
+        } else {
+            None
+        };
+        a.weights = if flags.on("bayesian-intel")
+            && let Some(p) = pro
+            && !p.belief.hypotheses.is_empty()
+        {
+            p.belief.world_weights
+        } else {
+            match d.counter {
+                Strategy::Rush | Strategy::MassArmor => {
+                    knowledge::share_weights(ShareStance::RushArmor)
+                }
+                Strategy::Air => knowledge::share_weights(ShareStance::Air),
+                Strategy::Expansion | Strategy::Technology | Strategy::Superweapon => {
+                    knowledge::share_weights(ShareStance::Boom)
+                }
+                Strategy::Unknown => knowledge::share_weights(ShareStance::Unknown),
+            }
+        };
+        if market.imminent {
+            a.weights[1] = 10;
+        }
+        if flags.on("timing-windows") && operation.timing.urgency_bps > 0 {
+            a.urgency = a
+                .urgency
+                .max((i64::from(operation.timing.urgency_bps) / 3).min(4000) as i32);
+        }
+        let Some(report) = outlook::plan(&a) else {
+            self.last_allocation = Default::default();
+            self.last_reaction = Default::default();
+            self.last_pomcp = Default::default();
+            return Decision {
+                tracked: feedback.tracked,
+                admission: feedback.admission,
+                completed: feedback.completed,
+                failed: feedback.failed,
+                ..Default::default()
+            };
+        };
+        let (allocation, propensity, director_input) =
+            (Default::default(), 1.0, Default::default());
+        let reaction = Default::default();
+        let pomcp = if flags.on("strategic-pomcp") {
+            use buro_strategy::pomcp::SearchInput;
+            let belief = pro.map(|p| &p.belief).cloned().unwrap_or_default();
+            self.pomcp.search(
+                &SearchInput {
+                    frame: w.frame,
+                    seed: 0xA2E5_0001,
+                    simulations: 64,
+                    own_field: i64::from(a.field),
+                    own_cash: a.cash,
+                    own_income900,
+                    enemy_field: i64::from(a.enemy_field),
+                    home_threat: i64::from(a.pressure),
+                    urgency_bps: operation.timing.urgency_bps,
+                    trigger,
+                },
+                &belief,
+            )
+        } else {
+            Default::default()
+        };
+        let goal = report.best.maneuvers[0];
+        let changed = self.active != Some(goal);
+        if changed {
+            self.since = w.frame;
+            self.active = Some(goal);
+        }
+        let order = match report.best.path[0] {
+            Goal::Expand => projects.codes[0],
+            Goal::Industry => projects.codes[1],
+            Goal::Technology => projects.codes[2],
+            _ => None,
+        };
+        self.last_allocation = Default::default();
+        self.last_reaction = Default::default();
+        self.last_pomcp = if flags.on("strategic-pomcp") {
+            pomcp.clone()
+        } else {
+            Default::default()
+        };
+        Decision {
+            goal: Some(goal),
+            order,
+            post: fronts,
+            report: Some(report),
+            pressure: a.pressure,
+            changed,
+            stalled: a.stalled,
+            weights: a.weights,
+            field: a.field,
+            allocation,
+            director_input,
+            propensity,
+            reaction,
+            pomcp,
+            ..feedback
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

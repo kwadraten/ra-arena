@@ -1,0 +1,18 @@
+{
+  "rules": "full",
+  "map": "PCOFDUNE.MAP",
+  "bots": {
+    "buro": { "kind": "exe", "path": "../../../../runtime/buro/target/release/buro-bot.exe", "args": ["--wait"] }
+  },
+  "lineup": [
+    { "bot": "buro", "side": 2, "waypoint": 0 },
+    { "bot": "buro", "side": 3, "waypoint": 1 }
+  ],
+  "intervalFrames": 16,
+  "maxFrames": 160,
+  "scenarioSeed": 42,
+  "botMs": 600,
+  "unitCount": 0,
+  "repeats": 1,
+  "trace": "none"
+}

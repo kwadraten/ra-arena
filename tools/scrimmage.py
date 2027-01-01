@@ -17,6 +17,7 @@ MAPS = {
     "megawealth": ("XMP10S4.MAP", (0, 2)),
 }
 NATIVE = ("native-easy", "native-medium", "native-brutal", "native-vera")
+RUST_OPPONENTS = ("buro", "vanguard")
 
 
 def choose_starts(starts, pair, swap):
@@ -37,7 +38,7 @@ def main():
     ladder = json.loads(pool.read_bytes()) if pool.is_file() else {}
     parser.add_argument("mode", nargs="?", choices=[*MAPS, *ladder],
                         help="Season 2 mode or ladder map (diagonal starts only)")
-    parser.add_argument("opponent", nargs="?", choices=(*NATIVE, "ares", "vanguard"))
+    parser.add_argument("opponent", nargs="?", choices=(*NATIVE, *RUST_OPPONENTS))
     parser.add_argument("--opponent-exe", type=Path, help="trusted local v2 executable instead of a named opponent")
     parser.add_argument("--prepare", action="store_true", help="extract maps for Vanguard")
     parser.add_argument("--game", default=os.getenv("RA_ARENA_GAME_DIR") or os.getenv("RA2_DIR"))
@@ -100,10 +101,10 @@ def main():
     if rival not in NATIVE:
         path = args.opponent_exe
         extra = []
-        if rival in ("ares", "vanguard"):
+        if rival in RUST_OPPONENTS:
             path = Path("runtime", rival, "target/release", rival + ("-bot.exe" if os.name == "nt" else "-bot"))
             rules, art = "ini/rulesmd.ini", "ini/artmd.ini"
-            extra = (["--rules", rules, "--art", art, "--match-info"] if rival == "ares"
+            extra = (["--rules", rules, "--art", art, "--match-info"] if rival == "buro"
                      else [rules, art, (maps / name).as_posix(), "0", str(args.seed)])
             for item in extra:
                 if item.startswith(("ini/", maps.as_posix() + "/")) and not Path(item).is_file():

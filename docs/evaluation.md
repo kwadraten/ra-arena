@@ -90,7 +90,7 @@ $$R_i' = R_i + \frac{K}{N-1}\sum_{j\ne i}(S_{ij}-E_{ij})$$
 
 1. 从[最小参赛模板](../examples/ladder/minimal-cpp-bot/)启动，在 `bots/ladder/<名>/` 维护你的源码；先读[进程协议](bot-protocol.md)。
 2. 按[参赛规范](cpp-submission.md)使用 C++20 工具链在开发环境编译到暂存目录。`bot.json` 的 `sides` 声明适用国家；配置未指定 `lineup[].side` 时，裁判使用该声明。
-3. **1v1 陪练基准**为 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera`，或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Ares 与 Vanguard 陪练（见 [Ares 说明](../sparring/rust/ares/README.md)、[Vanguard 说明](../sparring/rust/vanguard/README.md)）。注意经济差异：三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%）；Ares 与 Vanguard 没有经济加成。按第 2 节的天梯模式和对角点位逐图自测，手动指定 `--out` 时每局用新目录。
+3. **1v1 陪练基准**为 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera`，或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Buro 与 Vanguard 陪练（见 [Buro 说明](../sparring/rust/buro/README.md)、[Vanguard 说明](../sparring/rust/vanguard/README.md)）。注意经济差异：三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%）；Buro 与 Vanguard 没有经济加成。按第 2 节的天梯模式和对角点位逐图自测，手动指定 `--out` 时每局用新目录。
    - 本地开发调试阶段，也可自行配置其他内置 AI（如 `native-easy`）进行对练；可选的 [native-vera](../engines/vera/adaptive/README.md) 允许非对称战术训练，只用于开发，不参与排名。
-4. 在 `results.jsonl` 查看弃权、动作和产出，在 `standings.json` 查看结果。可用 `--trace own --trace-bot contestant` 看本席候选及回复；对战内置 AI、Ares、Vanguard 或其他选手提供的可信二进制时，公开非排名自测可在 `RaArena run` 加 `--review`，赛后查询[全图快照、指令和统计](agent-review.md)。公开自测回放可用 `ra-arena-vera verify --replay FILE` 验证。正式复测前，四图应能正常开局运营、交战且无 CPU 超限或协议弃权。
+4. 在 `results.jsonl` 查看弃权、动作和产出，在 `standings.json` 查看结果。可用 `--trace own --trace-bot contestant` 看本席候选及回复；对战内置 AI、Buro、Vanguard 或其他选手提供的可信二进制时，公开非排名自测可在 `RaArena run` 加 `--review`，赛后查询[全图快照、指令和统计](agent-review.md)。公开自测回放可用 `ra-arena-vera verify --replay FILE` 验证。正式复测前，四图应能正常开局运营、交战且无 CPU 超限或协议弃权。
 5. 完成后保存源码、必要的 `bot.json`、可选 `README.md` / `self-test-summary.md`。在最后一条回复的末行单独写「提交」或 `submission` 后结束会话。尚未完成时继续开发和自测。不要把构建产物、权重数据文件、日志、会话、回放、账号或凭据留在提交目录中。

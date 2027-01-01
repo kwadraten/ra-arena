@@ -1,11 +1,11 @@
 # 陪练部署与复现
 
-当前 1v1 陪练基准为 **VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI** 和主办方提供的 **Ares、Vanguard** 陪练。构建产物、日志和回放只保留本地：构建输出放 `runtime/`，对局输出放 `runs/`。
+当前 1v1 陪练基准为 **VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI** 和主办方提供的 **Buro、Vanguard** 陪练。构建产物、日志和回放只保留本地：构建输出放 `runtime/`，对局输出放 `runs/`。
 
 | 陪练 | 经济规则 |
 | --- | --- |
 | medium AI / brutal AI / Vera AI | 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%） |
-| Ares | 与选手相同，无经济加成 |
+| Buro | 与选手相同，无经济加成 |
 | Vanguard | 与选手相同，无经济加成 |
 
 ## VERA20K 0.5.0 内置 AI
@@ -24,26 +24,33 @@
 
 长期天梯用 `python tools/scrimmage.py ice native-brutal` 自测，四张公开图和对角出生点见[天梯配置](evaluation.md#2-长期天梯地图与出生点)。前述遭遇战 JSON 仅用于通用调试。
 
-## Ares
+## Buro
 
-Ares 是独立 Cargo 工作区中的可信 Rust 陪练，源码位于 [sparring/rust/ares](../sparring/rust/ares/README.md)。按 Ares 说明使用仓库指定的 Rust 1.98.0 构建：
+[Buro](../sparring/rust/buro/README.md) 是独立的 Rust 工作区。先在仓库根目录用 Rust 1.98.0 构建陪练和 VERA 主机，再用 .NET 8 构建裁判。
 
 ```bash
-cd sparring/rust/ares
-cargo fetch --locked
-cargo build --profile fast --locked --offline -p ares-bot
+(cd sparring/rust/buro && cargo build --release --locked -p buro-bot)
+cargo build --release --locked -p ra-arena-vera
+dotnet build dotnet/Arena -c Release
 ```
 
-构建产物默认写入 `runtime/ares/target/fast/ares-bot`（Windows 为 `ares-bot.exe`）。[第一个对局示例](../sparring/rust/ares/scenarios/first-match-win.json) 与 [等待示例](../sparring/rust/ares/scenarios/wait-win.json) 按 Windows 产物名指向 `ares-bot.exe`；在 Linux 运行时请把配置中的 `bots.ares.path` 改为 `../../../../runtime/ares/target/fast/ares-bot`。`kind: "exe"` 的可信陪练必须显式加 `--allow-exe-bots`，且仅用于不排名的本地自测（Linux 下 VERA 主机名无 `.exe`）：
+对战前将已授权的游戏数据放在 `runtime/yr`，或设置 `RA_ARENA_GAME_DIR`。本地自测还需准备 `ini/rulesmd.ini` 和 `ini/artmd.ini`。用已有的 C++ 选手，或从[最小模板](../examples/ladder/minimal-cpp-bot/)开始。
+
+```bash
+python3 tools/build-cpp-bot.py --bot examples/ladder/minimal-cpp-bot --out runtime/cpp-bots/contestant
+python3 tools/scrimmage.py egypt buro --enemy 2
+```
+
+脚本用 `runtime/buro/target/release/buro-bot`（Windows 上为 `buro-bot.exe`）启动 Buro，并传入规则、图像定义和对局信息。用 `--bot` 指定已有的 C++ 暂存目录。结果写入 `runs/`。Linux 下若没有配置 C++ 沙箱，仅对已审查的可信本地程序才可追加 `--allow-unsandboxed-cpp`。
+
+也可直接运行[对战示例](../sparring/rust/buro/scenarios/first-match-win.json)或[等待示例](../sparring/rust/buro/scenarios/wait-win.json)。这两个配置使用 Windows 路径，Linux 下将 `bots.buro.path` 末尾的 `.exe` 去掉。Buro 只作为非排名本地对局中的可信 `exe` 陪练，直接运行裁判时需加 `--allow-exe-bots`。
 
 ```bash
 dotnet run --project dotnet/Arena -c Release -- run \
-  --config sparring/rust/ares/scenarios/first-match-win.json \
+  --config sparring/rust/buro/scenarios/first-match-win.json \
   --game runtime/yr --vera-host target/release/ra-arena-vera \
-  --out runs/ares-first-match --allow-exe-bots
+  --out runs/buro-first-match --allow-exe-bots
 ```
-
-Ares 不进入 C++ 排名复测配置，也不使用 C++ staging。陪练与选手对练时，保留选手的 `kind: "cpp"` staging 与普通复测门控，只把 Ares 作为显式的可信 `exe` 对手加入本地非排名配置。
 
 ## Vanguard
 

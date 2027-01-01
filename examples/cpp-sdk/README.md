@@ -10,7 +10,7 @@
 开发者可在[对局配置](../../docs/matches.md#1v1-自测如何固定出生点)中修改双方的 `lineup[].waypoint`。对局中的 bot 只能使用裁判下发的本席观测，不能通过 SDK 选出生点或读取复盘。使用与裁判、引擎配套的 SDK，旧版环境可能缺少下文的观测字段。
 
 - `RaArena run` 加 `--trace own --trace-bot contestant` 可记录本席决策，名称与配置一致。
-- 公开非排名 VERA 自测对战内置 AI、Ares、Vanguard 或其他选手的可信二进制时，可加 `--review`。赛后运行 `RaArena review --run 输出目录 --round 1 --stats`，或用 `--time end` 查看终局全图。内置 AI 没有逐条指令记录。使用 `exe` 陪练时另加 `--allow-exe-bots`。用 `--orders --from 00:00 --to 02:00 --player p2` 查询第二席前两分钟已接纳的指令。详见[赛后复盘](../../docs/agent-review.md)。
+- 公开非排名 VERA 自测对战内置 AI、Buro、Vanguard 或其他选手的可信二进制时，可加 `--review`。赛后运行 `RaArena review --run 输出目录 --round 1 --stats`，或用 `--time end` 查看终局全图。内置 AI 没有逐条指令记录。使用 `exe` 陪练时另加 `--allow-exe-bots`。用 `--orders --from 00:00 --to 02:00 --player p2` 查询第二席前两分钟已接纳的指令。详见[赛后复盘](../../docs/agent-review.md)。
 
 快速查看对手开局可运行 `python examples/cpp-sdk/review.py --run runs/test1 --round 1 --player p2`。省略 `--player` 对照双方。工具仅在赛后读取并校验复盘快照，输出开局、生产或损失变化、队列变化和终局的 JSON 时间线。详见[采样含义](../../docs/agent-review.md#生产时间线)。
 
