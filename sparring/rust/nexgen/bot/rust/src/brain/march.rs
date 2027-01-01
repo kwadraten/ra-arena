@@ -236,6 +236,11 @@ pub(in crate::brain) struct Paths{
     fields:HashMap<(usize,i32,bool),Field>,blocked:Vec<bool>,revision:Vec<i32>,clock:u64,session:u64,ground:u64,
 }
 impl Paths{
+    // Only an exhausted Dijkstra frontier proves disconnection. A capped
+    // search or a field for a different first step cannot exclude a post.
+    fn complete_field(&self,seed:usize,kind:i32,subcell:bool)->Option<&Field>{
+        self.fields.get(&(seed,kind,subcell)).filter(|f|f.heap.is_empty()&&f.finished!=0)
+    }
     pub fn bind(&mut self,s:&Snap){
         self.areas.clear();
         let mut mask=s.obstacles().to_vec();mask.sort_unstable();mask.dedup();
@@ -295,6 +300,7 @@ fn nearest_indices(v:&View,o:&Object,goals:&HashSet<usize>,max:f64)->Option<(f64
     if let Some((d,p))=goals.iter().filter_map(|&j|field.settled(j).map(|d|(d,w.nav.cells[j]))).min_by_key(|&(d,p)|(d.to_bits(),p)){
         return (d<=max).then_some((d,p))
     }
+    if field.heap.is_empty(){return None}
     // Goal IDs are dense graph indices. Avoid hashing every settled cell
     // while advancing a distance field towards a new target.
     let targets=target_mask(w.nav.cells.len(),goals.iter().copied());
@@ -358,9 +364,16 @@ fn search_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&HashSet<Pos>,da
     if !start(v,o)||blocked.contains(&pos)||danger.iter().any(|&(p,r)|gap(from,p)>=r&&d(goal,p)+stop+0.5<r){return None}
     let origin=*w.nav.idx.get(&pos)? as usize;let kind=domain(v,o);let foot=infantry(v,o,kind);
     let remaining=|p| (d(goal,mid(p))-stop).max(0.);
-    if !approach&&ends.is_none()&&!has_stop_cell(goal,stop,|p|{
-        p==pos||(!blocked.contains(&p)&&allowed(v,p,kind))
-    }){return None}
+    if !approach&&ends.is_none()&&(0.0..=2.0).contains(&stop){
+        // A* can add constraints to the distance graph, but cannot cross
+        // a gap in it. Check every acceptable cell, including the rim.
+        let cache=v.paths.borrow();
+        let complete=cache.complete_field(origin,kind,foot);
+        if !has_stop_cell(goal,stop,|p|{
+            p==pos||(!blocked.contains(&p)&&allowed(v,p,kind)&&complete.is_none_or(|f|
+                f.settled(w.nav.idx[&p] as usize).is_some()))
+        }){return None}
+    }
     let targets=ends.map(|g|target_mask(w.nav.cells.len(),g.iter().filter_map(|p|w.nav.idx.get(p).map(|&i|i as usize))));
     // Use the navigation graph's existing indices for A* labels as well.
     // Mark the same building cells as the distance field. An infantryman
@@ -905,6 +918,37 @@ fn detour_zone_filter_preserves_boundaries_and_escape(){
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_complete_fields_prove_an_island_is_unreachable(){
+    let mut paths=Paths::default();
+    let key=(0,1,false);
+    let mut field=Field::start(257,0,(0,0));
+    field.heap.pop();
+    assert!(field.finish(0,0.));
+    assert!(field.improve(1,1.));
+    field.heap.push(Reverse((1f64.to_bits(),(1,0),1)));
+    paths.fields.insert(key,field);
+    assert!(paths.complete_field(0,1,false).is_none());
+    let field=paths.fields.get_mut(&key).unwrap();
+    field.heap.pop();
+    assert!(field.finish(1,1.));
+    assert!(paths.complete_field(0,1,true).is_none());
+    assert!(paths.complete_field(0,4,false).is_none());
+    assert!(paths.complete_field(1,1,false).is_none());
+    let full=paths.complete_field(0,1,false).unwrap();
+    assert_eq!(full.settled(1),Some(1.));
+    assert_eq!(full.settled(256),None);
+    let reachable=|p|match p{
+        (1,0)=>full.settled(1).is_some(),
+        (2,0)=>full.settled(256).is_some(),
+        _=>false,
+    };
+    assert!(!has_stop_cell((640.,128.),0.,reachable));
+    assert!(has_stop_cell((640.,128.),0.5,reachable));
+    assert!(has_stop_cell((512.,128.),0.,reachable));
 }
 
 #[cfg(test)]
