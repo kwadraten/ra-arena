@@ -1,6 +1,11 @@
-"""Integration test. Build RaArena, VERA and the Season 2 template, then pass --bot STAGED_DIR."""
+"""Integration test. Pass --bot STAGED_DIR after building RaArena, VERA and the Season 2 template.
+
+The raw exe seat takes a JSON v2 bot. Supply --opponent-exe or compile the
+repository's JSON fixture automatically with CXX.
+"""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,13 +18,26 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bot", type=Path, required=True)
+    parser.add_argument("--opponent-exe", type=Path, help="trusted JSON v2 executable")
+    parser.add_argument("--allow-unsandboxed-cpp", action="store_true", help="trusted Linux test builds only")
     parser.add_argument("--game", type=Path, default=ROOT / "runtime/yr")
     args = parser.parse_args()
     bot = args.bot.resolve()
-    exe = bot / ("bot.exe" if sys.platform == "win32" else "bot")
     base = [sys.executable, "tools/scrimmage.py", "battle", "--bot", bot,
             "--game", args.game.resolve(), "--enemy", "0", "--trace", "--frames", "320"]
+    if args.allow_unsandboxed_cpp:
+        base.append("--allow-unsandboxed-cpp")
     with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as tmp:
+        # Only the packaged C++ seat can request VIEW7. Exercise the raw
+        # executable path with a separate fixture that speaks JSON.
+        if args.opponent_exe:
+            exe = args.opponent_exe.resolve()
+        else:
+            exe = Path(tmp) / ("opponent.exe" if sys.platform == "win32" else "opponent")
+            compiler = os.environ.get("CXX", "clang++" if sys.platform == "win32" else "g++")
+            subprocess.run([compiler, "-std=c++20", "-O1", "-Iexamples/cpp-sdk",
+                            "tests/bots/json-opponent.cpp", "-o", exe], cwd=ROOT, check=True)
+
         def play(label, *options):
             path = Path(tmp) / label
             proc = subprocess.run([*base, "--out", path, "--waypoints", "1", "3", *options],
