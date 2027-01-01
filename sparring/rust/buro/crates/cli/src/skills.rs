@@ -14,10 +14,13 @@ mod crew;
 mod depot;
 mod field;
 mod quarantine;
+mod reactor;
 #[cfg(test)]
 mod tests;
 use care::parasite;
 pub(crate) use crew::open_seats;
+pub(crate) use depot::{INTAKE, casualty_loss};
+pub(crate) use field::near_priority_job;
 
 #[derive(Default)]
 pub struct Manager {
@@ -27,10 +30,10 @@ pub struct Manager {
     rides: BTreeMap<Actor, Ride>,
     healing: BTreeMap<Actor, care::Service>,
     bay: BTreeMap<Actor, depot::Job>,
+    reactor: reactor::Relief,
     risk: BTreeMap<Actor, Exposure>,
     spiders: Vec<Cell>,
     cool: BTreeMap<Actor, u32>,
-    last_spy: Option<(u32, &'static str)>,
 }
 struct Ride {
     rider: Actor,
@@ -96,6 +99,21 @@ fn pay_gain(turn: &Turn, p: Cell, weapon: Stats) -> i64 {
 }
 
 impl Manager {
+    pub(crate) fn commitments(&self, booked: &mut BTreeSet<Actor>) {
+        self.crew.commitments(booked);
+        for (&car, ride) in &self.rides {
+            booked.extend([car, ride.rider]);
+        }
+        if let Some(visit) = &self.field {
+            booked.extend(visit.actors());
+        }
+        for (&patient, service) in &self.healing {
+            booked.insert(patient);
+            booked.extend(service.medic);
+        }
+        booked.extend(self.bay.keys().copied());
+    }
+
     fn observe(&mut self, turn: &Turn, tasks: &mut Activity) {
         let w = turn.w;
         self.cool
@@ -186,15 +204,6 @@ impl Manager {
                         }
                     }
                 }
-            } else if let Some((start, category)) = self.last_spy
-                && w.frame > start
-                && w.frame - start <= 2400
-                && o.category == category
-                && s.veteran > 0
-                && s.trainable
-            {
-                tasks.events.push("ranked_arrival_after_spy");
-                self.last_spy = None;
             }
         }
         self.spiders = found;
@@ -262,7 +271,7 @@ impl Manager {
                 continue;
             }
             let carrier = turn.book.profile(u);
-            if carrier.seats <= 0 || !away_from_fire(turn, u.pos) {
+            if carrier.seats <= 0 || carrier.fortress() || !away_from_fire(turn, u.pos) {
                 continue;
             }
             let option = turn
@@ -511,9 +520,13 @@ impl Manager {
             }
         }
     }
+    /// Reconcile boarding receipts before production counts anti-air guns.
+    /// Fresh reservations still wait for the ordinary skills phase.
+    pub(crate) fn observe_crew(&mut self, turn: &Turn, tasks: &mut Activity) {
+        self.crew.observe(turn, tasks);
+    }
     pub fn plan<'a>(&mut self, turn: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         self.observe(turn, tasks);
-        self.crew.observe(turn, tasks);
         let available = turn.policy.knobs.on("field-repair");
         let borrow = available && self.field.is_none();
         if available && !borrow {
@@ -544,6 +557,7 @@ impl Manager {
     pub fn submitted(&mut self, turn: &Turn, orders: &[String], sent: &Dispatch) {
         self.cover.submitted(turn, orders);
         self.depot_submitted(turn.w.frame, sent);
+        self.reactor.submitted(turn.w.frame, sent);
         if let Some(m) = &mut self.field {
             m.submitted(turn, orders);
         }
@@ -571,26 +585,5 @@ impl Manager {
             }
         }
         self.service_submitted(turn, orders, sent);
-        for &u in &w.units {
-            if !turn.book.has_role(u.code, UnitRole::Spy) {
-                continue;
-            }
-            for a in w
-                .actions(u)
-                .filter(|a| a["kind"] == "infiltrate" && orders.iter().any(|s| a["id"] == *s))
-            {
-                if let Some(t) = w.targets.get(text(a, "target")) {
-                    let kind = turn.book.kind(t.code);
-                    let category = if kind == Kind::Barracks {
-                        "infantry"
-                    } else if kind == Kind::Factory {
-                        "vehicle"
-                    } else {
-                        continue;
-                    };
-                    self.last_spy = Some((w.frame, category));
-                }
-            }
-        }
     }
 }

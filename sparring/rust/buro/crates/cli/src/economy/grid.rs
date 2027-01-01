@@ -43,11 +43,54 @@ fn victim(shortage: i32, houses: &[(i32, i32, bool)]) -> Option<usize> {
         .map(|x| x.0)
 }
 
-fn plant<'w>(t: &Turn<'w, '_>) -> Option<&'w str> {
-    kind_codes(t.book, Kind::Power).into_iter().find(|c| {
-        t.w.offers
+pub(super) fn plant<'w>(t: &Turn<'w, '_>) -> Option<&'w str> {
+    kind_codes(t.book, Kind::Power)
+        .into_iter()
+        .filter(|c| {
+            t.w.offers
+                .iter()
+                .any(|o| o["kind"] == "produce" && text(o, "type") == *c)
+        })
+        .min_by_key(|c| {
+            let s = t.book.get(c, "building", 0, None);
+            if s.cost_known && s.price > 0 && s.power > 0 {
+                s.price
+            } else {
+                i32::MAX
+            }
+        })
+}
+
+/// Current that can safely go to discretionary technology. A gun in the
+/// parallel defence lane may finish before the radar. Never borrow from a
+/// power plant until the observed grid actually includes it.
+pub(super) fn guarded_slack(t: &Turn) -> Option<i32> {
+    let mut spare = t.w.surplus?;
+    let mut guarded = false;
+    for q in list(t.w.view, "production") {
+        if q["category"] == "defense" && matches!(text(q, "state"), "ready" | "building" | "paused")
+        {
+            let code = text(q, "type");
+            guarded |= t.book.facts(code).is_powered_defense;
+            spare = spare.saturating_add(t.book.get(code, "building", 0, None).power.min(0));
+        }
+    }
+    (guarded
+        || t.w
+            .bases
             .iter()
-            .any(|o| o["kind"] == "produce" && text(o, "type") == *c)
+            .any(|b| b.hp != Some(0) && t.book.facts(b.code).is_powered_defense))
+    .then_some(spare)
+}
+
+/// Only optional technology may be deferred here. Basic production and
+/// emergency recovery are evaluated by their own requests.
+pub(super) fn disconnects(t: &Turn, spare: Option<i32>, code: &str) -> bool {
+    spare.is_some_and(|s| {
+        matches!(t.book.kind(code), Kind::Radar | Kind::Lab) && {
+            let load = t.book.get(code, "building", 0, None).power;
+            load < 0 && s.saturating_add(load) < 0
+        }
     })
 }
 

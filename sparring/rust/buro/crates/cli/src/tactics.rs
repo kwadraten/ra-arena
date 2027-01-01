@@ -35,6 +35,23 @@ struct Mission {
     sent: Option<u32>,
     disguised: bool,
     intercept: bool,
+    approach: Option<crate::relay::Course>,
+}
+
+/// A walking engineer may already hold an explicit action on a live
+/// target when no map rules were supplied. Keep the check actor-specific
+/// both on selection and on renewal. Known multi-engineer limits win.
+fn may_enter(t: &Turn, u: Object, x: crate::strategic::Target, spy: bool) -> bool {
+    if spy {
+        return crate::infiltration::walk_in(t, u, x).is_some();
+    }
+    crate::raiders::enterable(t, x, false)
+        || x.stats.capturable
+            && t.book.entry_by_offer()
+            && x.object.hp != Some(0)
+            && t.w
+                .actions(u)
+                .any(|a| a["kind"] == "capture" && a["target"] == x.object.id)
 }
 
 impl Mission {
@@ -46,6 +63,7 @@ impl Mission {
 
     fn needs_contact(&self, t: &Turn) -> bool {
         self.intercept
+            || self.approach.is_some()
             || self.role == knowledge::DRONE_CODE
                 && t.policy.mode == crate::options::MatchMode::NavalWar
     }
@@ -121,7 +139,7 @@ impl Tactics {
         t: &Turn<'_, 'a>,
         a: &mut Activity,
         out: &mut Plan<'a>,
-        lift: Option<Cell>,
+        lift: Option<crate::airsea::outing::OilLift>,
     ) {
         let raid_at = t.policy.knobs.get(crate::params::P::EngineerRaidFrame);
         if raid_at > 0 && t.w.frame >= raid_at as u32 {
@@ -143,6 +161,13 @@ impl Tactics {
             let Some(m) = self.missions.get_mut(&turn.ids.id(*u)) else {
                 continue;
             };
+            if let Some(course) = &mut m.approach
+                && let Some(
+                    crate::execute::Issued::March(p, false) | crate::execute::Issued::Move(p),
+                ) = dispatch.get(&m.actor)
+            {
+                course.sent(u.pos, *p, w.frame);
+            }
             for a in w.actions(*u) {
                 if orders.iter().any(|id| a["id"] == *id) {
                     if a["kind"] == "disguise" {
@@ -161,6 +186,7 @@ impl Tactics {
         activity: &mut Activity,
         u: Object<'a>,
         out: &mut Plan<'a>,
+        roads: &crate::navigation::corridors::Network,
     ) {
         let w = turn.w;
         let map = turn.map;
@@ -278,30 +304,18 @@ impl Tactics {
                             ) * 2
                         };
                     } else if spy {
-                        if !enemy
-                            || t.category != "building"
-                            || !stats.spyable && !offered("infiltrate")
+                        if activity.assault_sites.contains(&t.pos)
+                            || activity.riders.contains_key(&id)
                         {
                             return None;
                         }
-                        if turn.book.kind(t.code) == Kind::Refinery {
-                            worth += if w.cash.unwrap_or(0) < 2200 {
-                                knowledge::target_value(TargetValue::SpyRefineryLowCash)
-                            } else {
-                                knowledge::target_value(TargetValue::SpyRefineryHighCash)
-                            };
-                        }
-                        if matches!(turn.book.kind(t.code), Kind::Factory | Kind::Barracks) {
-                            worth += knowledge::target_value(TargetValue::SpyProducerBonus);
-                        }
-                        if t.code == knowledge::SPY_EXCLUDED_CODE {
-                            return None;
-                        }
-                        if turn.book.kind(t.code) == Kind::Power && turn.intel.directive.attack() {
-                            worth += knowledge::target_value(TargetValue::SpyPowerAttackBonus);
-                        }
+                        worth = crate::infiltration::walk_in(turn, u, turn.intel.by_id(t.id)?)?;
                     } else {
-                        if !stats.capturable && !offered("capture") {
+                        if enemy
+                            && (!may_enter(turn, u, turn.intel.by_id(t.id)?, false)
+                                || !crate::raiders::exposed(turn, t.pos, false))
+                            || !stats.capturable && !offered("capture")
+                        {
                             return None;
                         }
                         if turn.policy.maritime()
@@ -457,6 +471,7 @@ impl Tactics {
                         sent: None,
                         disguised: false,
                         intercept: drone && t.category == "infantry",
+                        approach: (!drone && w.enemy(t.id)).then(Default::default),
                     },
                 );
             }
@@ -592,19 +607,71 @@ impl Tactics {
             return;
         }
         activity.occupied.insert(id);
+        let current = m.current(turn, u);
+        if let Some(ref mut course) = m.approach {
+            let Some(site) = current.and_then(|o| turn.intel.by_id(o.id)) else {
+                return;
+            };
+            // Do not withhold the army's fire for a passenger still
+            // travelling across the map.
+            if u.pos.d(m.destination) <= 144 {
+                activity.assault_sites.insert(m.destination);
+            }
+            if spy
+                && !m.disguised
+                && m.sent.is_none()
+                && let Some((a, _)) = crate::infiltration::disguise(turn, u, &m.owner)
+            {
+                out.push((239, Offered(a)));
+                return;
+            }
+            // A direct engineer control leaves the route to the
+            // engine for a live capture offer. Keep the same target
+            // safety checks and release conditions on every tick.
+            let direct = !spy
+                && turn.policy.entry == crate::options::Entry::Direct
+                && w.actions(u)
+                    .any(|a| a["kind"] == "capture" && a["target"] == site.object.id);
+            // An offer-only client cannot send a flanking move. It can
+            // still take its own current offer along a clear route.
+            let minimal = turn.book.entry_by_offer()
+                && !u.can("march")
+                && !w.actions(u).any(|o| o["kind"] == "move")
+                && !turn.intel.knowledge.avoid(u.pos, site.center())
+                && (spy || crate::raiders::exposed(turn, u.pos, false))
+                && may_enter(turn, u, site, spy);
+            let step = if direct || minimal {
+                crate::relay::Approach::Enter
+            } else {
+                course.on_foot(turn, u, site, roads)
+            };
+            match step {
+                crate::relay::Approach::Wait => {
+                    activity.events.push("entry_hold");
+                    if u.raw["moving"] == true && u.can("stop") {
+                        out.push((239, Stance(u, "stop")));
+                    }
+                    return;
+                }
+                crate::relay::Approach::Walk(p) => {
+                    if (w.frame % 64 < 16 || course.redirect(p))
+                        && !u.moving_to(p)
+                        && u.can("march")
+                    {
+                        out.push((171, Route(u, p, false)));
+                        activity.events.push("entry_flank");
+                    }
+                    return;
+                }
+                crate::relay::Approach::Enter => {}
+            }
+        }
         if m.sent
             .is_some_and(|t| w.frame - t < if drone { 64 } else { 192 })
         {
             return;
         }
-        if spy
-            && !m.disguised
-            && let Some(a) = w.actions(u).find(|a| a["kind"] == "disguise")
-        {
-            out.push((239, Offered(a)));
-            return;
-        }
-        if let Some(t) = m.current(turn, u) {
+        if let Some(t) = current {
             m.destination = t.pos;
             let kind = if drone {
                 "attack"
@@ -621,11 +688,21 @@ impl Tactics {
                 return;
             }
         }
-        if w.frame % 96 < 16 {
+        if m.approach.is_none() && w.frame % 96 < 16 {
             out.push((155, Route(u, m.destination, false)));
         }
     }
+    #[cfg(test)]
     pub fn plan<'a>(&mut self, turn: &Turn<'_, 'a>, activity: &mut Activity, out: &mut Plan<'a>) {
+        self.plan_with_roads(turn, activity, out, &Default::default());
+    }
+    pub fn plan_with_roads<'a>(
+        &mut self,
+        turn: &Turn<'_, 'a>,
+        activity: &mut Activity,
+        out: &mut Plan<'a>,
+        roads: &crate::navigation::corridors::Network,
+    ) {
         let w = turn.w;
         self.desk.borrow_mut().advance(w.frame);
         self.surveys.advance(turn, activity);
@@ -642,11 +719,34 @@ impl Tactics {
                 activity.verified += 1;
                 activity.events.push("capture_observed");
             }
-            let keep = m
-                .actor(turn)
-                .is_some_and(|o| !m.needs_contact(turn) || m.current(turn, o).is_some())
-                && !activity.occupied.contains(&m.actor)
-                && !acquired;
+            let available =
+                !activity.occupied.contains(&m.actor) && !activity.riders.contains_key(&m.actor);
+            let keep = available
+                && !acquired
+                && m.actor(turn).is_some_and(|o| {
+                    if m.approach.is_none() {
+                        return !m.needs_contact(turn) || m.current(turn, o).is_some();
+                    }
+                    let spy = turn.book.has_role(&m.role, UnitRole::Spy);
+                    !activity.assault_sites.contains(&m.destination)
+                        && m.current(turn, o)
+                            .and_then(|v| turn.intel.by_id(v.id))
+                            .is_some_and(|x| {
+                                x.enemy
+                                    && may_enter(turn, o, x, spy)
+                                    && (spy || crate::raiders::exposed(turn, x.center(), false))
+                            })
+                });
+            if !keep
+                && available
+                && m.approach.is_some()
+                && !acquired
+                && let Some(u) = m.actor(turn)
+                && u.can("stop")
+                && u.raw["moving"] == true
+            {
+                out.push((162, Stance(u, "stop")));
+            }
             if !keep {
                 self.desk.borrow_mut().release(m.actor, m.task);
                 if !confirmed {
@@ -664,11 +764,11 @@ impl Tactics {
             .objective
             .or(turn.intel.knowledge.stale_goal)
             .map(|p| (w.frame, p));
-        let raid_at = turn.policy.knobs.get(crate::params::P::EngineerRaidFrame);
-        let raid_on = raid_at > 0 && w.frame >= raid_at as u32;
         for &u in &w.units {
             let engineer = turn.book.has_role(u.code, UnitRole::Engineer);
-            if activity.occupied.contains(&turn.ids.id(u)) && !(raid_on && engineer) {
+            if activity.occupied.contains(&turn.ids.id(u))
+                || activity.riders.contains_key(&turn.ids.id(u))
+            {
                 continue;
             }
             if turn.policy.knobs.on("specials")
@@ -676,7 +776,7 @@ impl Tactics {
                     || turn.book.has_role(u.code, UnitRole::Spy)
                     || engineer)
             {
-                self.specialist(turn, activity, u, out);
+                self.specialist(turn, activity, u, out, roads);
             }
         }
     }

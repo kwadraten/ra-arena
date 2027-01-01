@@ -182,7 +182,7 @@ pub(super) fn assign(
         let eligible = |m: &&Member| {
             !a.occupied.contains(&m.id)
                 && !a.braced.contains(&m.id)
-                && !a.riders.contains_key(&m.id)
+                && !a.passenger_duty(m.id)
                 && !a.psychic.contains_key(&m.id)
                 && !a.breaking.contains(&m.id)
                 && m.u.hp.unwrap_or(100) > 35

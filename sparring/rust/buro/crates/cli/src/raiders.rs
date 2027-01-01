@@ -1,94 +1,48 @@
-//! The engine's own player sends his whole army out and leaves next to nothing
-//! at home. He builds no gun before frame 10,000 either. Four engineers in
-//! fast cars go around his column, and each of them takes a house: the yard,
-//! so that nothing is rebuilt, then the factories. A house sold on the spot
-//! pays half its price back, which covers the engineer and most of the car.
+//! An exposed base is a short window for a coordinated sortie. This module
+//! assigns the passengers and objectives. Relay owns the car, boarding,
+//! landing and capture receipts. Takeover alone evaluates acquired houses.
 use crate::{
     combat::{Activity, Turn},
     duck::gap,
-    economy::{conscripts, mechanical},
-    execute::{Intent, Plan},
-    knowledge::IFV_CODES,
+    execute::Plan,
     navigation::corridors::Network,
-    rules::Kind,
+    relay::ride::{Ride, Status},
+    rules::{Kind, Role},
     strategic::Target,
-    trek::{STRIDE, Trek, WALK},
     world::{Cell, Object, list, text},
 };
-use buro_strategy::garrison;
 use buro_tasks::Actor;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+mod brief;
+mod pickup;
+mod targets;
+pub(crate) use brief::{Brief, exposed};
+use brief::{car_type, vacant};
+pub(crate) use targets::enterable;
 
-/// Cars that leave together: for the yard, three factories and the barracks.
-/// A Soviet player trains conscripts from the first minute, and most of them
-/// are gone after frame 6,000. An Allied one has six men until his first tanks
-/// are ready, so three cars go there as early as they can.
-const TEAM: (usize, usize) = (5, 5);
-/// Frame by which the first party has left or the plan has failed. The
-/// engine's first column arrives soon after.
-const EARLY: u32 = 7_000;
-/// Another party leaves between these frames, after the first column is dead
-/// and before guns stand around his houses.
-const AGAIN: std::ops::Range<u32> = 9_500..14_000;
-/// Remembered guns around his seat that end the raids.
-const GUNS: usize = 2;
-/// Cells around the own seat in which a car still belongs to the garrison.
+const TEAM: usize = 5;
 const HOME: i32 = 30;
-/// Cells around his seat that count as his base.
 const BASE: i32 = 34;
-/// Cells between car and wall at which the man gets out.
-const DOOR: i32 = 2;
-/// Cells within which an enemy stops the purchases.
-const ALARM: i32 = 14;
-/// Riflemen that are enough until the party has left.
-const PICKET: usize = 4;
-/// Until this frame his first column decides the game. It costs about 10,000
-/// credits, and all of ours go into the guard.
-const SIEGE: u32 = 9_500;
-/// The guard: riflemen, pillboxes and tanks.
-/// Frame after which his crowd no longer matters: for purchases and at all.
-const CROWD: (u32, u32) = (9_000, 12_000);
-/// How sure the belief about the crowd has to be.
-const SURE: f64 = 0.75;
-/// Tanks that go for the crowd together.
-const STORM: usize = 10;
 const TANKS: &[&str] = &["MTNK", "HTNK", "LTNK"];
-/// The dog waits this many cells before his base until this frame, since an
-/// earlier look tells nothing.
-const LURK: (i32, u32) = (30, 3_850);
-/// Frames in which the first riflemen belong to the raid.
-const ESCORT: (u32, u32) = (900, 9_000);
-/// Cells around his seat in which they join the cars.
-const STORMING: i32 = 34;
-/// Frames in which the dog is trained.
-const DOG: std::ops::Range<u32> = 900..2_600;
-const GUARD: [(&str, usize, u8); 3] = [("E1", 16, 243), ("GAPILL", 3, 244), ("MTNK", 5, 242)];
 
 #[derive(Default)]
 pub struct Raiders {
-    /// Names of all engineers seen so far. A passenger is only a name.
-    names: BTreeSet<String>,
-    /// The frame in which the last party was told to go. Two equal cars that
-    /// touch cannot be told apart afterwards, so a car belongs to the party by
-    /// what it carries and where it is, and not by its number.
-    left: Option<u32>,
-    /// The way to his seat for the cars, the dog and the riflemen.
-    trek: Trek,
-    /// The raid has reached his base.
-    stormed: bool,
-    /// Houses taken so far.
-    taken: BTreeSet<String>,
-    /// The verdict about his opening. It stands once the party has left.
-    pub crowded: bool,
-    /// The dog that looks at his base.
-    dog: Option<String>,
-    /// The house each man was sent into, and when.
-    sent: BTreeMap<String, (String, u32)>,
-    /// His yard is taken, or nobody found it on his starting cell.
-    yard_done: bool,
+    jobs: Vec<Job>,
+    landed: Vec<Delivery>,
+    last: Option<u32>,
+    observed: Option<u32>,
+}
+struct Job {
+    spy: bool,
+    ride: Ride,
+    site: Cell,
+}
+struct Delivery {
+    id: Actor,
+    goal: Cell,
+    at: u32,
 }
 
-/// A house to take, or the starting cell while nobody has seen the yard.
 #[derive(Clone, Copy, Debug)]
 struct Goal<'a> {
     at: Cell,
@@ -97,245 +51,84 @@ struct Goal<'a> {
     id: &'a str,
 }
 
-/// Frames after which a man gets the same order again. Every new order makes
-/// him start over, and at a wall that is under fire he has no time for it.
-pub(crate) const REMIND: u32 = 128;
-/// What the house he is already on the way to is worth to a man on top.
-const STAY: i32 = 12;
-/// Frames after which an empty car that is still out belongs to the army.
-const RETURN: u32 = 4_500;
-/// Frames in which a party gets out of the gate.
-const GATE: u32 = 480;
-
-/// A free cell beside the wall. Nobody can drive into the house itself.
-fn door(t: &Turn, g: &Goal, from: Cell) -> Cell {
-    let cells = (-DOOR..g.shape.0 + DOOR)
-        .flat_map(|x| (-DOOR..g.shape.1 + DOOR).map(move |y| Cell(g.at.0 + x, g.at.1 + y)));
-    cells
-        .filter(|p| (1..=DOOR).contains(&gap(g.at, g.shape, *p)))
-        .filter(|p| t.map.walk(*p) && !t.map.obstruction(*p))
-        .min_by_key(|p| (p.d(from), *p))
-        .unwrap_or(g.at)
-}
-
 fn far(a: Cell, b: Cell, cells: i32) -> bool {
     a.d(b) > cells * cells
 }
 
-/// Whether such a raid pays in this match at all.
-fn suits(t: &Turn) -> bool {
-    t.policy.knobs.on("hollow-base")
-        && !crate::swarm::suits(t)
-        && !t.policy.maritime()
-        && (t.w.frame < EARLY || AGAIN.contains(&t.w.frame))
-        && mechanical(t)
-        && !mob(t)
-        && (guns(t) < GUNS || !conscripts(t) && t.w.frame < EARLY)
-}
-
-/// Whether his conscripts stay at home. No engineer gets through them, but no
-/// tank comes either. Our tanks then run over them before he has a factory.
-fn mob(t: &Turn) -> bool {
-    t.policy.crowded && t.w.frame <= CROWD.1
-}
-
-/// What our own eyes have found in his base.
-fn look(t: &Turn, at: Cell) -> garrison::Look {
-    let now = t.w.frame;
-    garrison::Look {
-        at: t.map.age(at, now).map(|age| now - age),
-        factories: (t.intel.knowledge.contacts.iter())
-            .filter(|c| c.fixed && !far(c.cell, at, BASE))
-            .filter(|c| t.book.kind(&c.code) == Kind::Factory)
-            .count(),
-        guns: guns(t),
+pub(crate) fn seat(t: &Turn) -> Option<Cell> {
+    let seen = t.intel.knowledge.primary().and_then(|p| p.capital);
+    if t.w.multiple_rivals() {
+        seen
+    } else {
+        seen.or(t.map.atlas.opposite)
     }
 }
 
-/// Whether this rifleman walks ahead of the cars.
-fn walks(t: &Turn, u: Object) -> bool {
-    crate::knowledge::BASIC_INFANTRY_CODES.contains(&u.code)
-        && (ESCORT.0..EARLY).contains(&t.w.frame)
-        && suits(t)
+fn operative(t: &Turn, u: Object) -> bool {
+    t.book.has_role(u.code, Role::Spy) && t.book.profile(u).spy && u.hp.is_some_and(|p| p >= 50)
 }
-
-/// Whether everything goes into tanks because of such a crowd.
-fn storm(t: &Turn) -> bool {
-    t.w.frame < CROWD.0 && t.w.count(TANKS) < STORM && mob(t)
+fn soldier(t: &Turn, u: Object) -> bool {
+    t.book.has_role(u.code, Role::Engineer)
+        && t.book.profile(u).engineer
+        && u.hp.is_some_and(|p| p >= 50)
 }
-
-pub(crate) fn seat(t: &Turn) -> Option<Cell> {
-    let seen = t.intel.knowledge.primary().and_then(|p| p.capital);
-    t.map.atlas.opposite.or(seen)
+fn objective(t: &Turn, e: Target, at: Cell) -> bool {
+    e.enemy
+        && e.stats.building
+        && enterable(t, e, false)
+        && !far(e.center(), at, BASE)
+        && matches!(
+            t.book.kind(e.object.code),
+            Kind::ConYard | Kind::Factory | Kind::Barracks | Kind::Refinery
+        )
 }
-
-/// Ground guns remembered around his seat.
-fn guns(t: &Turn) -> usize {
-    let Some(at) = seat(t) else { return 0 };
-    (t.intel.knowledge.contacts.iter())
-        .filter(|c| c.fixed && !far(c.cell, at, BASE))
-        .filter(|c| crate::outpost::fortify::ground_gun(t, &c.code))
-        .count()
-}
-
-pub(crate) fn man(t: &Turn, code: &str) -> bool {
-    t.book.get(code, "infantry", 0, None).engineer
-}
-
 /// What to buy next, given the men and cars at home and cars on their way.
 fn lacks(team: usize, men: usize, cars: usize, abroad: usize) -> (bool, bool) {
     let open = abroad == 0;
     (open && men < team, open && cars < team)
 }
 
-/// Cars of the next party. The first one goes for whatever is there. Later
-/// ones pay only for a yard, a factory or a barracks that somebody has seen.
-fn team(t: &Turn) -> usize {
-    let most = if conscripts(t) { TEAM.1 } else { TEAM.0 };
-    if t.w.frame < EARLY {
-        return most;
-    }
-    let Some(at) = seat(t) else { return 0 };
-    (t.intel.targets.iter())
-        .filter(|e| e.enemy && e.stats.building && !far(e.object.pos, at, BASE))
-        .filter(|e| {
-            let kind = t.book.kind(e.object.code);
-            matches!(kind, Kind::ConYard | Kind::Factory | Kind::Barracks)
-        })
-        .count()
-        .min(most)
-}
-
-fn shopping(t: &Turn) -> (bool, bool) {
-    let count = |k| t.w.count_codes(t.book.codes_of_kind(k));
-    if !suits(t) || count(Kind::Refinery) == 0 || count(Kind::Factory) == 0 {
-        return (false, false);
-    }
-    let home = |u: &&Object| !far(u.pos, t.w.home, HOME);
-    let cars = (t.w.units.iter()).filter(|u| IFV_CODES.contains(&u.code));
-    let full = |u: &&Object| t.w.loaded(**u);
-    let here = cars.clone().filter(home).count();
-    let men = (t.w.units.iter()).filter(|u| man(t, u.code) && home(u));
-    let men = men.count() + cars.clone().filter(home).filter(full).count();
-    let abroad = cars.filter(full).filter(|u| !home(u)).count();
-    lacks(team(t), men, here, abroad)
-}
-
-/// Whether this item completes the party. Its queue runs before everything
-/// but the first income.
+/// The budget protects priority defenders and basic income. At most
+/// one rider and one car can be nominated for vacant seats this step.
 pub(crate) fn urgent(t: &Turn, code: &str) -> bool {
-    if TANKS.contains(&code) {
-        return storm(t);
-    }
-    let (men, cars) = shopping(t);
-    cars && IFV_CODES.contains(&code) || men && man(t, code)
-}
-
-/// Everything the party still lacks, with the rank among other purchases.
-pub(crate) fn requests(t: &Turn) -> Vec<(u8, String)> {
-    let offers = (t.w.offers.iter())
-        .filter(|a| a["kind"] == "produce")
-        .map(|a| text(a, "type"));
-    let count = |k| t.w.count_codes(t.book.codes_of_kind(k));
-    if t.w.frame < EARLY && suits(t) && count(Kind::Refinery) > 0 && count(Kind::Factory) == 0 {
-        // Everything else waits for the cars, so the factory comes now.
-        let factory = offers.filter(|c| t.book.kind(c) == Kind::Factory);
-        return factory.map(|c| (245, c.to_owned())).collect();
-    }
-    let dogs = crate::knowledge::SCOUT_CODES;
-    if DOG.contains(&t.w.frame) && conscripts(t) && suits(t) && t.w.count(dogs) == 0 {
-        return (offers.filter(|c| dogs.contains(c)))
-            .map(|c| (247, c.to_owned()))
-            .collect();
-    }
-    if storm(t) {
-        let tanks = offers.filter(|c| TANKS.contains(c));
-        return tanks.map(|c| (246, c.to_owned())).collect();
-    }
-    if shopping(t) != (false, false) {
-        let party = offers.filter(|c| urgent(t, c));
-        return party.map(|c| (246, c.to_owned())).collect();
-    }
-    if !besieged(t) {
-        return vec![];
-    }
-    let rank = |c: &str| {
-        let post = GUARD.iter().find(|g| g.0 == c && t.w.count(&[c]) < g.1);
-        post.map(|g| (g.2, c.to_owned()))
-    };
-    offers.filter_map(rank).collect()
-}
-
-/// Whether the party is gone and his first column still has to come.
-pub(crate) fn besieged(t: &Turn) -> bool {
-    let factories = t.w.count_codes(t.book.codes_of_kind(Kind::Factory));
-    t.policy.knobs.on("hollow-base")
-        && !t.policy.maritime()
-        && mechanical(t)
-        && t.w.frame < SIEGE
-        && !mob(t)
-        && factories > 0
-        && shopping(t) == (false, false)
-}
-
-/// Whether this purchase waits until the first party is complete. Every
-/// credit of the opening counts.
-pub(crate) fn defers(t: &Turn, code: &str) -> bool {
-    let count = |k| t.w.count_codes(t.book.codes_of_kind(k));
-    if storm(t) {
-        let help = alarm(t) && GUARD.iter().any(|g| g.0 == code);
-        return !help && count(Kind::Factory) > 0 && !basic(t, code, count(Kind::Refinery));
-    }
-    if besieged(t) {
-        // Everything else comes when the column is dead.
-        let post = GUARD
-            .iter()
-            .any(|g| g.0 == code && t.w.count(&[code]) < g.1);
-        return !post
-            && match t.book.kind(code) {
-                Kind::Power | Kind::ConYard | Kind::Barracks => false,
-                Kind::Refinery => count(Kind::Refinery) > 0,
-                _ => !t.book.has_role(code, crate::rules::Role::Miner) || miners(t) > 0,
-            };
-    }
-    if t.w.frame >= EARLY || !suits(t) {
+    let plan = t.policy.raid;
+    if plan.hold {
         return false;
     }
-    let docks = count(Kind::Refinery);
-    let open = docks == 0 || count(Kind::Factory) == 0 || shopping(t) != (false, false);
-    // A scout at the gate is no reason to buy a second refinery.
-    let help = alarm(t) && GUARD.iter().any(|g| g.0 == code);
-    open && !help && !basic(t, code, docks)
+    plan.armor && TANKS.contains(&code)
+        || plan.wants.0 && t.book.has_role(code, Role::Engineer)
+        || plan.wants.1 && car_type(t, code) && !t.book.facts(code).open_top
 }
 
-/// Whether an armed enemy stands at the own seat.
-fn alarm(t: &Turn) -> bool {
-    (t.intel.targets.iter())
-        .filter(|e| e.enemy && !e.stats.building && e.stats.primary.base > 0)
-        .any(|e| !far(e.center(), t.w.home, ALARM))
-}
-
-fn miners(t: &Turn) -> usize {
-    let role = crate::rules::Role::Miner;
-    (t.w.units.iter())
-        .filter(|u| t.book.has_role(u.code, role))
-        .count()
-}
-
-/// What the opening needs besides the party.
-fn basic(t: &Turn, code: &str, docks: usize) -> bool {
-    match t.book.kind(code) {
-        Kind::Power | Kind::Factory | Kind::Barracks | Kind::ConYard => true,
-        Kind::Refinery => docks == 0,
-        _ => {
-            urgent(t, code)
-                || t.book.has_role(code, crate::rules::Role::Miner) && miners(t) == 0
-                || crate::knowledge::SCOUT_CODES.contains(&code)
-                    && t.w.count(crate::knowledge::SCOUT_CODES) == 0
-                || crate::knowledge::BASIC_INFANTRY_CODES.contains(&code)
-                    && t.w.count(crate::knowledge::BASIC_INFANTRY_CODES) < PICKET
-        }
+pub(crate) fn requests(t: &Turn) -> Vec<(u8, String)> {
+    let plan = t.policy.raid;
+    if !(plan.scout || plan.armor || plan.wants.0 || plan.wants.1) {
+        return vec![];
     }
+    let dogs = crate::knowledge::SCOUT_CODES;
+    let scout = plan.scout
+        && t.w.count(dogs) == 0
+        && !list(t.w.view, "production")
+            .iter()
+            .any(|q| dogs.contains(&text(q, "type")));
+    t.w.offers
+        .iter()
+        .filter(|v| v["kind"] == "produce")
+        .filter_map(|x| {
+            let c = text(x, "type");
+            if urgent(t, c) {
+                Some((241, c.to_owned()))
+            } else if scout && dogs.contains(&c) {
+                Some((229, c.to_owned()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn besieged(t: &Turn) -> bool {
+    t.policy.raid.hold
 }
 
 /// What the loss of a house means to him, in cells of way.
@@ -388,382 +181,293 @@ fn assign<'a>(from: &[Cell], goals: &[Goal<'a>]) -> Vec<Option<Goal<'a>>> {
     out
 }
 
+fn goals<'a>(t: &Turn<'_, 'a>, a: &Activity, at: Cell) -> Vec<Goal<'a>> {
+    let mut list: Vec<_> = t
+        .intel
+        .targets
+        .iter()
+        .copied()
+        .filter(|&e| {
+            objective(t, e, at)
+                && !a.assault_sites.contains(&e.center())
+                && exposed(t, e.center(), false)
+        })
+        .map(|e| Goal {
+            at: e.center(),
+            shape: e.stats.footprint,
+            kind: t.book.kind(e.object.code),
+            id: e.object.id,
+        })
+        .collect();
+    list.sort_by_key(|x| (x.at, x.id));
+    list
+}
+
 impl Raiders {
-    fn carries(&self, u: Object) -> bool {
-        IFV_CODES.contains(&u.code)
-            && (list(u.raw, "passengers").iter())
-                .filter_map(|p| p.as_str())
-                .any(|p| self.names.contains(p))
+    fn pair_up(&mut self, t: &Turn, a: &mut Activity, at: Cell, goals: &[Goal]) {
+        let brief = t.policy.raid;
+        if brief.crew == 0 || !self.jobs.is_empty() || !self.landed.is_empty() {
+            return;
+        }
+        let mut vehicles = vec![];
+        let mut passengers = vec![];
+        for (&id, &u) in &t.ids.units {
+            let selected = brief.pickup.map_or_else(
+                || !far(u.pos, t.w.home, HOME),
+                |(rider, car)| id == rider || id == car,
+            );
+            if !selected || a.occupied.contains(&id) || a.riders.contains_key(&id) {
+                continue;
+            }
+            if soldier(t, u) || brief.spy.is_some() && operative(t, u) {
+                passengers.push((id, u))
+            } else if vacant(t, u) {
+                vehicles.push((id, u))
+            }
+        }
+        passengers.sort_by_key(|(id, u)| (!operative(t, *u), u.pos.d(t.w.home), *id));
+        if brief.spy.is_some() && passengers.first().is_none_or(|&(_, u)| !operative(t, u)) {
+            // The purchase has its own queue and budget. Until a spy
+            // appears the AA screen continues to own its vehicles.
+            return;
+        }
+        let mut spy = false;
+        passengers.retain(|&(_, u)| !operative(t, u) || !std::mem::replace(&mut spy, true));
+        passengers.truncate(brief.crew);
+        vehicles.sort_by_key(|(id, v)| {
+            let near = passengers
+                .iter()
+                .filter(|(_, p)| t.book.profile(*v).may_board(&t.book.profile(*p)))
+                .map(|(_, p)| v.pos.d(p.pos))
+                .min()
+                .unwrap_or(i32::MAX);
+            (near, *id)
+        });
+        vehicles.truncate(brief.crew);
+        if passengers.is_empty() || vehicles.is_empty() {
+            // Protect only a partner that can be met, never every vehicle.
+            if brief.wants.0 || brief.wants.1 {
+                for (id, _) in passengers.into_iter().chain(vehicles) {
+                    a.occupied.insert(id);
+                }
+            }
+            return;
+        }
+        let costs: Vec<Vec<_>> = passengers
+            .iter()
+            .map(|(_, p)| {
+                vehicles
+                    .iter()
+                    .map(|(_, v)| {
+                        if t.book.profile(*v).may_board(&t.book.profile(*p)) {
+                            p.pos.d(v.pos)
+                        } else {
+                            i32::MAX
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let bindings: Vec<_> = pair(&costs)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, j)| {
+                let j = j?;
+                (costs[i][j] <= 24 * 24).then_some((passengers[i], vehicles[j]))
+            })
+            .collect();
+        let from = bindings
+            .iter()
+            .filter(|((_, p), _)| soldier(t, *p))
+            .map(|(_, (_, v))| v.pos)
+            .collect::<Vec<_>>();
+        let mut offers = assign(&from, goals);
+        if brief.mass
+            && !offers.is_empty()
+            && let Some(first) = brief.opening
+            && let Some(&preferred) = goals.iter().find(|g| g.at == first)
+            && !offers.iter().flatten().any(|g| g.at == first)
+        {
+            offers[0] = Some(preferred);
+        }
+        let mut assigned = offers.into_iter();
+        for ((actor, p), (car, v)) in bindings {
+            let spy = operative(t, p);
+            let site = if spy {
+                brief.spy.unwrap_or(at)
+            } else if brief.pickup.is_some() {
+                brief.opening.unwrap_or(at)
+            } else {
+                assigned
+                    .next()
+                    .flatten()
+                    .map_or(brief.opening.unwrap_or(at), |g| g.at)
+            };
+            if self.jobs.iter().any(|j| j.site == site) {
+                continue;
+            }
+            self.jobs.push(Job {
+                spy,
+                ride: Ride::new(t, car, actor, p.code, site, v.pos).dedicated(),
+                site,
+            });
+            a.opportunities += 1;
+            a.events
+                .push(if spy { "raid_spy_pair" } else { "raid_pair" });
+        }
+        if !self.jobs.is_empty() {
+            self.last = Some(t.w.frame)
+        }
+    }
+
+    fn on_foot(&mut self, t: &Turn, a: &mut Activity, goals: &[Goal]) {
+        let mut taken = BTreeSet::new();
+        self.landed.retain_mut(|guest| {
+            let Some(u) = t.ids.get(guest.id) else {
+                return false;
+            };
+            if t.w.frame.saturating_sub(guest.at) > 480
+                || !soldier(t, u)
+                || a.occupied.contains(&guest.id)
+                || a.riders.contains_key(&guest.id)
+                || t.w.bases.iter().any(|b| b.pos == guest.goal)
+            {
+                return false;
+            }
+            let chosen = goals
+                .iter()
+                .filter(|g| !taken.contains(&g.at) && gap(g.at, g.shape, u.pos) <= 8)
+                .min_by_key(|g| {
+                    (
+                        g.at != guest.goal,
+                        4 * gap(g.at, g.shape, u.pos) - worth(g.kind),
+                        g.at,
+                    )
+                });
+            let Some(g) = chosen else { return false };
+            guest.goal = g.at;
+            taken.insert(g.at);
+            a.raid_entries.push((guest.id, g.at));
+            a.occupied.insert(guest.id);
+            a.assault_sites.insert(g.at);
+            true
+        });
     }
 
     pub fn plan<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
         network: &Network,
-        tasks: &mut Activity,
+        a: &mut Activity,
         out: &mut Plan<'a>,
     ) {
-        let off = !t.policy.knobs.on("hollow-base") || crate::swarm::suits(t);
-        if off || t.policy.maritime() || !mechanical(t) {
-            return;
-        }
-        for u in t.w.units.iter().filter(|u| man(t, u.code)) {
-            self.names.insert(u.id.to_owned());
-        }
-        let Some(seat) = seat(t) else { return };
-        // Houses that our own men have taken say nothing about his plan.
-        if self.left.is_none() && conscripts(t) {
-            self.crowded = garrison::crowded(look(t, seat)) >= SURE;
-        }
-        if self.crowded {
-            tasks.events.push("raid_mob");
-        }
-        self.leave(t, tasks);
-        self.survey(t, network, seat);
-        self.sniff(t, seat, tasks, out);
-        self.board(t, tasks, out);
-        let goals = self.goals(t, seat);
-        self.drive(t, &goals, seat, tasks, out);
-        self.escort(t, seat, tasks, out);
-        self.take(t, &goals, seat, tasks, out);
-        self.sell(t, seat, tasks, out);
-    }
-
-    /// His houses, and the place where the yard has to be.
-    fn goals<'a>(&mut self, t: &Turn<'_, 'a>, seat: Cell) -> Vec<Goal<'a>> {
-        let mut goals: Vec<Goal> = (t.intel.targets.iter())
-            .filter(|e: &&Target| e.enemy && e.stats.building && e.stats.capturable)
-            .filter(|e| !far(e.object.pos, seat, BASE))
-            .map(|e| Goal {
-                at: e.object.pos,
-                shape: t.book.get(e.object.code, "building", 0, None).footprint,
-                kind: t.book.kind(e.object.code),
-                id: e.object.id,
-            })
-            .collect();
-        let known = goals.iter().any(|g| g.kind == Kind::ConYard);
-        let looked = t.w.units.iter().any(|u| !far(u.pos, seat, 4));
-        self.yard_done |= looked && !known;
-        if !known && !self.yard_done {
-            goals.push(Goal {
-                at: seat,
-                shape: (1, 1),
-                kind: Kind::ConYard,
-                id: "",
-            });
-        }
-        goals
-    }
-
-    /// Whether a loaded car is on its way, or still waits for the others.
-    fn away(&self, t: &Turn, u: Object) -> bool {
-        let gone = (self.left).is_some_and(|f| t.w.frame.saturating_sub(f) < GATE);
-        gone || far(u.pos, t.w.home, HOME)
-    }
-
-    /// Loaded cars wait for each other at home and then leave together. When
-    /// the time is up those who are ready go alone.
-    fn leave(&mut self, t: &Turn, tasks: &mut Activity) {
-        let waiting: Vec<Object> = (t.w.units.iter())
-            .filter(|u| self.carries(**u) && !self.away(t, **u))
-            .copied()
-            .collect();
-        let late = !suits(t) || t.w.frame + 256 >= EARLY && t.w.frame < EARLY;
-        let team = team(t);
-        if team > 0 && waiting.len() >= team || late && waiting.len() >= 2 {
-            self.left = Some(t.w.frame);
-            self.trek.restart();
-            tasks.events.push("raid_leaves");
-        }
-        for (&id, u) in &t.ids.units {
-            if waiting.iter().any(|w| w.id == u.id) {
-                tasks.occupied.insert(id);
-                tasks.daring.insert(id);
-            }
-        }
-    }
-
-    /// Looks for the way again. The lane that his column takes is avoided.
-    fn survey(&mut self, t: &Turn, network: &Network, seat: Cell) {
-        let party: Vec<Object> = (t.w.units.iter())
-            .filter(|u| {
-                self.carries(**u) && self.away(t, **u) || self.hound(t, **u) || walks(t, **u)
-            })
-            .copied()
-            .collect();
-        let foes: Vec<Cell> = (t.intel.targets.iter())
-            .filter(|e| e.enemy && !e.stats.building && e.stats.primary.base > 0)
-            .map(|e| e.center())
-            .filter(|p| far(*p, seat, BASE))
-            .collect();
-        (self.trek).survey(t, seat, &party, network.lanes.first(), &foes);
-    }
-
-    /// Whether this is the dog that has to look at his base.
-    fn hound(&self, t: &Turn, u: Object) -> bool {
-        crate::knowledge::SCOUT_CODES.contains(&u.code)
-            && t.w.frame < EARLY
-            && conscripts(t)
-            && self.dog.as_deref().is_none_or(|d| d == u.id)
-    }
-
-    /// The first dog runs to his base, waits outside and then looks around.
-    fn sniff<'a>(
-        &mut self,
-        t: &Turn<'_, 'a>,
-        seat: Cell,
-        tasks: &mut Activity,
-        out: &mut Plan<'a>,
-    ) {
-        if !t
-            .map
-            .age(seat, t.w.frame)
-            .is_none_or(|age| t.w.frame - age < LURK.1)
+        let now = t.w.frame;
+        if self
+            .observed
+            .replace(now)
+            .is_some_and(|f| now < f || now - f > 64)
         {
+            self.jobs.clear();
+            self.landed.clear();
+            self.last = None;
+        }
+        let brief = t.policy.raid;
+        if brief.armor {
+            a.events.push("raid_mob");
+        }
+        if brief.crew == 0 && self.jobs.is_empty() && self.landed.is_empty() {
             return;
         }
-        for (&id, &u) in &t.ids.units {
-            if !self.hound(t, u) || tasks.occupied.contains(&id) {
-                continue;
-            }
-            self.dog = Some(u.id.to_owned());
-            tasks.occupied.insert(id);
-            tasks.daring.insert(id);
-            let left = self.trek.left(u.pos, seat);
-            if left <= LURK.0 && t.w.frame < LURK.1 {
-                continue;
-            }
-            if let (_, Some(next)) = self.steer(t, u, seat, tasks) {
-                tasks.events.push("raid_dog");
-                out.push((231, Intent::Route(u, next, false)));
-            }
-        }
-    }
-
-    /// Every engineer at home takes the closest empty car.
-    fn board<'a>(&self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
-        if !suits(t) {
+        let Some(at) = seat(t)
+            .or_else(|| self.jobs.first().map(|j| j.site))
+            .or_else(|| self.landed.first().map(|d| d.goal))
+        else {
             return;
-        }
-        let home = |u: &Object| !far(u.pos, t.w.home, HOME);
-        let mut men: Vec<(Actor, Object)> = (t.ids.units.iter())
-            .filter(|(id, u)| man(t, u.code) && home(u) && !tasks.occupied.contains(id))
-            .map(|(&id, &u)| (id, u))
-            .collect();
-        for (&id, &car) in &t.ids.units {
-            if !IFV_CODES.contains(&car.code) || !home(&car) || t.w.loaded(car) {
-                continue;
+        };
+        let targets = goals(t, a, at);
+        self.pair_up(t, a, at, &targets);
+        let mut routes = Vec::with_capacity(self.jobs.len());
+        self.jobs.retain_mut(|job| {
+            let car = job.ride.driver();
+            if a.occupied.contains(&car) || !job.ride.available(t, a) {
+                a.events.push("raid_preempted");
+                return false;
             }
-            // Nobody else sends it away while its man is still in training.
-            tasks.occupied.insert(id);
-            tasks.daring.insert(id);
-            let next = (men.iter().enumerate())
-                .min_by_key(|(_, (_, u))| u.pos.d(car.pos))
-                .map(|(i, _)| i);
-            let Some(i) = next else { continue };
-            let (who, u) = men.swap_remove(i);
-            tasks.occupied.insert(who);
-            tasks.daring.insert(who);
-            let offer = (t.w.actions(u)).find(|a| a["kind"] == "board" && a["target"] == car.id);
-            if let Some(a) = offer {
-                if t.w.frame % STRIDE < 32 {
-                    tasks.events.push("raid_board");
-                    out.push((236, Intent::Offered(a)));
+            let Some(v) = t.ids.get(car) else {
+                return false;
+            };
+            let from = v.pos;
+            if job.spy {
+                a.raid_rest = true;
+            }
+            let target = if job.spy {
+                targets::spy_target(t, a, at, from, t.book.profile(v).speed, Some(job.site))
+                    .map(|(p, _)| p)
+            } else {
+                targets::capture(t, a, &targets, v, job.site)
+            };
+            if let Some(site) = target {
+                if job.site != site && !job.ride.unloading() {
+                    a.events.push("raid_retarget");
+                    job.site = site;
                 }
-            } else if t.w.frame % STRIDE < 16 {
-                out.push((230, Intent::Route(u, car.pos, false)));
+                a.assault_sites.insert(job.site);
+            } else if a.assault_sites.contains(&job.site)
+                || t.map.visible(job.site)
+                || !far(from, job.site, 12)
+            {
+                if !job.ride.loaded(t) {
+                    return false;
+                }
+                // A rejected destination must not become a direct unload
+                // just because the vehicle is already next to it.
+                job.ride.pause(t);
             }
-        }
-        for (id, _) in men {
-            tasks.occupied.insert(id);
-            tasks.daring.insert(id);
-        }
+            if brief.hold && !far(from, t.w.home, 16) {
+                if !job.ride.loaded(t) {
+                    return false;
+                }
+                job.ride.abort();
+            }
+            if let Some(p) = job.ride.guide(t, job.site, network, &routes) {
+                routes.push(p);
+            }
+            match job.ride.advance(t, a, out, Some(job.site), false) {
+                Status::Working => true,
+                Status::Passenger(id) if job.spy => {
+                    a.spy_entry = Some((id, job.site));
+                    a.events.push("raid_spy_drop");
+                    false
+                }
+                Status::Passenger(id) => {
+                    self.landed.push(Delivery {
+                        id,
+                        goal: job.site,
+                        at: now,
+                    });
+                    a.events.push("raid_drop");
+                    false
+                }
+                Status::Failed => {
+                    a.events.push("raid_interrupted");
+                    a.interrupted += 1;
+                    false
+                }
+            }
+        });
+        self.on_foot(t, a, &targets);
     }
-
-    fn steer(
+    pub fn submitted(
         &mut self,
         t: &Turn,
-        u: Object,
-        to: Cell,
-        tasks: &mut Activity,
-    ) -> (u32, Option<Cell>) {
-        let step = self.trek.step(t, u, to);
-        if step.snag {
-            tasks.events.push("raid_snag");
-        }
-        (step.stood, step.order)
-    }
-
-    /// The first riflemen walk ahead, since a car is faster than a man. They
-    /// wait outside his base and go in with the cars, so his guards have more
-    /// to shoot at than a few engineers.
-    fn escort<'a>(
-        &mut self,
-        t: &Turn<'_, 'a>,
-        seat: Cell,
-        tasks: &mut Activity,
-        out: &mut Plan<'a>,
+        orders: &[String],
+        sent: &crate::execute::Dispatch,
+        a: &mut Activity,
     ) {
-        let now = t.w.frame;
-        let near = |u: Object| !far(u.pos, seat, STORMING);
-        let raid = (t.w.units.iter()).any(|u| {
-            (self.carries(*u) || man(t, u.code)) && near(*u) && far(u.pos, t.w.home, HOME)
-        });
-        self.stormed |= raid;
-        if !(ESCORT.0..ESCORT.1).contains(&now) || !self.stormed && !suits(t) {
-            return;
-        }
-        for (&id, &u) in &t.ids.units {
-            if !crate::knowledge::BASIC_INFANTRY_CODES.contains(&u.code)
-                || tasks.occupied.contains(&id)
-                || now > EARLY && !near(u)
-            {
-                continue;
-            }
-            tasks.occupied.insert(id);
-            tasks.daring.insert(id);
-            if self.stormed && near(u) {
-                if now % STRIDE < 16 {
-                    tasks.events.push("raid_escort");
-                    out.push((232, Intent::Route(u, seat, true)));
-                }
-                continue;
-            }
-            let left = self.trek.left(u.pos, seat);
-            if left <= LURK.0 && !self.stormed {
-                continue;
-            }
-            if let (_, Some(next)) = self.steer(t, u, seat, tasks) {
-                out.push((231, Intent::Route(u, next, false)));
-            }
+        for job in &mut self.jobs {
+            job.ride.submitted(t, orders, sent, a);
         }
     }
-
-    fn drive<'a>(
-        &mut self,
-        t: &Turn<'_, 'a>,
-        goals: &[Goal],
-        seat: Cell,
-        tasks: &mut Activity,
-        out: &mut Plan<'a>,
-    ) {
-        let now = t.w.frame;
-        let (mut full, mut empty) = (vec![], vec![]);
-        for (&id, &u) in &t.ids.units {
-            if self.carries(u) && self.away(t, u) {
-                full.push((id, u));
-            } else if IFV_CODES.contains(&u.code)
-                && !t.w.loaded(u)
-                && far(u.pos, t.w.home, HOME)
-                && self
-                    .left
-                    .is_some_and(|f| t.w.frame.saturating_sub(f) < RETURN)
-            {
-                empty.push((id, u));
-            }
-        }
-        // The empty ones come back for the next man.
-        for (id, u) in empty {
-            tasks.occupied.insert(id);
-            tasks.daring.insert(id);
-            if now % STRIDE < 16 {
-                out.push((190, Intent::Route(u, t.w.home, false)));
-            }
-        }
-        full.sort_by_key(|x| x.1.id);
-        let places: Vec<Cell> = full.iter().map(|x| x.1.pos).collect();
-        for ((id, u), goal) in full.into_iter().zip(assign(&places, goals)) {
-            tasks.occupied.insert(id);
-            tasks.daring.insert(id);
-            let to = goal.as_ref().map_or(seat, |g| door(t, g, u.pos));
-            let near = goal.is_some_and(|g| gap(g.at, g.shape, u.pos) <= DOOR);
-            let (stood, next) = self.steer(t, u, to, tasks);
-            let dying = u.hp.is_some_and(|h| h < 45) || stood >= WALK;
-            if (near || dying && !far(u.pos, to, 14))
-                && let Some(a) = t.w.actions(u).find(|a| a["kind"] == "unload")
-            {
-                tasks.events.push("raid_drop");
-                out.push((248, Intent::Offered(a)));
-                continue;
-            }
-            if let Some(next) = next {
-                tasks.events.push("raid_drive");
-                out.push((246, Intent::Route(u, next, false)));
-            }
-        }
-    }
-
-    /// The men in his base walk into the houses.
-    fn take<'a>(
-        &mut self,
-        t: &Turn<'_, 'a>,
-        goals: &[Goal],
-        seat: Cell,
-        tasks: &mut Activity,
-        out: &mut Plan<'a>,
-    ) {
-        let mut men: Vec<(Actor, Object)> = (t.ids.units.iter())
-            .filter(|(_, u)| man(t, u.code) && !far(u.pos, seat, BASE))
-            .filter(|(_, u)| far(u.pos, t.w.home, HOME))
-            .map(|(&id, &u)| (id, u))
-            .collect();
-        men.sort_by_key(|x| x.1.id);
-        let seen: Vec<Goal> = goals.iter().filter(|g| !g.id.is_empty()).copied().collect();
-        let kept = |u: &Object, g: &Goal| self.sent.get(u.id).is_some_and(|(id, _)| id == g.id);
-        let places: Vec<Vec<i32>> = (men.iter())
-            .map(|(_, u)| {
-                let price = |g: &Goal| {
-                    let bonus = worth(g.kind) + if kept(u, g) { STAY } else { 0 };
-                    4 * gap(g.at, g.shape, u.pos) - bonus
-                };
-                seen.iter().map(price).collect()
-            })
-            .collect();
-        for ((id, u), goal) in men.into_iter().zip(pair(&places)) {
-            tasks.occupied.insert(id);
-            tasks.daring.insert(id);
-            let Some(g) = goal.map(|i| seen[i]) else {
-                continue;
-            };
-            let order =
-                (t.w.actions(u)).find(|a| a["kind"] == "capture" && text(a, "target") == g.id);
-            if let Some(a) = order {
-                let now = t.w.frame;
-                let last = self.sent.get(u.id);
-                if last.is_some_and(|(id, at)| id == g.id && now.saturating_sub(*at) < REMIND) {
-                    continue;
-                }
-                self.sent.insert(u.id.to_owned(), (g.id.to_owned(), now));
-                tasks.events.push("raid_take");
-                out.push((249, Intent::Offered(a)));
-            } else if t.w.frame % STRIDE < 16 {
-                out.push((246, Intent::Route(u, g.at, false)));
-            }
-        }
-    }
-
-    /// Nobody holds a house in his base. Sold, it is gone for good.
-    fn sell<'a>(&mut self, t: &Turn<'_, 'a>, seat: Cell, tasks: &mut Activity, out: &mut Plan<'a>) {
-        if self.left.is_none() {
-            return;
-        }
-        for b in loot(t, seat) {
-            if self.taken.insert(b.id.to_owned()) {
-                tasks.events.push("raid_taken");
-            }
-            if let Some(a) = t.w.actions(b).find(|a| a["kind"] == "sell") {
-                tasks.events.push("raid_sale");
-                out.push((254, Intent::Offered(a)));
-            }
-        }
-    }
-}
-
-/// Our houses in his base. All of them were his.
-pub(crate) fn loot<'a>(t: &Turn<'_, 'a>, seat: Cell) -> Vec<Object<'a>> {
-    (t.w.bases.iter().copied())
-        .filter(|b| !far(b.pos, seat, BASE) && far(b.pos, t.w.home, HOME))
-        .collect()
 }
 
 #[cfg(test)]

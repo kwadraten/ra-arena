@@ -30,6 +30,39 @@ fn sites(value: i64) -> usize {
     (((value + SHARE - 1) / SHARE).max(1) as usize).min(MOST)
 }
 
+pub(super) const MOBILE: &[&str] = &["FV", "HTK", "YTNK"];
+
+/// A damaged hull or a gunner who has replaced the missiles can hide a
+/// missing interceptor. Discount at most one hull at the normal quota.
+/// A replacement counts as soon as ordered, including its trip to the post.
+pub(super) fn relief(t: &Turn, a: &Activity, p: &Production, air: bool, wanted: usize) -> bool {
+    if wanted == 0 || t.w.count(MOBILE) != wanted {
+        return false;
+    }
+    if !air {
+        let op = &t.intel.directive.operation;
+        if !t.w.units.iter().any(|&u| {
+            u.occupants().is_some_and(|n| n > 0)
+                && op.advancing_with_column(u)
+                && t.book.profile(u).fortress()
+        }) {
+            return false;
+        }
+    }
+    !MOBILE.iter().any(|c| p.requested(c))
+        && !list(t.w.view, "production")
+            .iter()
+            .any(|q| MOBILE.contains(&text(q, "type")))
+        && t.ids.units.iter().any(|(&id, &u)| {
+            MOBILE.contains(&u.code)
+                && (u.hp.is_some_and(|hp| hp < 30)
+                    || u.occupants() == Some(1)
+                        && a.riders.contains_key(&id)
+                        && crate::valuation::range_cells(t.book.profile(u), true) > 0
+                        && crate::valuation::range_cells(a.unit_profile(t, id, u), true) == 0)
+        })
+}
+
 /// Sites that shoot at aircraft.
 const SITES: [&str; 3] = ["NASAM", "NAFLAK", "YAGGUN"];
 /// Hit points of an aircraft that no soldier brings down before it drops bombs.
@@ -149,9 +182,93 @@ pub(super) fn urgent(t: &Turn, code: &str) -> bool {
     (SITES.contains(&code) || t.book.kind(code) == Kind::Power && dark(t)) && missing(t) > 0
 }
 
+pub(super) enum Saving {
+    /// The ledger may reserve cash for this offer.
+    Site,
+    /// Only defer ground tanks. Mobile interceptors and ships remain eligible.
+    Pair,
+}
+
+/// A nearby naval screen can justify saving for the first gun once the
+/// production clock has run down. A ferry alone cannot. The second gun
+/// needs a real launcher and a short, credible path to the full price.
+pub(super) fn save_for_site(
+    t: &Turn,
+    code: &str,
+    shortfall: i32,
+    production: &Production,
+    oil: i64,
+) -> Option<Saving> {
+    if !SITES.contains(&code)
+        || t.w.surplus.is_none_or(|slack| {
+            slack.saturating_add(t.book.get(code, "building", 0, None).power) < 0
+        })
+        || list(t.w.view, "production")
+            .iter()
+            .any(|q| q["category"] == "defense")
+    {
+        return None;
+    }
+    let frames = production.ready_in(t, code, "defense")?;
+    let standing = t.w.count(&SITES);
+    let siege = sieges(t) > 0;
+    if standing == 1 && siege {
+        let active = t.w.bases.iter().any(|b| {
+            SITES.contains(&b.code)
+                && b.hp != Some(0)
+                && b.raw["online"] != false
+                && b.raw["underConstruction"] != true
+        });
+        if !active {
+            return None;
+        }
+        if shortfall <= 0 {
+            return Some(Saving::Site);
+        }
+        // Do not count a future deposit as cash. Only compare the wait
+        // with one build cycle, and give up on a visible incoming salvo.
+        let horizon = crate::macro_budget::HORIZON;
+        let possible = oil.saturating_mul(i64::from(frames).min(horizon)) / horizon;
+        return (possible >= i64::from(shortfall)
+            && !t.intel.targets.iter().any(|e| {
+                e.enemy
+                    && e.object.hp != Some(0)
+                    && crate::knowledge::PROJECTILE_CODES.contains(&e.object.code)
+            }))
+        .then_some(Saving::Pair);
+    }
+    if standing > 0 {
+        return None;
+    }
+    if siege {
+        return (shortfall <= 0).then_some(Saving::Site);
+    }
+    (foreseen(t)
+        && t.intel.targets.iter().any(|e| {
+            e.enemy
+                && e.object.hp != Some(0)
+                && crate::knowledge::SEA_SCREEN_CODES.contains(&e.object.code)
+                && e.center().d(t.w.home) <= 22 * 22
+        }))
+    .then_some(Saving::Site)
+}
+
 /// Whether a finished site goes up at once.
 pub(crate) fn awaited(t: &Turn, code: &str) -> bool {
     t.policy.knobs.on("sea-roof") && SITES.contains(&code) && missing(t) > 0
+}
+
+fn offer(t: &Turn, p: &Production, fits: impl Fn(&str) -> bool) -> Option<String> {
+    (t.w.offers.iter())
+        .filter(|x| x["kind"] == "produce")
+        .map(|x| text(x, "type"))
+        .filter(|c| fits(c) && !p.requested(c))
+        .min_by_key(|c| (t.book.get(c, "building", 0, None).price, *c))
+        .map(str::to_owned)
+}
+
+fn next_site(t: &Turn, p: &Production) -> Option<String> {
+    offer(t, p, |c| SITES.contains(&c))
 }
 
 /// What to order against them.
@@ -159,16 +276,8 @@ pub(super) fn requests(t: &Turn, p: &Production) -> Vec<(u8, String)> {
     if missing(t) == 0 {
         return Vec::new();
     }
-    let offer = |fits: &dyn Fn(&str) -> bool| {
-        (t.w.offers.iter())
-            .filter(|x| x["kind"] == "produce")
-            .map(|x| text(x, "type"))
-            .filter(|c| fits(c) && !p.requested(c))
-            .min_by_key(|c| (t.book.get(c, "building", 0, None).price, *c))
-            .map(str::to_owned)
-    };
-    let site = offer(&|c| SITES.contains(&c)).map(|c| (245, c));
-    let plant = offer(&|c| dark(t) && t.book.kind(c) == Kind::Power).map(|c| (246, c));
+    let site = next_site(t, p).map(|c| (245, c));
+    let plant = offer(t, p, |c| dark(t) && t.book.kind(c) == Kind::Power).map(|c| (246, c));
     plant.into_iter().chain(site).collect()
 }
 
@@ -204,6 +313,21 @@ pub(super) fn clear_slip<'a>(
         || production_count(gun) != 1
         || p.reordered_defense(code)
         || lane().any(|q| q["state"] == "queued" && text(q, "type") == code)
+    {
+        return;
+    }
+    // While infantry are at the gate, finish a needed gun before
+    // buying redundant cover or waiting for an unfunded replacement.
+    // A first usable missile site can still preempt a partial gun.
+    if a.assessment.pickets(t).hold_gun(t, code)
+        && (standing > 0
+            || !next_site(t, p).is_some_and(|c| {
+                let s = t.book.get(&c, "building", 0, None);
+                s.cost_known
+                    && s.price > 0
+                    && t.w.cash.is_some_and(|n| n >= s.price)
+                    && t.w.surplus.is_some_and(|n| n.saturating_add(s.power) >= 0)
+            }))
     {
         return;
     }
@@ -262,11 +386,22 @@ mod tests {
         power: i32,
         options: &[&str],
     ) -> (Vec<String>, bool) {
+        inspect(code, ago, sites, power, options, |_| {})
+    }
+
+    fn inspect(
+        code: &str,
+        ago: u32,
+        sites: usize,
+        power: i32,
+        options: &[&str],
+        change: impl Fn(&mut serde_json::Value),
+    ) -> (Vec<String>, bool) {
         let book = crate::rules::tests::compile(
             "[VehicleTypes]\n1=ZEP\n2=DRED\n3=DEST\n[DRED]\nCost=2000\nStrength=800\nNaval=yes\n[DEST]\nCost=1000\nStrength=600\nNaval=yes\n[ZEP]\nCost=2000\nStrength=2000\nArmor=medium\nSpeed=5\nPrimary=Bomb\nBalloonHover=yes\nConsideredAircraft=yes\n\
-             [InfantryTypes]\n1=JUMPJET\n[JUMPJET]\nCost=600\nStrength=125\nPrimary=Bomb\nJumpJet=yes\nConsideredAircraft=yes\n\
+             [InfantryTypes]\n1=JUMPJET\n2=E2\n[E2]\nCost=100\nStrength=125\nSpeed=4\nPrimary=Rifle\n[Rifle]\nDamage=15\nROF=20\nRange=4\nWarhead=HE\n[JUMPJET]\nCost=600\nStrength=125\nPrimary=Bomb\nJumpJet=yes\nConsideredAircraft=yes\n\
              [Bomb]\nDamage=250\nROF=50\nRange=2\nWarhead=HE\n[HE]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
-             [BuildingTypes]\n1=GACNST\n2=NASAM\n3=GAPOWR\n4=GTGCAN\n[GACNST]\nConstructionYard=yes\n[NASAM]\nCost=1000\nIsBaseDefense=yes\n\
+             [BuildingTypes]\n1=GACNST\n2=NASAM\n3=GAPOWR\n4=GTGCAN\n5=GAPILL\n[GAPILL]\nCost=500\nIsBaseDefense=yes\nStrength=400\nPrimary=Rifle\n[GACNST]\nConstructionYard=yes\n[NASAM]\nCost=1000\nPower=-50\nIsBaseDefense=yes\n\
              [GAPOWR]\nCost=800\nPower=200\n[GTGCAN]\nCost=2000\nIsBaseDefense=yes",
         );
         let category = if code == "JUMPJET" {
@@ -297,7 +432,8 @@ mod tests {
         let mut memory = crate::memory::Memory::default();
         let mut result = (Vec::new(), false);
         for (frame, enemies) in [(9_600, foe), (9_600 + ago, serde_json::json!([]))] {
-            let v = view(frame, enemies);
+            let mut v = view(frame, enemies);
+            change(&mut v);
             let w = World::read(&v).unwrap();
             let mut map = crate::geography::Geography::default();
             map.update(&w);
@@ -319,6 +455,31 @@ mod tests {
             result = (orders.into_iter().map(|x| x.1).collect(), !out.is_empty());
         }
         result
+    }
+
+    #[test]
+    fn a_mixed_assault_only_trades_a_needed_gun_for_first_usable_cover() {
+        use serde_json::json;
+        for (sites, power, cash, n, stop) in [
+            (0, 300, 1200, 16, true),
+            (0, 100, 1200, 16, false),
+            (0, 300, 50, 16, false),
+            (1, 300, 1200, 16, false),
+            (1, 300, 1200, 2, true),
+        ] {
+            let result = inspect("ZEP", 160, sites, power, &[], |v| {
+                v["production"][0]["type"] = json!("GAPILL");
+                v["actions"][2]["type"] = json!("GAPILL");
+                v["economy"]["credits"] = json!(cash);
+                v["enemies"].as_array_mut().unwrap().extend((0..n).map(|i|{
+                    json!({"id":format!("r{i}"),"owner":"red","type":"E2","category":"infantry","x":28+i%4,"y":20+i/4,"health":100})
+                }));
+            });
+            assert_eq!(
+                result.1, stop,
+                "sites={sites} power={power} cash={cash} infantry={n}"
+            );
+        }
     }
 
     #[test]
@@ -422,5 +583,86 @@ mod tests {
         assert_eq!(step(&view, true), stop);
         view["production"] = json!([]);
         assert!(step(&view, true).1.is_empty());
+    }
+
+    #[test]
+    fn a_missing_screen_gun_can_replace_one_hull_but_never_a_pending_delivery() {
+        use crate::{
+            geography::Geography, rules::tests::compile, strategic::Intel, tracking::Registry,
+        };
+        use serde_json::json;
+        let book = compile(
+            "[VehicleTypes]\n4=BFRT\n[BFRT]\nOpenTopped=yes\nOmniCrusher=yes\nPassengers=5\nSpeed=4\nStrength=600\nPrimary=Gun\n\
+            [FV]\nStrength=200\nCost=600\nPrimary=Flak\nWeapon1=Flak\nWeapon2=Gun\nSpeed=10\n\
+            [Flak]\nWarhead=WH\n[InfantryTypes]\n3=GGI\n[GGI]\nIFVMode=0",
+        );
+        let map = Geography::default();
+        let p = Production::default();
+        for (case, want) in [
+            ("ground rider", true),
+            ("missile rider", false),
+            ("unknown", false),
+            ("lost seat", false),
+            ("moving spare", false),
+            ("queued", false),
+            ("halted", false),
+            ("alarm", true),
+            ("turning back", false),
+            ("damaged", true),
+            ("repaired", false),
+            ("resumed", true),
+        ] {
+            let mut v = json!({"tick":300,"frame":4800,"rally":[50,19],"buildings":[],"actions":[],"production":[],"enemies":[],"neutralBuildings":[],
+            "units":[
+              {"id":"gun","type":"FV","category":"vehicle","x":10,"y":10,"health":100,"occupants":1},
+              {"id":"escort","type":"BFRT","category":"vehicle","x":25,"y":10,"health":100,"occupants":4,"mission":"Move","moving":true,"destinationX":85,"destinationY":10}
+            ]});
+            if case == "moving spare" {
+                v["units"].as_array_mut().unwrap().push(json!({"id":"spare","type":"FV","category":"vehicle","x":29,"y":18,"health":100,"occupants":0,"mission":"Move","moving":true}));
+            }
+            if case == "queued" {
+                v["production"] = json!([{"category":"vehicle","type":"FV","state":"queued"}]);
+            }
+            if case == "lost seat" {
+                v["units"][0]["occupants"] = json!(0);
+            }
+            if case == "turning back" {
+                v["units"][1]["destinationX"] = json!(9);
+            }
+            if case == "damaged" {
+                v["units"][0]["health"] = json!(29);
+            }
+            if case == "repaired" {
+                v["units"][0]["health"] = json!(30);
+            }
+            let w = World::read(&v).unwrap();
+            let ids = Registry::default().advance(&w, &book);
+            let mut intel = Intel::read(&w, &book, Default::default());
+            let op = &mut intel.directive.operation;
+            op.advancing = true;
+            op.ready = true;
+            op.required = 1;
+            op.available = 3;
+            op.goal = Some(Cell(90, 10));
+            op.allocation.now.assault = true;
+            op.pause = matches!(case, "halted" | "alarm");
+            let t = Turn {
+                w: &w,
+                ids: &ids,
+                book: &book,
+                map: &map,
+                intel: &intel,
+                policy: Default::default(),
+            };
+            let mut a = Activity::default();
+            let gun = ids.id(w.units[0]);
+            if !matches!(case, "unknown" | "damaged" | "repaired") {
+                a.riders.insert(
+                    gun,
+                    if case == "missile rider" { "GGI" } else { "I" }.to_owned(),
+                );
+            }
+            assert_eq!(relief(&t, &a, &p, case == "alarm", 1), want, "{case}");
+        }
     }
 }

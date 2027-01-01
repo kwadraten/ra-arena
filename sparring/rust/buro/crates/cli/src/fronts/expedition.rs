@@ -8,7 +8,7 @@ use crate::params::P;
 pub(super) const ESCORT: usize = crate::navigation::corridors::TASK_ROUTE;
 pub(super) const CONTROL: usize = ESCORT + 1;
 pub(super) const MAIN: usize = ESCORT + 2;
-const PRESSURE: usize = ESCORT + 3;
+pub(super) const PRESSURE: usize = ESCORT + 3;
 pub(crate) const ARRIVAL_WINDOW: i32 = 144;
 impl Assignment {
     // The proximity fallback below sends stragglers home even while
@@ -125,6 +125,21 @@ fn support(t: &Turn, p: Cell, hubs: &[response::Hub]) -> Cell {
 fn air_range(s: Stats) -> i32 {
     crate::valuation::range_cells(s, true).clamp(0, 32)
 }
+// Bid the cost of breaking an actual armoured movement, never an
+// unescorted hull or a route that merely points away from home.
+fn accompanying(m: &Member, free: &[Member], op: &Directive) -> bool {
+    let bound = |v: &Member| v.core() && op.advancing_with_column(v.u);
+    m.s.fortress()
+        && m.u.occupants().is_some_and(|n| n > 0)
+        && bound(m)
+        && free
+            .iter()
+            .filter(|v| v.id != m.id && m.u.pos.d(v.u.pos) <= 81 && bound(v))
+            .take(2)
+            .count()
+            == 2
+}
+
 fn near_yard(t: &Turn, site: Cell, target: Cell) -> Cell {
     let dx = (target.0 - site.0).signum();
     let dy = (target.1 - site.1).signum();
@@ -504,26 +519,57 @@ impl Commander {
             }) {
                 continue;
             }
-            let Some((index, _)) = free
+            let candidates = free
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| is_ours(t, m.u) && air_range(m.s) > 0 && suitable(t, m, site))
-                .min_by_key(|(_, m)| {
-                    let same = self
-                        .stable
-                        .get(&m.id)
-                        .is_some_and(|r| r.0 == Role::Cover && r.2.d(site) <= 49);
-                    let (aa, reach) = crate::valuation::anti_air(m.s);
-                    let capable = (aa / 80).clamp(0, 24);
-                    let line = i32::from(weight(m, op) * 2 >= op.unit_price()) * 8;
-                    (
-                        m.u.pos.d(site).isqrt() - i32::from(same) * 10 - reach * 2 - capable + line,
-                        m.id,
-                    )
-                })
-            else {
+                .filter(|(_, m)| is_ours(t, m.u) && air_range(m.s) > 0 && suitable(t, m, site));
+            let bid = |m: &Member| {
+                let same = self
+                    .stable
+                    .get(&m.id)
+                    .is_some_and(|r| r.0 == Role::Cover && r.2.d(site) <= 49);
+                let (aa, reach) = crate::valuation::anti_air(m.s);
+                let capable = (aa / 80).clamp(0, 24);
+                let line = i32::from(weight(m, op) * 2 >= op.unit_price()) * 8;
+                (
+                    m.u.pos.d(site).isqrt() - i32::from(same) * 10 - reach * 2 - capable + line,
+                    m.id,
+                )
+            };
+            let Some((mut index, first)) = candidates.clone().min_by_key(|(_, m)| bid(m)) else {
                 continue;
             };
+            // Never vacate either district. A confirmed local gun may
+            // relieve the escort only if it can cover this post in time.
+            if !air && self.stats.threats == 0 && accompanying(first, free, op) {
+                let eta = |m: &Member| {
+                    let gap =
+                        point(m.u.pos).distance(point(site)) - (air_range(m.s) - 1).max(0) * SCALE;
+                    let speed = m.s.speed.max(1);
+                    (gap.max(0) + speed - 1) / speed
+                };
+                let limit = eta(first).min(ARRIVAL_WINDOW);
+                if let Some((i, _)) = candidates
+                    .filter(|(_, m)| {
+                        !m.s.fortress()
+                            && m.u.hp.is_some_and(|hp| hp >= 55)
+                            && m.u.raw["moving"] != true
+                            && m.u.raw["targetInRange"] != true
+                            && text(m.u.raw, "target").is_empty()
+                            && (!m.s.gunner
+                                || m.u.occupants() == Some(0) && !t.w.loaded(m.u)
+                                || m.u.occupants() == Some(1) && a.riders.contains_key(&m.id))
+                            && m.u.pos.d(site) <= 144
+                            && !hubs.iter().any(|b| {
+                                b.pos != site && b.value >= 2400 && b.pos.d(m.u.pos) <= 144
+                            })
+                            && eta(m) <= limit
+                    })
+                    .min_by_key(|(_, m)| bid(m))
+                {
+                    index = i;
+                }
+            }
             let m = free.remove(index);
             let post = near_yard(t, site, op.goal.unwrap_or(t.w.rally));
             a.assignments
@@ -543,28 +589,68 @@ impl Commander {
         let Some(post) = op.pressure else {
             return false;
         };
+        let mining = post.focus == "miner";
+        if mining
+            && (t.intel.directive.local_pressure > 0
+                || a.rear_alarm.is_some()
+                || self.stats.threats > 0
+                || op.halted()
+                || op.has_column())
+        {
+            return false;
+        }
+        let target = post.fire_target().filter(|_| mining);
+        let worker = target.and_then(|at| {
+            t.intel
+                .targets
+                .iter()
+                .find(|e| e.enemy && e.miner && e.center() == at && e.object.hp != Some(0))
+        });
+        if target.is_some() && worker.is_none() {
+            return false;
+        }
         let viable = free
             .iter()
             .copied()
             .filter(|m| suitable(t, m, post.step))
+            .filter(|m| !mining || wings::pressure_tank(t, a, m))
+            .filter(|m| {
+                worker.is_none_or(|e| {
+                    let hit = m.s.hit(&e.stats);
+                    hit.damage > 0
+                        && !hit.suicide
+                        && post.stations().is_none_or(|slots| {
+                            slots.iter().all(|&p| {
+                                (hit.min..=hit.range)
+                                    .contains(&point(p).distance(point(e.center())))
+                            })
+                        })
+                })
+            })
             .collect::<Vec<_>>();
         let total = viable.iter().map(|m| weight(m, op)).sum::<i32>();
         if total < post.minimum && (post.regroup.is_none() || total < op.unit_price() * 3) {
             return false;
         }
-        let target = post.minimum.min(total);
+        // Rounding down the quote when a regroup point exists would let
+        // a depleted column continue directly into the risk it should avoid.
         let mut ranked = viable.clone();
+        if mining {
+            let (_, cohort) = coordinated(&viable, target.unwrap_or(post.step), op, false);
+            ranked.retain(|m| cohort.contains(&m.id));
+        }
         ranked.sort_by_key(|m| (wings::contact(m, post.step), Reverse(weight(m, op)), m.id));
+        let capacity = post.stations().map_or(12, <[Cell]>::len);
         let mut line = Vec::new();
         let mut joint = 0;
-        for m in ranked {
+        for m in ranked.into_iter().take(capacity) {
             joint += weight(&m, op);
             line.push(m);
-            if line.len() >= 3 && joint >= target || line.len() >= 12 {
+            if line.len() >= 3 && joint >= post.minimum {
                 break;
             }
         }
-        if line.len() < 3 || joint < target {
+        if line.len() < 3 || joint < post.minimum {
             if let Some(at) = post.regroup
                 && viable.iter().filter(|m| m.u.pos.d(at) <= 144).count() >= 3
             {
@@ -581,6 +667,7 @@ impl Commander {
         for (i, m) in line.iter().enumerate() {
             let mut order = Assignment::new(Role::Blockade, post.step, i, PRESSURE);
             order.focus = post.fire_target();
+            order.station = post.stations().map(|slots| slots[i]);
             a.assignments.insert(m.id, order);
         }
         let mut wave = wings::assess(&line, post.step, t.policy.knobs.on("formation"));
@@ -709,7 +796,17 @@ impl Commander {
         // Reserve nearby anti-air and infantry for separate home districts;
         // they cannot substitute for main battle vehicles in the siege sum.
         free.retain(|m| {
-            if is_ours(t, m.u) && (weight(m, op) > 0 || crate::valuation::anti_air(m.s).0 > 0) {
+            if is_ours(t, m.u)
+                && (weight(m, op) > 0
+                    || crate::valuation::anti_air(m.s).0 > 0
+                    || m.s.fortress()
+                        && m.core()
+                        && m.u.can("move_target")
+                        && t.policy.knobs.on("micro")
+                        && m.u
+                            .hp
+                            .is_some_and(|h| h > t.policy.knobs.get(crate::params::P::CrushMinHp)))
+            {
                 return true;
             }
             if stable {
@@ -1313,5 +1410,161 @@ mod tests {
         assert_eq!(launch_power(5_400, 900, false, 70), 5_400);
         assert_eq!(launch_power(5_400, 900, true, 70), 3_780);
         assert_eq!(launch_power(0, 900, true, 70), 900);
+    }
+
+    #[test]
+    fn a_ready_fortress_stays_with_its_column_when_a_local_guard_is_free() {
+        use super::super::tests::{base, unit};
+        use crate::{
+            geography::Geography, rules::tests::compile, strategic::Intel, tracking::Registry,
+        };
+        let book = compile(
+            "[VehicleTypes]\n4=BFRT\n5=MTNK\n[APOC]\nSpeed=6\n[Flak]\nWarhead=WH\n\
+             [BFRT]\nOpenTopped=yes\nOmniCrusher=yes\nPassengers=5\nSpeed=4\n\
+             Armor=heavy\nStrength=800\nCost=2000\nPrimary=Gun\nSecondary=Flak\n\
+             [MTNK]\nSpeed=6\nArmor=heavy\nStrength=600\nCost=1000\nPrimary=Gun",
+        );
+        let map = Geography::default();
+        let mut commander = Commander::default();
+        let mut registry = Registry::default();
+        for (step, case) in [
+            "column",
+            "alarm",
+            "halt",
+            "recall",
+            "empty",
+            "hurt",
+            "alone",
+            "different goal",
+            "idle",
+            "no assault",
+            "guard taken",
+            "last gun",
+            "distant",
+            "in transit",
+            "late",
+            "weak",
+            "unknown gunner",
+            "rally",
+            "other hub",
+            "alarm at home",
+            "unfunded",
+            "resumed",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut v = base();
+            v["tick"] = json!(300 + step);
+            v["frame"] = json!(4800 + step * 16);
+            v["units"] = json!([
+                unit(0, "BFRT", 24, 19),
+                unit(1, "APOC", 16, 19),
+                unit(2, "MTNK", 25, 18),
+                unit(3, "MTNK", 25, 20)
+            ]);
+            for j in [0, 2, 3] {
+                let u = &mut v["units"][j];
+                u["mission"] = json!("Move");
+                u["moving"] = json!(!(case == "idle" && j == 0 || case == "alone" && j == 3));
+                u["destinationX"] = json!(if case == "different goal" && j == 0 {
+                    35
+                } else {
+                    85
+                });
+                u["destinationY"] = json!(19);
+            }
+            v["units"][0]["occupants"] = json!(if case == "empty" { 0 } else { 3 });
+            if case == "hurt" {
+                v["units"][0]["health"] = json!(40);
+            }
+            if case == "distant" {
+                v["units"][1]["x"] = json!(18);
+            }
+            if case == "weak" {
+                v["units"][1]["health"] = json!(54);
+            }
+            if case == "in transit" {
+                v["units"][1]["moving"] = json!(true);
+            }
+            let w = World::read(&v).unwrap();
+            let ids = registry.advance(&w, &book);
+            let mut intel = Intel::read(&w, &book, Default::default());
+            let op = &mut intel.directive.operation;
+            op.tank = Some(book.profile(w.units[1]));
+            op.goal = Some(Cell(90, 19));
+            op.ready = true;
+            op.required = 2;
+            op.available = if case == "unfunded" { 1 } else { 4 };
+            op.advancing = case != "rally";
+            op.pause = case == "halt";
+            op.recall = case == "recall";
+            op.allocation.now.home = 1;
+            op.allocation.now.assault = case != "no assault";
+            let t = Turn {
+                w: &w,
+                book: &book,
+                ids: &ids,
+                intel: &intel,
+                map: &map,
+                policy: Default::default(),
+            };
+            let mut a = Activity::default();
+            let fort = ids.id(w.units[0]);
+            let reserve = ids.id(w.units[1]);
+            if matches!(case, "guard taken" | "last gun") {
+                a.occupied.insert(reserve);
+            }
+            if matches!(case, "alarm" | "last gun") {
+                a.rear_alarm = Some(w.home);
+            }
+            // The previous post grants a ten-cell preference. A moving
+            // fortress would otherwise beat the stationary local guard.
+            commander
+                .stable
+                .insert(fort, (Role::Cover, 0, w.home, 4700));
+            let mut free = Member::ground(&t, &a).collect::<Vec<_>>();
+            if let Some(m) = free.iter_mut().find(|m| m.id == reserve) {
+                if case == "late" {
+                    m.s.speed = 1;
+                }
+                if case == "unknown gunner" {
+                    m.s.gunner = true;
+                }
+            }
+            let hub = response::Hub {
+                pos: w.home,
+                value: 3500,
+                support: 0,
+                count: 1,
+            };
+            let mut hubs = vec![hub];
+            if case == "other hub" {
+                hubs.push(response::Hub {
+                    pos: Cell(24, 19),
+                    ..hub
+                });
+            }
+            commander.stats.threats = usize::from(case == "alarm at home");
+            let guards = commander.screen(&t, &mut a, &mut free, &hubs);
+            if case == "guard taken" {
+                assert_eq!(guards, 1, "the reserve is still due");
+                assert!(a.assignments.is_empty());
+                continue;
+            }
+            let expected = if matches!(case, "column" | "resumed") {
+                reserve
+            } else {
+                fort
+            };
+            assert_eq!(guards, usize::from(case == "hurt"), "{case}");
+            assert_eq!(a.assignments.len(), 1, "{case}");
+            assert_eq!(
+                a.assignments.get(&expected).map(|q| q.role),
+                Some(Role::Cover),
+                "{case} {:?}",
+                a.assignments
+            );
+        }
     }
 }

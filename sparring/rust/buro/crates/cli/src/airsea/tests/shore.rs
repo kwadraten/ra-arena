@@ -3,6 +3,7 @@ use super::*;
 use crate::options::MatchMode;
 use serde_json::Value;
 mod passengers;
+mod unload;
 
 const GUARD_RULES: &str = "[VehicleTypes]\n1=ROBO\n2=SAPC\n3=LCRF\n[InfantryTypes]\n1=GHOST\n2=E2\n\
          [BuildingTypes]\n1=GACNST\n2=NAWEAP\n[ROBO]\nStrength=180\nCost=600\nPrimary=Gun\nSpeed=10\nSpeedType=Hover\n\
@@ -101,6 +102,38 @@ fn the_only_robot_intercepts_before_scouting_but_two_idle_hulls_do_not_pin_it() 
 fn seal(i: i32) -> Value {
     json!({"id":format!("s{i}"),"type":"GHOST","category":"infantry","x":7+i,"y":5,
         "health":100,"capabilities":["march"]})
+}
+
+#[test]
+fn soldiers_at_a_distant_boat_keep_one_swimmer_until_they_disperse() {
+    let book = compile(&GUARD_RULES.replace("[E2]\n", "[E2]\nArmor=flak\n"));
+    let mut reg = Registry::default();
+    let mut beach = beach::Beach::default();
+    let mut v = scene(json!([seal(0), seal(1)]));
+    v["economy"] = json!({"credits":1000,"powerOutput":300,"powerDrain":100});
+    for (i, (count, expected)) in [(7, 0), (9, 1), (0, 0), (10, 1)].into_iter().enumerate() {
+        v["frame"] = json!(2000 + i * 16);
+        v["tick"] = json!(125 + i);
+        v["enemies"] = json!([{"id":"ship","type":"SAPC","category":"naval","owner":"foe","x":50,"y":5,"health":100}]);
+        for j in 0..count {
+            v["enemies"].as_array_mut().unwrap().push(json!({"id":format!("e{j}"),
+                "owner":"foe","category":"infantry","type":"E2","x":56+j%3,"y":3+j/3,"health":100}));
+        }
+        observe(&book, &mut reg, &v, |t| {
+            let a = Activity::default();
+            let screen = beach.screen(t, &a, &vec![]);
+            assert!(screen.boat.is_none());
+            assert_eq!(
+                t.ids
+                    .units
+                    .keys()
+                    .filter(|&&id| screen.sentry(id).is_some())
+                    .count(),
+                expected,
+                "step {i}"
+            );
+        });
+    }
 }
 
 #[test]

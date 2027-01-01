@@ -210,7 +210,6 @@ fn unreachable(l: Look) -> bool {
 fn usual(t: &Turn) -> bool {
     !t.policy.maritime()
         && !t.w.multiple_rivals()
-        && !engine::mechanical(t)
         && !crate::campaign::rushing(t)
         && !matches!(
             engine::response(t),
@@ -255,7 +254,6 @@ pub(super) fn staff(t: &Turn) -> usize {
         && t.policy.knobs.on("early-miner")
         && !t.policy.maritime()
         && !t.w.multiple_rivals()
-        && !engine::mechanical(t)
         && !crate::campaign::rushing(t)
         && t.w.count(TANK) > 0
         && count_kind(t.w, t.book, Kind::Refinery) >= 2

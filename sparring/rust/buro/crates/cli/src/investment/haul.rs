@@ -235,7 +235,7 @@ impl Investment {
         let way = car.map_or(0, |u| travel(u.pos, h.goal, t.book.profile(u).speed));
         let expected = self.imminent
             || t.policy.knobs.on("camp-gun") && booked(t.map.atlas.heart, h.goal)
-            || crate::economy::mechanical(t)
+            || self.raids.count > 0
             || t.intel.knowledge.contacts.iter().any(|c| {
                 let s = t.book.get(&c.code, &c.category, 0, None);
                 !c.fixed

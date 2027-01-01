@@ -105,11 +105,22 @@ pub(super) fn weight(
     category: &str,
     pressed: bool,
 ) -> i32 {
+    // This also applies to a paused head with no new produce offer.
+    // The first specialist can stop a wave before the fourth tower.
+    let guard = report.pickets(t);
+    if guard.urgent(t, code) || guard.alert() && specialist::first_answer(t, code) {
+        return URGENT;
+    }
     if let Some(rank) = report.weight(t, m, code) {
         return rank;
     }
     if let Some(rank) = frugal::factory_weight(t, m, code) {
         return rank;
+    }
+    if t.book.kind(code) == Kind::Factory && industry::rearm(t, m, report) {
+        // Outrank a fresh rifleman. A near-complete soldier, the first
+        // specialist and emergency defenses can still finish first.
+        return 10;
     }
     let s = t.book.get(code, category, 0, None);
     let (hot, calm) = match t.book.kind(code) {
@@ -274,6 +285,98 @@ mod tests {
             rest,
             weight,
             nearly: false,
+        }
+    }
+
+    #[test]
+    fn a_defended_interval_opens_and_funds_the_missing_factory_until_contact_returns() {
+        use crate::{
+            geography::Geography, rules::tests::compile, strategic::Intel, tracking::Registry,
+        };
+        use serde_json::json;
+        let book = compile(
+            "[BuildingTypes]\n1=NACNST\n2=NAWEAP\n3=NALASR\n4=NAREFN\n[InfantryTypes]\n1=E2\n[VehicleTypes]\n1=HARV\n\
+            [NACNST]\nConstructionYard=yes\nStrength=1000\n[NAWEAP]\nFactory=UnitType\nCost=2000\nStrength=1000\n\
+            [NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nStrength=1000\n[HARV]\nHarvester=yes\nCost=1400\nStrength=1000\n\
+            [NALASR]\nCost=500\nPrimary=Vulcan\nStrength=400\n[E2]\nCost=100\nPrimary=Vulcan\nStrength=125\n\
+            [Vulcan]\nDamage=25\nRange=6\nROF=20\nWarhead=WH\n[WH]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%",
+        );
+        let mut market = Investment::default();
+        let map = Geography::default();
+        let mut reg = Registry::default();
+        for (i, (case, n, x, expected)) in [
+            ("before", 0, 0, false),
+            ("first", 24, 20, false),
+            ("clear", 0, 0, true),
+            ("lost post", 0, 0, false),
+            ("second", 6, 32, false),
+            ("scout", 1, 34, true),
+            ("inside", 1, 22, false),
+            ("no driver", 0, 0, false),
+            ("no power", 0, 0, false),
+            ("rebuilt", 0, 0, false),
+            ("renewed", 0, 0, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut base = vec![
+                ("yard", "NACNST", 10, 10),
+                ("ref", "NAREFN", 8, 9),
+                ("a", "NALASR", 13, 7),
+                ("b", "NALASR", 14, 10),
+                ("c", "NALASR", 13, 13),
+            ];
+            if case == "rebuilt" {
+                base.push(("shop", "NAWEAP", 15, 15));
+            }
+            let houses=base.into_iter().map(|(id,ty,x,y)|json!({"id":id,"type":ty,"category":"building","x":x,"y":y,"health":100,"online":case!="lost post"||id!="c"})).collect::<Vec<_>>();
+            let enemies=(0..n).map(|j|json!({"id":format!("e{j}"),"type":"E2","category":"infantry","owner":"red","x":x,"y":10,"health":100})).collect::<Vec<_>>();
+            let mut view = json!({"tick":600+i,"frame":9600+16*i,"rally":[10,10],"buildings":houses,
+              "units":[{"id":"worker","type":"HARV","category":"vehicle","x":8,"y":12,"health":100}],
+              "production":[],"terrain":[],"neutralBuildings":[],"enemies":enemies,"actions":[],
+              "economy":{"credits":0,"powerOutput":if case=="no power"{0}else{300},"powerDrain":100}});
+            if case == "no driver" {
+                view["units"] = json!([]);
+            }
+            let w = World::read(&view).unwrap();
+            let ids = reg.advance(&w, &book);
+            let intel = Intel::read(&w, &book, Default::default());
+            let turn = Turn {
+                w: &w,
+                ids: &ids,
+                intel: &intel,
+                map: &map,
+                book: &book,
+                policy: Default::default(),
+            };
+            let mut a = Activity::default();
+            market.observe(&turn, &mut a);
+            let assessment = &a.assessment;
+            assert_eq!(
+                industry::rearm(&turn, &market, assessment),
+                expected,
+                "{case}"
+            );
+            assert_eq!(
+                muster::thrift(&turn, &market, assessment, 20),
+                !expected,
+                "{case}"
+            );
+            let factory = line(
+                2000,
+                weight(&turn, &market, assessment, "NAWEAP", "building", true),
+            );
+            assert_eq!(
+                choose(&[factory, line(100, 2)], 0, false, None),
+                [expected, !expected],
+                "{case}"
+            );
+            assert_eq!(
+                choose(&[factory, line(500, URGENT)], 0, false, None),
+                [false, true],
+                "{case}"
+            );
         }
     }
 

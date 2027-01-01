@@ -109,7 +109,7 @@ fn battery(t: &Turn, b: Object, s: Stats) -> Option<Stats> {
         return None;
     }
     let n = num(b.raw, "occupants").filter(|&n| n > 0 && n <= s.capacity)?;
-    crate::knowledge::BASIC_INFANTRY_CODES
+    let known = crate::knowledge::BASIC_INFANTRY_CODES
         .iter()
         .filter(|c| t.w.count(&[**c]) > 0)
         .map(|c| {
@@ -117,7 +117,11 @@ fn battery(t: &Turn, b: Object, s: Stats) -> Option<Stats> {
                 .shelter
                 .manned(s, t.book.get(c, "infantry", 0, None), n)
         })
-        .find(|s| s.primary.base > 0 && s.primary.range > 0)
+        .find(|s| s.primary.base > 0 && s.primary.range > 0);
+    // The last man entering drops off the mobile list. Keep the real
+    // occupancy, using the common hidden-uniform estimate as a fallback.
+    let gun = known.unwrap_or_else(|| crate::strategic::crew_estimate(t.book, s, n));
+    (gun.primary.base > 0 && gun.primary.range > 0).then_some(gun)
 }
 
 /// How many people wait inside before anybody comes. A flood leaves no time
@@ -128,7 +132,7 @@ fn watch(rush: bool, capacity: i32) -> i32 {
 
 /// Fewer visitors than this are scouts. They do not call the crowd that is
 /// about to leave for the rival into the houses.
-const VISITORS: usize = 6;
+pub(crate) const VISITORS: usize = 6;
 
 /// Whether the house keeps its usual two guards although enemies are near.
 fn spared(gathering: bool, visitors: usize) -> bool {

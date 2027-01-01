@@ -1427,9 +1427,6 @@ pub const OIL_DEFAULT: &str = "CAOILD";
 /// Special hover/air/support unit code for the rocketeer drone.
 pub const DRONE_CODE: &str = "DRON";
 
-/// Yuri refinery is excluded from spy infiltration targets.
-pub const SPY_EXCLUDED_CODE: &str = "YAREFN";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImportanceRow {
     pub kinds: &'static [Kind],

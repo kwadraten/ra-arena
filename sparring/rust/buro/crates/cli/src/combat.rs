@@ -15,6 +15,7 @@ use buro_search::{Act, Battle, Body, Hit, MAX_ACTORS, Menu, SCALE, search};
 use buro_tasks::Actor;
 mod disengage;
 mod fire;
+mod fortress;
 mod miners;
 mod opportunity;
 mod pursuit;
@@ -107,6 +108,8 @@ pub(crate) enum Camera {
 
 #[derive(Default)]
 pub struct Activity {
+    /// Own fields are screened per unit. An ambush can also hit an immune miner.
+    pub(crate) radiation: Vec<crate::memory::Hazard>,
     pub(crate) cameras: Vec<Camera>,
     pub transit: BTreeMap<Actor, Cell>,
     pub braced: BTreeSet<Actor>,
@@ -159,11 +162,17 @@ pub struct Activity {
     pub retiring: BTreeSet<Cell>,
     pub forward: Option<Cell>,
     pub assault_sites: BTreeSet<Cell>,
+    /// Confirmed disembarkations for the existing capture planner.
+    pub(crate) raid_entries: Vec<(Actor, Cell)>,
+    pub(crate) spy_entry: Option<(Actor, Cell)>,
     pub occupied: BTreeSet<Actor>,
     /// Units on a raid. They go into his guns on purpose.
     pub daring: BTreeSet<Actor>,
     pub deploying: crate::construction::Deployments,
     pub riders: BTreeMap<Actor, String>,
+    /// Confirmed passengers that fight from an armoured chassis. Their
+    /// weapons must not prevent the carrier following a combat route.
+    pub(crate) mounted: BTreeSet<Actor>,
     pub positions: BTreeMap<Cell, Stats>,
     pub events: Vec<&'static str>,
     pub opportunities: usize,
@@ -171,6 +180,9 @@ pub struct Activity {
     pub verified: usize,
 }
 impl Activity {
+    pub(crate) fn passenger_duty(&self, id: Actor) -> bool {
+        self.riders.contains_key(&id) && !self.mounted.contains(&id)
+    }
     /// Selection, departure and combat must agree on the weapon of a
     /// confirmed gunner. Unknown passengers give no speculative bonus.
     pub(crate) fn unit_profile(&self, t: &Turn, id: Actor, u: Object) -> Stats {
@@ -210,6 +222,28 @@ pub struct Report {
     pub actions: Vec<String>,
     pub reason: Option<&'static str>,
 }
+impl Report {
+    fn bind_pass(&mut self, t: &Turn, id: Actor, from: Cell, x: Target, cmd: Intent) -> bool {
+        let Some(key) = crate::execute::resolve(t.w, vec![(0, cmd)]).pop() else {
+            return false;
+        };
+        self.crossings.insert(
+            id,
+            (
+                key,
+                Pass {
+                    overlap: None,
+                    at: t.w.frame,
+                    code: x.object.code.to_owned(),
+                    owner: text(x.object.raw, "owner").to_owned(),
+                    from,
+                    goal: x.center(),
+                },
+            ),
+        );
+        true
+    }
+}
 pub fn combatant(book: &Book, code: &str) -> bool {
     !book.has_role(code, UnitRole::Miner)
         && !book.has_role(code, UnitRole::Engineer)
@@ -233,6 +267,7 @@ pub struct Combat {
     rests: BTreeMap<Actor, u32>,
 }
 struct Pass {
+    overlap: Option<u32>,
     at: u32,
     code: String,
     owner: String,
@@ -538,6 +573,8 @@ fn crossing<'a>(
                 && ids.contains_key(t.object.id)
                 && !t.stats.building
                 && f.stats.definitely_crushes(&t.stats)
+                // Vehicle passes already compete on travel time and exposure.
+                && !(f.stats.fortress()&&t.object.category=="vehicle")
                 && !t.stats.explodes
                 && d >= 1
                 && d <= reach * reach
@@ -1057,21 +1094,13 @@ fn simulate_scene<'a>(
     for (i, &act) in decision.plan.iter().enumerate() {
         if let Act::Cross(j, _) = act
             && let Some((_, intent)) = bindings[i].iter().find(|(a, _)| a == &act)
-            && let Some(key) = crate::execute::resolve(turn.w, vec![(0, *intent)]).pop()
         {
-            let t = hostiles[j - b.friendly];
-            report.crossings.insert(
+            report.bind_pass(
+                turn,
                 slots[i].id,
-                (
-                    key,
-                    Pass {
-                        at: turn.w.frame,
-                        code: t.object.code.to_owned(),
-                        owner: text(t.object.raw, "owner").to_owned(),
-                        from: slots[i].u.pos,
-                        goal: t.center(),
-                    },
-                ),
+                slots[i].u.pos,
+                hostiles[j - b.friendly],
+                *intent,
             );
         }
         if act != b.menus[i].scripts[0] {
@@ -1104,6 +1133,7 @@ impl Combat {
         disengage::plan(self, turn, tasks, &mut report, out);
         self.rests
             .retain(|k, until| *until > w.frame && turn.ids.get(*k).is_some());
+        let booked: std::collections::BTreeSet<_> = self.passes.values().map(|p| p.goal).collect();
         self.passes.retain(|&id, p| {
             let Some(u) = turn.ids.get(id) else {
                 tasks.interrupted += 1;
@@ -1118,16 +1148,65 @@ impl Combat {
             });
             let near = peers.next();
             let arrived = u.pos == p.goal;
+            let fortress = turn.book.profile(u).fortress();
+            let ambiguous = peers.next().is_some();
+            let recalling = tasks.occupied.contains(&id)
+                || tasks.breaking.contains(&id)
+                || fortress && (tasks.braced.contains(&id) || tasks.psychic.contains_key(&id))
+                || tasks.assignments.get(&id).is_some_and(|o| {
+                    o.role == crate::fronts::Role::Withdraw || fortress && o.returning_to_muster()
+                });
+            // Entering the target cell and resolving a crush can be separate
+            // observations. Do not interrupt a collision with an attack order.
+            if fortress
+                && !recalling
+                && !ambiguous
+                && age < 160
+                && u.hp.unwrap_or(0) > 35
+                && near.is_some_and(|x| x.center() == u.pos && x.object.category == "vehicle")
+                && w.frame.saturating_sub(*p.overlap.get_or_insert(w.frame)) < 32
+            {
+                tasks.occupied.insert(id);
+                tasks.events.push("fortress_overlap");
+                return true;
+            }
+            let mut danger = near.is_some_and(|&x| !fortress::hold(turn, u, x, age));
+            if fortress
+                && !recalling
+                && !ambiguous
+                && !danger
+                && let Some(&x) = near
+                && x.object.category == "vehicle"
+                && x.center() != p.goal
+            {
+                let cmd = Intent::Interact(u, "move_target", x.object);
+                if !booked.contains(&x.center())
+                    && !report
+                        .crossings
+                        .values()
+                        .any(|(_, pass)| pass.goal == x.center())
+                    && fortress::correct(turn, u, x, p)
+                    && report.bind_pass(turn, id, p.from, x, cmd)
+                {
+                    if let Some((_, replacement)) = report.crossings.get_mut(&id) {
+                        replacement.at = p.at;
+                    }
+                    // The last admitted goal remains live if the new bid
+                    // loses the order budget. Only submitted() replaces it.
+                    tasks.occupied.insert(id);
+                    tasks.events.push("fortress_correct");
+                    report.claims.push(id);
+                    out.push((179, cmd));
+                    return true;
+                }
+                danger = true;
+            }
             if arrived
-                || age >= 64
-                || age >= 32 && u.pos == p.from
+                || danger
+                || (age >= if fortress { 64 } else { 32 }) && u.pos == p.from
                 || near.is_none()
-                || peers.next().is_some()
-                || tasks.occupied.contains(&id)
-                || tasks
-                    .assignments
-                    .get(&id)
-                    .is_some_and(|o| o.role == crate::fronts::Role::Withdraw)
+                || ambiguous
+                || recalling
             {
                 tasks.events.push(if arrived {
                     "cross_cell_observed"
@@ -1137,7 +1216,20 @@ impl Combat {
                 if !arrived {
                     tasks.interrupted += 1;
                 }
-                self.rests.insert(id, w.frame.saturating_add(80));
+                if fortress
+                    && !arrived
+                    && (danger || near.is_none())
+                    && u.can("stop")
+                    && !tasks.occupied.contains(&id)
+                {
+                    // A legal fresh fire or retreat intent outranks this stop.
+                    out.push((146, Intent::Stance(u, "stop")));
+                }
+                self.rests.insert(
+                    id,
+                    w.frame
+                        .saturating_add(if fortress && arrived { 16 } else { 80 }),
+                );
                 return false;
             }
             tasks.occupied.insert(id);
@@ -1172,6 +1264,26 @@ impl Combat {
                 && !s.naval
             {
                 continue;
+            }
+            if s.fortress()
+                && !tasks.braced.contains(&id)
+                && !tasks.breaking.contains(&id)
+                && !tasks.psychic.contains_key(&id)
+                && !self.passes.contains_key(&id)
+                && !self.rests.contains_key(&id)
+                && assignment.is_none_or(|m| {
+                    !m.returning_to_muster() && m.role != crate::fronts::Role::Withdraw
+                })
+                && let Some(x) = fortress::choose(turn, u, s, &report, &self.passes)
+            {
+                let cmd = Intent::Interact(u, "move_target", x.object);
+                if report.bind_pass(turn, id, u.pos, x, cmd) {
+                    tasks.occupied.insert(id);
+                    tasks.events.push("fortress_cross");
+                    report.claims.push(id);
+                    out.push((179, cmd));
+                    continue;
+                }
             }
             let mut choices = attack(turn.book, u, s, w, turn.intel, turn.policy);
             if u.code == crate::knowledge::DRONE_CODE {
@@ -1502,7 +1614,25 @@ impl Combat {
         }
         report
     }
+    #[cfg(test)]
     pub fn submitted(&mut self, turn: &Turn, orders: &[String], report: &mut Report) {
+        self.record_orders(
+            turn,
+            orders,
+            &crate::execute::dispatched(turn, orders),
+            report,
+        );
+    }
+    pub fn record_orders(
+        &mut self,
+        turn: &Turn,
+        orders: &[String],
+        dispatched: &crate::execute::Dispatch,
+        report: &mut Report,
+    ) {
+        // Silence keeps a pass alive. Every overriding order ends it. A
+        // new target is bound below only on the exact winning command.
+        self.passes.retain(|id, _| !dispatched.contains_key(id));
         let w = turn.w;
         self.covered
             .retain(|&(frame, _)| w.frame.checked_sub(frame).is_some_and(|dt| dt <= 256));

@@ -81,6 +81,7 @@ Powered=yes
 Power=-75
 Strength=600
 [GAPILE]
+Spyable=yes
 Factory=InfantryType
 Strength=500
 [NAWEAP]
@@ -126,7 +127,7 @@ struct Scene {
     reg: Registry,
     memory: crate::memory::Memory,
     book: Book,
-    want: Vec<(u8, &'static str)>,
+    want: Vec<(u8, String)>,
 }
 impl Scene {
     fn new() -> Self {
@@ -144,7 +145,7 @@ impl Scene {
             self.memory
                 .observe(&w, &self.map, &self.book, &mut intel, Default::default());
         }
-        let t = Turn {
+        let mut t = Turn {
             w: &w,
             map: &self.map,
             book: &self.book,
@@ -152,8 +153,14 @@ impl Scene {
             intel: &intel,
             policy: Default::default(),
         };
-        self.want = needs(&t);
         let mut a = Activity::default();
+        let delivered = if mode == "delivery" {
+            vec![ids.id(*w.units.last().unwrap())]
+        } else {
+            vec![]
+        };
+        t.policy.gains = self.cell.assess(&t, &delivered, &mut a);
+        self.want = needs(&t);
         let mut plan = vec![];
         if mode == "occupied" {
             a.occupied.insert(ids.id(w.units[0]));
@@ -172,6 +179,7 @@ impl Scene {
             a.assault_sites.insert(Cell(13, 10));
         }
         if mode == "shared" {
+            self.skills.observe_crew(&t, &mut a);
             self.skills.plan(&t, &mut a, &mut plan);
         }
         self.cell.plan(&t, &mut a, &mut plan);
@@ -276,6 +284,119 @@ fn near_door_entry_needs_an_observed_drop_and_a_fresh_safe_offer() {
         } else {
             assert!(orders.is_empty(), "{case} {orders:?}");
         }
+        assert_eq!(a.verified, 0);
+    }
+}
+
+#[test]
+fn a_disembarked_spy_retries_a_lost_budget_only_with_a_fresh_clear_offer() {
+    let mut s = Scene::new();
+    let mut before = view(0);
+    let car = json!({"id":"car","type":"HTK","category":"vehicle","health":100,"x":10,"y":11,"occupants":1});
+    before["units"] = json!([car]);
+    before["actions"] = json!([{"id":"out","kind":"unload","unit":"car"}]);
+    assert_eq!(s.run(before, "unload").0, ["out"]);
+    let landed = |i| {
+        let mut v = view(i);
+        v["units"] = json!([v["units"][0], car]);
+        v["units"][1]["occupants"] = json!(0);
+        v["enemies"] = json!([v["enemies"][0]]);
+        v["actions"] = json!([v["actions"][0]]);
+        v["actions"][0]["id"] = json!(format!("enter-{i}"));
+        v
+    };
+    let _ = s.run(landed(1), "drop");
+    assert!(s.cell.run.as_ref().is_some_and(|r| r.sent.is_none()));
+    let mut gap = landed(2);
+    gap["actions"] = json!([]);
+    let (o, a) = s.run(gap, "");
+    assert!(o.is_empty() && a.occupied.len() == 1 && a.events.contains(&"cell_wait_door"));
+    assert_eq!(s.run(landed(3), "").0, ["enter-3"]);
+    assert!(s.run(landed(4), "").0.is_empty());
+}
+
+#[test]
+fn active_queues_change_the_preferred_upgrade() {
+    for (category, want) in [
+        ("infantry", "GAPILE"),
+        ("vehicle", "NAWEAP"),
+        ("idle", "NATECH"),
+    ] {
+        let mut v = view(0);
+        v["economy"]["credits"] = json!(3500);
+        v["buildings"].as_array_mut().unwrap().push(
+            json!({"id":"garage","type":"NAWEAP","x":2,"y":3,"health":100,"category":"building"}),
+        );
+        if category != "idle" {
+            v["production"] =
+                json!([{"category":category,"type":if category=="infantry"{"E1"}else{"HTK"}}]);
+        }
+        for (i, c) in ["NATECH", "NAWEAP", "GAPILE"].into_iter().enumerate() {
+            v["enemies"].as_array_mut().unwrap().push(json!({"id":c,"type":c,"owner":"red","category":"building","x":14,"y":9+i,"health":100}));
+            v["actions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"kind":"infiltrate","unit":"s0","target":c,"id":c}));
+        }
+        let (orders, a) = Scene::new().run(v, "");
+        assert_eq!(orders, [want], "{category} {:?}", a.events);
+    }
+}
+
+#[test]
+fn arrival_evidence_must_match_the_admitted_category_not_a_surviving_veteran() {
+    for (site, code, category, rank, deliver, accept, learn) in [
+        ("NAWEAP", "HTK", "vehicle", 1, true, true, true),
+        ("GAPILE", "E1", "infantry", 1, true, true, true),
+        ("NAWEAP", "E1", "infantry", 1, true, true, false),
+        ("GAPILE", "E1", "infantry", 1, false, true, false),
+        ("GAPILE", "E1", "infantry", 0, true, true, false),
+        ("GAPILE", "E1", "infantry", 1, true, false, false),
+    ] {
+        let mut s = Scene::new();
+        let mut v = view(0);
+        v["enemies"][0]["type"] = json!(site);
+        let (o, a) = s.run(v, if accept { "" } else { "drop" });
+        assert_eq!(!o.is_empty(), accept, "{site} {:?}", a.events);
+        let mut next = view(1);
+        next["actions"] = json!([]);
+        next["units"] = json!([{"id":"born","category":category,"type":code,"x":4,"y":6,"veterancy":rank,"health":100}]);
+        let (_, a) = s.run(next, if deliver { "delivery" } else { "" });
+        assert_eq!(
+            a.events.contains(&"ranked_arrival_after_spy"),
+            learn,
+            "{site} {code} {rank} {deliver} {accept} {:?}",
+            a.events
+        );
+        assert_eq!(a.verified, 0);
+    }
+}
+
+#[test]
+fn a_lab_benefit_needs_a_new_legal_menu_entry() {
+    for (prior, accept, new, learn) in [
+        (false, true, true, true),
+        (true, true, true, false),
+        (false, false, true, false),
+        (false, true, false, false),
+    ] {
+        let menu = json!({"id":"hire","type":"CCOMAND","kind":"produce","category":"infantry"});
+        let mut s = Scene::new();
+        let mut v = view(0);
+        v["enemies"][0]["type"] = json!("NATECH");
+        if prior {
+            v["actions"].as_array_mut().unwrap().push(menu.clone());
+        }
+        let _ = s.run(v, if accept { "" } else { "drop" });
+        let mut next = view(1);
+        next["actions"] = if new { json!([menu]) } else { json!([]) };
+        let (_, a) = s.run(next, "");
+        assert_eq!(
+            a.events.contains(&"tech_offer_after_spy"),
+            learn,
+            "{prior} {accept} {new} {:?}",
+            a.events
+        );
         assert_eq!(a.verified, 0);
     }
 }
@@ -465,7 +586,7 @@ fn train_only_on_real_offer_and_sufficient_cover() {
     v["actions"] = json!([{"id":"make","kind":"produce","type":"SPY","category":"infantry"}]);
     v["economy"]["credits"] = json!(2300);
     s.run(v.clone(), "");
-    assert_eq!(s.want, [(225, "SPY")]);
+    assert_eq!(s.want, [(225, "SPY".to_owned())]);
     v["production"] = json!([{"type":"SPY"}]);
     s.run(v, "");
     assert!(s.want.is_empty());
@@ -517,6 +638,62 @@ fn shared_actors_fallback_and_recovery() {
     assert_eq!(o, ["mask"], "{:?}", a.events);
     assert!(!a.events.contains(&"cell_disguise"));
 }
+#[test]
+fn a_lone_spy_loses_the_entry_if_a_detector_appears_on_the_way() {
+    let mut scene = Scene::new();
+    let lone = |i| {
+        let mut v = view(i);
+        v["units"].as_array_mut().unwrap().truncate(1);
+        v["actions"].as_array_mut().unwrap().truncate(1);
+        v["enemies"].as_array_mut().unwrap().truncate(1);
+        v
+    };
+    let mut unsafe_view = lone(0);
+    unsafe_view["enemies"].as_array_mut().unwrap().push(json!({"id":"d","type":"DOG","category":"infantry","x":12,"y":12,"owner":"red","health":100}));
+    let (orders, a) = scene.run(unsafe_view, "shared");
+    assert!(orders.is_empty(), "{orders:?}");
+    assert!(!a.events.contains(&"spy_claim"));
+    let (orders, a) = scene.run(lone(1), "shared");
+    assert_eq!(orders, ["in"], "{:?}", a.events);
+    assert!(a.assault_sites.contains(&Cell(15, 10)));
+    let mut interrupted = lone(2);
+    interrupted["units"][0]["moving"] = json!(true);
+    interrupted["enemies"].as_array_mut().unwrap().push(json!({"id":"dog","type":"DOG","category":"infantry","x":12,"y":12,"owner":"red","health":100}));
+    let (orders, a) = scene.run(interrupted, "shared");
+    assert_eq!(orders, ["r:2:stop:s2"], "{:?}", a.events);
+    assert!(!a.assault_sites.contains(&Cell(15, 10)));
+    let mut fresh = lone(3);
+    fresh["actions"][0]["id"] = json!("new");
+    assert_eq!(scene.run(fresh, "shared").0, ["new"]);
+}
+
+#[test]
+fn a_direct_entry_offer_does_not_authorize_a_long_unscreened_crossing() {
+    let mut scene = Scene::new();
+    let mut v = view(0);
+    for name in ["units", "actions", "enemies"] {
+        v[name].as_array_mut().unwrap().truncate(1);
+    }
+    v["enemies"][0]["x"] = json!(29);
+    let (orders, a) = scene.run(v, "shared");
+    assert!(a.events.contains(&"spy_claim"), "{:?}", a.events);
+    assert!(
+        orders.iter().any(|k| k.starts_with("r:0:march:s0:")),
+        "{orders:?}"
+    );
+    assert!(!orders.iter().any(|k| k == "in"));
+    assert!(a.assault_sites.is_empty());
+    // An old target alias cannot keep a running entry alive.
+    let mut lost = view(1);
+    lost["units"].as_array_mut().unwrap().truncate(1);
+    lost["units"][0]["moving"] = json!(true);
+    lost["actions"] = json!([]);
+    lost["enemies"] = json!([]);
+    let (orders, a) = scene.run(lost, "shared");
+    assert_eq!(orders, ["r:1:stop:s1"]);
+    assert!(a.assault_sites.is_empty());
+}
+
 #[test]
 fn moving_with_screen_is_not_a_cover_order() {
     let mut v = view(0);

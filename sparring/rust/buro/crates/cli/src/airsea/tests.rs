@@ -1290,6 +1290,152 @@ fn an_operable_survey_boat_prevents_a_second_empty_lift_before_cash_flow() {
 }
 
 #[test]
+fn a_funded_screen_precedes_an_idle_replacement_but_not_a_real_crossing() {
+    use crate::options::{MatchMode, Policy};
+    for (yard, lift, ship, man) in [
+        ("GAYARD", "LCRF", "DEST", "ENGINEER"),
+        ("NAYARD", "SAPC", "SUB", "SENGINEER"),
+        ("YAYARD", "YHVR", "BSUB", "YENGINEER"),
+    ] {
+        let b = compile(&format!(
+            "[General]\nBuildSpeed=.7\n[BuildingTypes]\n10=GACNST\n11={yard}\n12=CAOILD\n\
+             [GACNST]\nConstructionYard=yes\nFactory=BuildingType\nStrength=1000\n\
+             [{yard}]\nNaval=yes\nFactory=UnitType\nStrength=1500\n\
+             [CAOILD]\nCapturable=yes\nStrength=1000\nProduceCashAmount=20\nProduceCashDelay=100\nProduceCashStartup=1000\n\
+             [InfantryTypes]\n10={man}\n[{man}]\nEngineer=yes\nStrength=75\nSpeed=4\nCost=500\n\
+             [VehicleTypes]\n10={lift}\n11={ship}\n12=SHAD\n\
+             [{lift}]\nNaval=yes\nSpeed=6\nPassengers=12\nCost=850\nStrength=300\n\
+             [SHAD]\nBalloonHover=yes\nSpeed=10\nPassengers=5\nCost=850\nStrength=300\n\
+             [{ship}]\nNaval=yes\nSpeed=5\nCost=1000\nStrength=600\nPrimary=Gun"
+        ));
+        let cycle = b.duration(b.get(ship, "naval", 0, None), 1).unwrap();
+        assert_eq!(cycle, 594);
+        for (case, cash, ferry, screen) in [
+            ("first", 900, true, false),
+            ("one", 900, false, true),
+            ("too long", 899, false, false),
+            ("enough", 1000, false, true),
+            ("both", 1850, true, true),
+            ("hirable", 900, true, false),
+            ("staffed", 900, true, false),
+            ("queued", 900, true, false),
+            ("no ship", 900, true, false),
+            ("dark", 900, true, false),
+            ("guarded", 900, true, false),
+            ("two", 900, true, false),
+            ("close", 900, false, true),
+            ("far", 900, true, false),
+            ("recent", 900, false, true),
+            ("expired", 900, true, false),
+        ] {
+            let mut v = base(650, 0);
+            v["economy"]["credits"] = cash.into();
+            v["enemies"] = json!([]);
+            v["buildings"] = json!([
+                {"id":"home","type":"GACNST","category":"building","health":100,"x":4,"y":8},
+                {"id":"port","type":yard,"category":"building","health":100,"x":9,"y":8},
+            ]);
+            for (name, category) in [(lift, "naval"), (ship, "naval"), ("SHAD", "vehicle")] {
+                if name != ship || case != "no ship" {
+                    add(
+                        &mut v,
+                        "actions",
+                        json!({"kind":"produce","category":category,"type":name,"id":format!("p{name}")}),
+                    );
+                }
+            }
+            let well = |id: &str, x| json!({"id":id,"category":"building","type":"CAOILD","health":100,"x":x,"y":28});
+            if case != "first" {
+                add(&mut v, "buildings", well("one", 12));
+            }
+            if matches!(case, "two" | "close" | "far" | "recent" | "expired") {
+                add(&mut v, "buildings", well("two", 21));
+            }
+            match case {
+                "hirable" => add(&mut v, "neutralBuildings", well("free", 44)),
+                "queued" => add(
+                    &mut v,
+                    "production",
+                    json!({"type":man,"category":"infantry","state":"building"}),
+                ),
+                "staffed" => add(
+                    &mut v,
+                    "units",
+                    json!({"type":man,"category":"infantry","health":100,"id":"rider","x":7,"y":8}),
+                ),
+                "guarded" => add(
+                    &mut v,
+                    "units",
+                    json!({"type":ship,"category":"naval","health":100,"id":"guard","x":10,"y":8}),
+                ),
+                "close" | "far" => add(
+                    &mut v,
+                    "enemies",
+                    json!({"type":ship,"category":"naval","owner":"foe","health":100,"id":"watch","x":if case=="close" {20}else{80},"y":8}),
+                ),
+                "dark" => v["buildings"][2]["online"] = false.into(),
+                _ => {}
+            }
+            let w = World::read(&v).unwrap();
+            let mut map = Geography::default();
+            map.update(&w);
+            let ids = Registry::default().advance(&w, &b);
+            let policy = Policy {
+                mode: MatchMode::Megawealth,
+                ..Default::default()
+            };
+            let mut intel = Intel::read(&w, &b, policy);
+            intel.directive.opening = Opening::Island;
+            if matches!(case, "recent" | "expired") {
+                let mut c = crate::memory::Contact::house(ship, Cell(20, 8));
+                c.fixed = false;
+                c.health = 100;
+                c.seen = w.frame - cycle as u32 + u32::from(case == "recent");
+                intel.knowledge.contacts.push(c);
+            }
+            let t = Turn {
+                w: &w,
+                map: &map,
+                ids: &ids,
+                book: &b,
+                intel: &intel,
+                policy,
+            };
+            let bids = needs(&t);
+            let asks = |q| bids.iter().any(|&(_, c)| c == q);
+            assert_eq!(
+                (asks(lift), asks("SHAD"), asks(ship)),
+                (ferry, ferry, screen),
+                "{ship} {case} {bids:?}"
+            );
+            if matches!(case, "one" | "enough") {
+                let mut p = crate::production::Production::default();
+                p.observe(&t);
+                let mut plan = vec![];
+                crate::economy::plan(
+                    &t,
+                    &Default::default(),
+                    &p,
+                    Default::default(),
+                    &Default::default(),
+                    &mut Activity::default(),
+                    &mut plan,
+                );
+                let orders = resolve(&w, plan);
+                assert!(
+                    !orders.contains(&format!("p{lift}")) && !orders.iter().any(|id| id == "pSHAD")
+                );
+                assert_eq!(
+                    orders.contains(&format!("p{ship}")),
+                    case == "enough",
+                    "{ship} {case} {orders:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn megawealth_unlocks_airsea_and_air_transport_without_refinery() {
     let mut v = base(0, 0);
     v["buildings"] = json!([
@@ -1539,7 +1685,7 @@ fn an_oil_pilot_releases_a_scout_and_can_ask_for_a_rider_again() {
             tasks.occupied.insert(ids.id(w.units[0]));
         }
         assert_eq!(
-            air.oil_lift(&t, &tasks, &out),
+            air.oil_lift(&t, &tasks, &out).map(|r| r.goal),
             ready.then_some(Cell(x, 50)),
             "{case}"
         );

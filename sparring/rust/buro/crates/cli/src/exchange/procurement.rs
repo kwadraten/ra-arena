@@ -169,7 +169,9 @@ impl Table {
                 continue;
             }
             let cat = text(a, "category");
-            if !prod.can_request(cat) {
+            if !prod.can_request(cat)
+                || crate::knowledge::LEDGER_UNLOCK_CODES.contains(&code) && cat != "infantry"
+            {
                 continue;
             }
             let s = t.book.get(code, cat, 0, None);
@@ -211,10 +213,9 @@ impl Table {
     pub fn proven(&self, code: &str) -> bool {
         self.rows.get(code).is_some_and(|r| r.admitted)
     }
-    pub fn best(&self, group: &[&'static str]) -> Option<&'static str> {
+    pub fn best(&self, group: impl IntoIterator<Item = &'static str>) -> Option<&'static str> {
         group
-            .iter()
-            .copied()
+            .into_iter()
             .filter_map(|code| {
                 let r = self.rows.get(code)?;
                 if !r.admitted {
@@ -229,9 +230,11 @@ impl Table {
             .map(|(_, code)| code)
     }
     pub fn best_line(&self) -> Option<&'static str> {
-        self.best(crate::knowledge::code_set(
-            crate::knowledge::CodeSet::ProcurementLine,
-        ))
+        self.best(
+            crate::knowledge::code_set(crate::knowledge::CodeSet::ProcurementLine)
+                .iter()
+                .copied(),
+        )
     }
     pub fn diagnostic(&self) -> Option<Value> {
         if self.rows.is_empty() {

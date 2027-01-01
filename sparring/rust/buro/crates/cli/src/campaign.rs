@@ -81,6 +81,8 @@ pub struct Directive {
     pub trade: crate::grand::trade::Proposal,
     pub position: std::rc::Rc<crate::territory::Picture>,
     pub(crate) volley: Option<crate::swarm::Volley>,
+    /// The independent opening and its fallback share a single attempt.
+    pub(crate) wave_closed: bool,
     pub opening: Opening,
     pub phase: Phase,
     pub country: Country,
@@ -187,6 +189,7 @@ pub struct Director {
     recent: VecDeque<(u32, i64)>,
     scout: Option<(Cell, u32)>,
     pub island: Option<bool>,
+    wave_closed: bool,
     observed_line: Option<FiringLine>,
     firing: Option<FiringLine>,
 }
@@ -202,10 +205,10 @@ struct FiringLine {
 /// Public roster and room conditions for evaluating a land opening. No
 /// commitments are inferred from a country name or an unconfirmed seat.
 pub(crate) fn land_duel(w: &World, p: Policy) -> bool {
-    human_land(w, p).is_some_and(Country::soviet)
+    land_rival(w, p).is_some_and(Country::soviet)
 }
 
-fn human_land(w: &World, p: Policy) -> Option<Country> {
+pub(crate) fn land_rival(w: &World, p: Policy) -> Option<Country> {
     let players = list(w.view, "players");
     if players.len() == 2
         && list(w.view, "allies").is_empty()
@@ -217,12 +220,46 @@ fn human_land(w: &World, p: Policy) -> Option<Country> {
     {
         players
             .iter()
-            .filter(|r| r["human"] == true)
             .find_map(Country::rival)
             .filter(|c| *c != Country::Unknown)
     } else {
         None
     }
+}
+
+/// A survey can open the same short march against any roster. Spend
+/// extra on simultaneous production only while a scout still sees the
+/// unguarded capital. Rebuilding a cancelled column is never implied.
+pub(crate) fn first_volley(
+    w: &World,
+    g: &Geography,
+    p: Policy,
+    country: Country,
+    i: &Intel,
+    b: &Book,
+) -> Option<crate::swarm::Volley> {
+    let mut bid = crate::swarm::Volley::offer(w, g, p, country)?;
+    let at = g.atlas.opposite?;
+    let light = i.knowledge.rival(w).is_some_and(|(_, e)| {
+        e.capital.is_some_and(|q| q.d(at) <= 16 * 16)
+            && crate::economy::exposed(e)
+            && !e.behavior.pressure
+            && !e.behavior.armor
+            && !e.behavior.infantry
+    });
+    if !light && !land_duel(w, p) {
+        return None;
+    }
+    if light
+        && country.allied()
+        && w.frame < 2200
+        && bid.wave.train > 0
+        && w.cash.is_some_and(|cash| cash >= 5_000)
+        && g.visible(at)
+    {
+        bid.reinforce(b);
+    }
+    Some(bid)
 }
 
 /// Resolve the public map's ore and yard pad before the economic opening.
@@ -265,7 +302,7 @@ fn industrial_start(w: &World, g: &Geography, policy: Policy, nation: Country) -
         && nation != Country::Unknown
         && (nation != Country::Yuri || policy.knobs.on("yuri-economy"))
         && if policy.knobs.on("camp-safety") {
-            human_land(w, policy).is_some()
+            land_rival(w, policy).is_some()
         } else {
             land_duel(w, policy)
         }
@@ -474,7 +511,8 @@ impl Director {
         };
         let volley = match kind {
             Opening::Island | Opening::ForwardIndustry => None,
-            _ => crate::swarm::Volley::offer(w, g, policy, country),
+            _ if self.wave_closed => None,
+            _ => first_volley(w, g, policy, country, i, b),
         };
         let own = w
             .units
@@ -490,6 +528,12 @@ impl Director {
             })
             .map(|&u| (u, b.profile(u)))
             .collect::<Vec<_>>();
+        // Release the bid before operations reserve any soldiers. A
+        // previously authorized firing line still has its normal finish.
+        if self.firing.is_none() && volley.is_some_and(|v| v.screened(w, g, i, &own)) {
+            self.wave_closed = true;
+        }
+        let volley = volley.filter(|_| !self.wave_closed);
         let core = own
             .iter()
             .filter(|(u, s)| {
@@ -684,6 +728,7 @@ impl Director {
             objective,
             raids,
             volley: volley.filter(|_| !self.phase.holding()),
+            wave_closed: self.wave_closed,
             opening: kind,
             home: Some(home),
             scout: self.scout.map(|v| v.0),

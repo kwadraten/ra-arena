@@ -31,15 +31,20 @@ struct Duel {
     price: i64,
 }
 
-/// Square-law value per 1000 credits. Soldiers stand shoulder to shoulder, so
-/// a blast of one cell reaches about three of them.
+/// Soldiers stand shoulder to shoulder, so a blast of one cell reaches
+/// about three of them.
+fn volley(d: Duel) -> i64 {
+    let reached = 100 + i64::from(d.splash.clamp(0, 256)) * 200 / 256;
+    d.rate.saturating_mul(reached) / 100
+}
+
+/// Square-law value per 1000 credits.
 fn exchange(d: Duel) -> i64 {
     if d.rate <= 0 || d.body <= 0 || d.price <= 0 {
         return 0;
     }
-    let reached = 100 + i64::from(d.splash.clamp(0, 256)) * 200 / 256;
     let survival = d.body * 1000 / d.taken.max(1);
-    let square = (d.rate * reached / 100).saturating_mul(survival);
+    let square = volley(d).saturating_mul(survival);
     square.max(0).isqrt() * 1000 / d.price
 }
 
@@ -138,6 +143,79 @@ pub(super) fn request(t: &Turn, line: Option<&str>) -> Option<(u8, String)> {
     // A small edge is not worth a line that is weak against everything else.
     let usual = line.and_then(value).unwrap_or(0);
     (best * 10 > usual * 13 && t.w.count(&[code]) < wanted).then(|| (236, code.to_owned()))
+}
+
+/// Before the first offshore income the island has a single ordinary
+/// vehicle slot. Insure against a transport or aircraft only when the
+/// cheaper mobile gun also beats the line cannon against basic infantry
+/// of every known faction. Visible armour always keeps the direct counter.
+pub(super) fn coast_guard(t: &Turn, line: &str) -> Option<&'static str> {
+    if !t.policy.megawealth()
+        || !t.policy.knobs.on("crowd-counter")
+        || !crate::airsea::shore_guard(t)
+        || t.w.count(TANK) > 0
+        || t.w.count(crate::airsea::FERRY_SUPPORT) > 0
+        || t.w.count_codes(t.book.codes_of_kind(Kind::Oil)) > 0
+        || t.w.count(crate::airsea::TRANSPORT) == 0
+        // A lone light vehicle disappears rapidly under massed rifles.
+        // One live local post must already be taking its share of fire.
+        || !t.w.bases.iter().any(|&b| {
+            b.pos.d(t.w.home) <= 18 * 18 && crate::shelters::armed(t, b)
+                .is_some_and(|post| post.guns(false).next().is_some())
+        })
+        || t.intel.targets.iter().any(|e| {
+            e.enemy
+                && e.object.category == "vehicle"
+                && !e.stats.air
+                && !e.stats.naval
+                && e.object.hp != Some(0)
+        })
+    {
+        return None;
+    }
+    let tank = t.book.get(line, "vehicle", 0, None);
+    if !tank.cost_known || !tank.body_known || tank.price <= 0 {
+        return None;
+    }
+    let score = |code: &'static str| {
+        if !t
+            .w
+            .offers
+            .iter()
+            .any(|a| a["kind"] == "produce" && a["category"] == "vehicle" && a["type"] == code)
+        {
+            return None;
+        }
+        let s = t.book.get(code, "vehicle", 0, None);
+        if s.price >= tank.price || crate::valuation::air_dps(s) <= 0 {
+            return None;
+        }
+        let mut worst = None;
+        for &c in crate::knowledge::BASIC_INFANTRY_CODES {
+            let foot = t.book.get(c, "infantry", 0, None);
+            if !foot.body_known || !foot.armed_on_ground() {
+                continue;
+            }
+            let alt = candidate(t, code, &foot)?;
+            let ordinary = duel(tank, &foot);
+            // A short unloading window rewards fast damage. A glass
+            // cannon that loses too much in a stand-up fight cannot hold.
+            if alt <= 0
+                || alt * 5 < exchange(ordinary) * 4
+                || volley(duel(s, &foot)) < 2 * volley(ordinary)
+            {
+                return None;
+            }
+            worst = Some(worst.map_or(alt, |v: i64| v.min(alt)));
+        }
+        Some((worst?, code))
+    };
+    crate::knowledge::ANTI_AIR_CODES
+        .iter()
+        .copied()
+        .filter_map(score)
+        .max()
+        .map(|(_, code)| code)
 }
 
 fn first(t: &Turn, market: &Investment, screen: &str) -> bool {

@@ -982,15 +982,20 @@ impl Watch {
 
 // Screen approach orders from all modules, including engine pursuit caused by a
 // distant attack. Existing in-range fire and moves out of the risk circle survive.
-pub fn screen(turn: &Turn, tasks: &mut Activity, orders: &mut Plan) {
+pub fn screen<'a>(turn: &Turn<'_, 'a>, tasks: &mut Activity, orders: &mut Plan<'a>) {
     let k = &turn.intel.knowledge;
-    if k.hazards.is_empty() {
+    let fields = &tasks.radiation;
+    if k.hazards.is_empty() && fields.is_empty() {
         return;
     }
+    let crosses = |from: Cell, to: Cell| fields.iter().any(|h| h.blocks(from, to));
     orders.retain(|(_, intent)| {
         let (u, to, fire) = match intent {
             Intent::Route(u, p, _) => (*u, *p, false),
-            Intent::Interact(u, "move_target", target) => (*u, target.pos, false),
+            Intent::Interact(u, "move_target" | "board", target) => (*u, target.pos, false),
+            Intent::Interact(u, "attack_move_target", target) if !fields.is_empty() => {
+                (*u, target.pos, true)
+            }
             Intent::Offered(a)
                 if matches!(
                     text(a, "kind"),
@@ -1022,14 +1027,16 @@ pub fn screen(turn: &Turn, tasks: &mut Activity, orders: &mut Plan) {
             _ => return true,
         };
         let stats = turn.book.profile(u);
-        if stats.air || !k.avoid(u.pos, to) {
+        if stats.air || fire && point(u.pos).distance(point(to)) <= stats.primary.range {
             return true;
+        }
+        // A raid can accept an ambush. It cannot clear friendly radiation.
+        if !stats.rad_immune() && crosses(u.pos, to) {
+            tasks.events.push("radiation_approach_blocked");
+            return false;
         }
         let daring = |id| turn.ids.get(id).is_some_and(|d| d.id == u.id);
-        if tasks.daring.iter().any(|&id| daring(id)) {
-            return true;
-        }
-        if fire && point(u.pos).distance(point(to)) <= stats.primary.range {
+        if !k.avoid(u.pos, to) || tasks.daring.iter().any(|&id| daring(id)) {
             return true;
         }
         // Do not sacrifice infantry, support, harvesters or a fragile scout to force a reveal.
@@ -1044,6 +1051,35 @@ pub fn screen(turn: &Turn, tasks: &mut Activity, orders: &mut Plan) {
         }
         true
     });
+    if fields.is_empty() {
+        return;
+    }
+    // Dropping a new route does not cancel a previous march or pursuit. A safe
+    // replacement, including an outward step, always outranks this brake.
+    let pursuit = |u: Object| {
+        let key = text(u.raw, "target");
+        if u.raw["moving"] == true
+            && u.raw["mission"] == "Attack"
+            && u.raw["targetInRange"] == false
+            && turn.w.enemy(key)
+        {
+            turn.w.targets.get(key).map(|target| target.pos)
+        } else {
+            None
+        }
+    };
+    for &u in &turn.w.units {
+        if u.category == "infantry"
+            && let Some(p) = u.destination().or_else(|| pursuit(u))
+            && crosses(u.pos, p)
+            && u.can("stop")
+        {
+            let s = turn.book.profile(u);
+            if !s.air && !s.rad_immune() {
+                orders.push((0, Intent::Stance(u, "stop")));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

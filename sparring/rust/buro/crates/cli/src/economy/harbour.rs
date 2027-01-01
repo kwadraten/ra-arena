@@ -512,18 +512,15 @@ fn leads_robots(t: &Turn) -> bool {
         && doctrine(t) == Doctrine::Standard
 }
 
-/// Whether to cross early. Before anybody has seen the other shore the list
-/// of players is all there is to go by. From then on the sighting decides, but
-/// robots that are already over there finish what they came for.
+/// A scout can license a crossing before there is a full production survey.
+/// The rules of a restricted naval match may allow a probe in fog.
 fn crosses(prior: bool, seen: Option<bool>, abroad: usize) -> bool {
     prior && abroad >= 3 || seen.unwrap_or(prior)
 }
 
-/// What the public list of players says while the shore is out of sight. A
-/// house run by the engine hardly ever sails, and it guards its island with a
-/// few soldiers until it reaches coils.
+/// A safe landing already observed can bridge a gap in the production survey.
 fn prior(t: &Turn) -> bool {
-    t.policy.knobs.on("shore-prior") && engine::mechanical(t)
+    t.policy.knobs.on("shore-prior") && engine::watched(t) == Some(true)
 }
 
 /// Commit early only to a lightly held shore. A fleet or a fort takes
@@ -534,9 +531,18 @@ pub(crate) fn rush(t: &Turn) -> bool {
         && leads_robots(t)
         && if engine::adaptive(t) {
             let bold = bold(t);
+            let observed = bold && probes(t);
+            // A column can still be far from home while it withdraws.
+            // Fresh evidence of a defended shore supersedes its head count.
+            if observed
+                && t.intel.shore == Some(false)
+                && t.intel.crowd >= crate::airsea::landing::CROWD
+            {
+                return false;
+            }
             crosses(
                 (bold || prior(t)) && !(t.policy.knobs.on("fort-siege") && guardians(t)),
-                if bold && probes(t) {
+                if observed {
                     engine::watched(t)
                 } else if bold {
                     engine::inspected(t).map(engine::bare)
@@ -546,20 +552,13 @@ pub(crate) fn rush(t: &Turn) -> bool {
                 abroad(t),
             )
         } else {
-            engine::mechanical(t) && !(t.policy.knobs.on("fort-siege") && guardians(t))
+            (bold(t) || prior(t)) && !(t.policy.knobs.on("fort-siege") && guardians(t))
         }
 }
 
-/// Whether robots go first although somebody commands the other side.
-///
-/// A Soviet house at sea has nothing that stops them early. It builds no tanks
-/// there, its flak hardly scratches them, no radiation harms them, and its
-/// submarines cannot follow them ashore. One such house spent its first 7,000
-/// credits on six submarines, which found a yard and five dolphins to sink.
-/// Where the full arsenal is allowed its factory does build tanks, and seven
-/// robots died among them.
+/// In the naval ruleset a Soviet factory has fewer ground counters.
 pub(crate) fn bold(t: &Turn) -> bool {
-    t.policy.knobs.on("hover-start") && !wings(t) && !engine::mechanical(t) && t.w.faces_soviets()
+    t.policy.knobs.on("hover-start") && !wings(t) && t.w.faces_soviets()
 }
 
 /// Robots beyond the home island. While they fight, more of them follow.
@@ -578,13 +577,15 @@ fn crews(t: &Turn) -> bool {
         && directs_fleet(t)
 }
 
-/// Do not break up the first group when the wells can fund a full
-/// crossing. An observer is still useful if the island has no such income.
+/// The observer can use production time to inspect the other bank.
+/// Once a funded group is ready, keep it together.
 pub(crate) fn probes(t: &Turn) -> bool {
     t.policy.knobs.on("hover-scout")
-        && !(t.policy.knobs.on("mass-landing")
-            && t.map.atlas.opposite.is_some()
-            && count_kind(t.w, t.book, Kind::Oil) >= 2)
+        && (!t.policy.knobs.on("mass-landing")
+            || t.map.atlas.opposite.is_none_or(|goal| {
+                count_kind(t.w, t.book, Kind::Oil) < 2
+                    || crate::airsea::landing::early_look(t, goal)
+            }))
 }
 
 /// Swimmers can support a crossing against a lightly guarded shore.
@@ -599,21 +600,11 @@ fn recruits(t: &Turn, men: usize) -> bool {
 
 /// Observed anti-armor infantry with covering guns warrant bombardment.
 fn guardians(t: &Turn) -> bool {
-    if engine::adaptive(t) {
-        let mut rivals = t.intel.knowledge.enemies.values();
-        if rivals.any(|p| p.guardians > 0 && p.ground_guns > 0) {
-            return true;
-        }
-        if !t.policy.knobs.on("shore-prior") || engine::inspected(t).is_some() {
-            return false;
-        }
-    }
-    engine::mechanical(t)
-        && list(t.w.view, "players").iter().any(|p| {
-            p["own"] == false
-                && p["defeated"] != true
-                && crate::knowledge::Country::from_house(text(p, "country")).allied()
-        })
+    t.intel
+        .knowledge
+        .enemies
+        .values()
+        .any(|p| p.guardians > 0 && p.ground_guns > 0)
 }
 
 /// Hit points that a gun takes from robots in a hundred frames. A coil takes
@@ -1040,12 +1031,9 @@ fn fleet(t: &Turn, coast: Shore) -> Fleet {
     let horde = if engine::adaptive(t) {
         t.intel.knowledge.enemies.values().any(engine::flood)
             || t.policy.knobs.on("shore-prior")
-                && likely_horde(
-                    !engine::mechanical(t) && t.w.faces_soviets(),
-                    engine::inspected(t).map(engine::light),
-                )
+                && likely_horde(t.w.faces_soviets(), engine::inspected(t).map(engine::light))
     } else {
-        !engine::mechanical(t) && t.w.faces_soviets()
+        t.w.faces_soviets()
     };
     let mut f = Fleet {
         dolphins: n(DOLPHIN),
@@ -1631,6 +1619,11 @@ pub(super) fn keeps(t: &Turn, m: &Investment, report: &Assessment, code: &str) -
         return lifeline::keeps(t, code)
             || m.imminent && report.shore(t).landed
             || code == HUNTER && report.shore(t).overrun;
+    }
+    // A home defence bid can come from outside the fleet list. Leave
+    // its choice and quantity to the common planner, including on islands.
+    if report.pickets(t).urgent(t, code) {
+        return true;
     }
     if let Some(bids) = report.bids(t, m) {
         return bids.keeps(code);
@@ -2753,10 +2746,26 @@ mod tests {
             "tanks over there"
         );
         assert!(!first(true, "Americans", NavalWar, &[], None));
-        assert!(
-            first(false, "Arabs", Standard, &[], None),
-            "an engine sleeps"
-        );
+        for country in ["Arabs", "Americans", "YuriCountry"] {
+            for mode in [Standard, NavalWar] {
+                for shore in [None, Some(true), Some(false)] {
+                    assert_eq!(
+                        first(false, country, mode, &[], shore),
+                        first(true, country, mode, &[], shore),
+                        "{country} {mode:?} {shore:?}"
+                    );
+                }
+            }
+        }
+        assert!(!first(false, "Arabs", Standard, &[], None));
+        assert!(first(false, "Arabs", Standard, &[], Some(true)));
+        assert!(!first(
+            false,
+            "Arabs",
+            Standard,
+            &["--ablate", "shore-prior"],
+            Some(true)
+        ));
         assert!(!first(
             true,
             "Arabs",
@@ -2783,8 +2792,10 @@ mod tests {
         );
         let off = ["--ablate", "rush-surplus", "--ablate", "rush-wells"];
         assert!(rushed(bot, 2_500, None, &off).is_empty());
-        // Against an engine the men swim along, and nothing else changes.
-        assert!(!rushed((false, "Arabs"), 2_500, None, &[]).contains(&"GAYARD"));
+        assert_eq!(
+            rushed((false, "Arabs"), 2_500, None, &[]),
+            rushed(bot, 2_500, None, &[])
+        );
     }
 
     #[test]

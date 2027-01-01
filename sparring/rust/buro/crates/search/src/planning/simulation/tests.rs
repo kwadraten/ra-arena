@@ -6,6 +6,49 @@ use crate::planning::{
 };
 
 #[test]
+fn focused_targets_keep_first_ties_and_recheck_range_and_visibility() {
+    // At half-health damage the first target is worth 50 before approach.
+    // A second target worth 51 must be less than three units out of range.
+    let r = 2 * SCALE;
+    let c = Context::default();
+    for (case, first, second, y, threat, winner) in [
+        ("fractional gain", 0, 0, 0, 1, 0),
+        ("one point", 0, 0, 0, 2, 1),
+        ("below cutoff", 0, 2, 32, 2, 1),
+        ("exact cutoff", 0, 3, 0, 2, 0),
+        ("above cutoff", 0, 2, 33, 2, 0),
+        ("negative tie", 300, 300, 0, 0, 0),
+        ("negative improvement", 300, 299, 0, 0, 1),
+    ] {
+        let mut b = battle(2, 1);
+        let Point(x, z) = b.actors[2].pos;
+        for (i, dx, dy, bonus) in [(0, first, 0, 0), (1, second, y, threat)] {
+            b.actors[i].pos = Point(x + r + dx, z + dy);
+            b.actors[i].value = 0;
+            b.actors[i].threat = bonus;
+            weapon(&mut b, 2, i, 50).range = r;
+        }
+        let e = Evidence::new(&b, &c).unwrap();
+        for model in [Reply::Focus, Reply::Kite] {
+            let mut s = Sim::new(&e, model);
+            for (hidden, expected) in [
+                (0, Some(winner)),
+                (bit(winner), Some(1 - winner)),
+                (bit(0) | bit(1), None),
+                (0, Some(winner)),
+            ] {
+                s.hidden = hidden;
+                assert_eq!(
+                    s.choose(&e, 2, model, false, false),
+                    expected,
+                    "{case} {model:?} hidden={hidden}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn crush_rows_match_the_validated_matrix_through_the_last_actor() {
     let n = MAX_ACTORS;
     let c = Context::default();
@@ -591,6 +634,64 @@ fn nearby_publicly_same_owner_defender_reacts_only_after_damage() {
         assert_eq!(s.events.reliefs, usize::from(!other));
         assert_eq!(s.pieces[2].at != before, !other);
     }
+}
+
+#[test]
+fn regroup_leaders_need_mobility_and_auto_acquisition_of_this_target() {
+    let mut b = battle(2, MAX_ACTORS - 2);
+    let last = MAX_ACTORS - 1;
+    for i in [2, 3, 4, 5, last] {
+        b.actors[i].mobile = true;
+        b.actors[i].speed = 16;
+        weapon(&mut b, i, 0, 20).no_auto = i == 4;
+    }
+    b.actors[2].mobile = false;
+    b.actors[3].speed = 0;
+    weapon(&mut b, 4, 1, 20);
+    let c = Context {
+        controls: vec![cc(5, 1)],
+        ..Context::default()
+    };
+    let e = Evidence::new(&b, &c).unwrap();
+    assert_eq!(e.leaders[0], bit(last));
+    assert_eq!(e.leaders[1], bit(4));
+}
+
+#[test]
+fn regroup_preserves_whole_cell_ties_and_rechecks_available_leaders() {
+    let mut b = battle(1, 2);
+    b.actors[1].pos = Point(14 * SCALE, 10 * SCALE);
+    for i in 1..=2 {
+        b.actors[i].mobile = true;
+        b.actors[i].speed = 16;
+        weapon(&mut b, i, 0, 20).range = SCALE;
+    }
+    let c = Context {
+        tracks: vec![Track::Own(9), contact("A", "front"), contact("A", "rear")],
+        ..Context::default()
+    };
+    let e = Evidence::new(&b, &c).unwrap();
+    let mut s = scene(&e, Reply::Hold);
+    let place = |y| Point(10 * SCALE + 1, 10 * SCALE + y);
+    // A one-unit horizontal offset makes each radius slightly larger than
+    // the indicated whole vertical distance. The pursuer is four cells away.
+    for (y, expected) in [
+        (3 * SCALE, None),
+        (5 * SCALE, None),
+        (5 * SCALE + 1, Some(Act::Guard)),
+        (3 * SCALE - 1, Some(Act::Move(place(3 * SCALE - 1)))),
+    ] {
+        s.pieces[2].at = place(y);
+        assert_eq!(s.behavior(&e, 1, Reply::Hold), expected, "offset={y}");
+    }
+    s.held[2] = Some(Held { by: 1, limit: 0 });
+    assert_eq!(s.behavior(&e, 1, Reply::Hold), None);
+    s.held[2] = None;
+    s.hidden = bit(2);
+    assert_eq!(s.behavior(&e, 1, Reply::Hold), None);
+    s.hidden = 0;
+    let order = Act::Move(s.pieces[2].at);
+    assert_eq!(s.behavior(&e, 1, Reply::Hold), Some(order));
 }
 
 #[test]
@@ -1201,6 +1302,32 @@ fn final_interval_counts_only_impacts_arriving_inside_the_horizon() {
         s.finish(&e);
         assert_eq!(s.pieces[0].hp, if flight == 15 { 0 } else { 100 });
         assert_eq!(s.brink(&e) > 0, flight == 16);
+    }
+}
+
+#[test]
+fn approach_storage_is_reused_without_replaying_a_previous_branch() {
+    let mut b = battle(1, 1);
+    let h = weapon(&mut b, 0, 1, 25);
+    h.range = 2 * SCALE;
+    h.locked = true;
+    let c = Context::default();
+    let e = Evidence::new(&b, &c).unwrap();
+    let mut scratch = Approaches::default();
+    for (model, slot, hp) in [
+        (Reply::Nearest, 0, 75),
+        (Reply::Hold, 1, 100),
+        (Reply::Focus, 0, 75),
+    ] {
+        let mut s = Sim::new(&e, model);
+        s.orders(&e, &[slot], None);
+        s.step_with(&e, model, 0, &mut scratch);
+        assert_eq!(s.pieces[1].hp, hp, "{model:?} slot={slot}");
+        let capacity = scratch.0.capacity();
+        assert!(capacity >= 1);
+        s.step_with(&e, model, 1, &mut scratch);
+        assert_eq!(s.pieces[1].hp, hp, "{model:?} reload");
+        assert_eq!(scratch.0.capacity(), capacity);
     }
 }
 

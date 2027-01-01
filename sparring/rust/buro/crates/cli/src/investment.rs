@@ -329,16 +329,8 @@ impl Investment {
             .retain(|&(f, _)| w.frame.saturating_sub(f) <= 1600);
         let cash = w.cash.unwrap_or(0).clamp(0, 10000000);
         self.conservative_cash = cash;
-        self.imminent = turn.intel.targets.iter().any(|t| {
-            t.enemy
-                && t.danger > 0
-                && !t.stats.building
-                && (t.center().d(w.home) < 256
-                    || w.bases
-                        .iter()
-                        .any(|o| !TECH.contains(&o.code) && o.pos.d(t.center()) <= 81))
-        }) || crate::campaign::rushing(turn);
         self.raids.observe(turn);
+        self.imminent = self.raids.contact || crate::campaign::rushing(turn);
         self.mines.observe(turn, tasks);
         self.active = if self.mines.enabled {
             w.bases

@@ -62,6 +62,55 @@ fn opening_prefers_nearby_neutral_income_but_preserves_feasible_theft() {
         assert!(orders.iter().any(|a| a == expected), "{variant} {orders:?}");
     }
 }
+
+#[test]
+fn a_walk_in_uses_only_a_live_actor_specific_action_without_a_catalogue() {
+    let mut v = view();
+    v["units"] = json!([obj("u", "SPY", 3)]);
+    v["enemies"] = json!([obj("a", "GAREFN", 8), obj("b", "E1", 7)]);
+    v["enemies"][0]["category"] = json!("building");
+    v["actions"] = json!([{"id":"mask","kind":"disguise","unit":"u","target":"b"},
+             {"id":"other","kind":"infiltrate","unit":"someone","target":"a"}]);
+    let mut bot = Bot::default();
+    assert!(bot.decide(&v).unwrap().is_empty());
+    advance(&mut v, 1);
+    v["actions"][1]["unit"] = json!("u");
+    v["actions"][1]["id"] = json!("in");
+    v["maxOrdersPerStep"] = json!(0);
+    assert!(bot.decide(&v).unwrap().is_empty());
+    advance(&mut v, 2);
+    v["maxOrdersPerStep"] = json!(1);
+    assert_eq!(bot.decide(&v).unwrap(), ["mask"]);
+    advance(&mut v, 3);
+    v["actions"].as_array_mut().unwrap().truncate(1);
+    assert!(bot.decide(&v).unwrap().is_empty());
+    advance(&mut v, 4);
+    v["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"new","kind":"infiltrate","unit":"u","target":"a"}));
+    v["enemies"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"dog","type":"DOG","category":"infantry","x":7,"y":7}));
+    assert!(bot.decide(&v).unwrap().is_empty());
+}
+
+#[test]
+fn the_absent_catalogue_exception_must_not_override_actual_infiltration_rules() {
+    let mut bot = Bot {
+        book: compile(
+            "[InfantryTypes]\n5=SPY\n6=E1\n[SPY]\nInfiltrate=yes\nAgent=yes\n[BuildingTypes]\n7=GAREFN\n[GAREFN]\nSpyable=no\nRefinery=yes\nStorage=2000\n",
+        ),
+        ..Default::default()
+    };
+    let mut v = view();
+    v["units"] = json!([{"id":"u","type":"SPY","category":"infantry","x":3,"y":7}]);
+    v["enemies"] = json!([{"id":"a","type":"GAREFN","category":"building","x":8,"y":7},{"id":"b","type":"E1","category":"infantry","x":7,"y":7}]);
+    v["actions"] = json!([{"id":"mask","kind":"disguise","unit":"u","target":"b"},
+             {"id":"entry","kind":"infiltrate","unit":"u","target":"a"}]);
+    assert!(bot.decide(&v).unwrap().is_empty());
+}
 fn carrier() -> Bot {
     Bot {
         book: compile(

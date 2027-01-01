@@ -63,7 +63,7 @@ fn margin(own: &Start, foe: &Start, march: i32, approach: i32) -> Option<i32> {
 }
 
 pub(super) fn ready(w: &World, g: &Geography, b: &Book, p: Policy, country: Country) -> bool {
-    let Some(enemy) = human_land(w, p) else {
+    let Some(enemy) = land_rival(w, p) else {
         return false;
     };
     let Some((_ore, pad)) = g.atlas.heart else {

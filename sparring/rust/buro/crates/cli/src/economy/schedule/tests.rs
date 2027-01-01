@@ -1,4 +1,5 @@
 use super::*;
+mod supply;
 use crate::{
     geography::Geography,
     options::{Options, Policy},
@@ -349,6 +350,156 @@ fn wealth_orders(t: &Turn, p: &Production, jobs: usize, danger: bool) -> Vec<Str
 }
 
 #[test]
+fn the_first_port_can_wait_on_a_redundant_search_but_never_on_a_missing_scout() {
+    use crate::memory::{Probe, Question};
+    let mut book = crate::rules::tests::compile(
+        "[InfantryTypes]\n1=BRUTE\n2=INIT\n[BuildingTypes]\n1=YACNST\n2=YABRCK\n3=YAYARD\n4=CAOILD\n\
+         [BRUTE]\nStrength=200\nSpeed=6\nCost=500\nSight=6\n[INIT]\nStrength=75\nSpeed=4\nCost=200\n\
+         [YACNST]\nConstructionYard=yes\nFactory=BuildingType\nStrength=1000\n\
+         [YABRCK]\nFactory=InfantryType\nStrength=500\n\
+         [YAYARD]\nFactory=UnitType\nNaval=yes\nCost=1000\nStrength=800\n\
+         [CAOILD]\nCapturable=yes\nProduceCashDelay=100\nProduceCashAmount=20\nStrength=500\n",
+    );
+    book.build_speed = 700;
+    book.multi = 800;
+    let (_, mut base) = input(6300);
+    base["frame"] = json!(1440);
+    base["units"] = json!([{"id":"runner","type":"BRUTE","category":"infantry","x":10,"y":7,"health":100,"capabilities":["march"]}]);
+    base["buildings"] = json!([
+        {"id":"home","type":"YACNST","category":"building","x":5,"y":5,"health":100},
+        {"id":"camp","type":"YABRCK","category":"building","x":8,"y":6,"health":100}
+    ]);
+    base["actions"] = json!([{"id":"train","kind":"produce","type":"BRUTE","category":"infantry"}]);
+    base["production"] =
+        json!([{"category":"building","type":"YAYARD","state":"building","progress":65}]);
+    base["exploredTerrain"] = json!(
+        (0..30)
+            .map(|y| json!({"x":0,"y":y,"cells":"00000000000000000000000022200000"}))
+            .collect::<Vec<_>>()
+    );
+    for case in [
+        "building",
+        "ready",
+        "placed",
+        "same direction",
+        "split",
+        "urgent",
+        "lost",
+        "slow",
+        "hurt",
+        "held",
+        "immobile",
+        "paused",
+        "queued",
+        "no placement",
+        "merely offered",
+        "home oil",
+        "barred",
+        "income",
+        "alarm",
+        "danger",
+        "standard",
+    ] {
+        let mut v = base.clone();
+        match case {
+            "lost" => v["units"] = json!([]),
+            "slow" => v["units"][0]["type"] = json!("INIT"),
+            "hurt" => v["units"][0]["health"] = json!(30),
+            "immobile" => v["units"][0]["capabilities"] = json!([]),
+            "paused" | "queued" => v["production"][0]["state"] = json!(case),
+            "ready" | "no placement" => {
+                v["production"][0]["progress"] = json!(100);
+                v["production"][0]["state"] = json!("ready");
+                if case == "ready" {
+                    v["actions"].as_array_mut().unwrap().push(json!({"id":"place","kind":"place","type":"YAYARD","category":"building","x":23,"y":7}));
+                }
+            }
+            "placed" => {
+                v["production"] = json!([]);
+                v["buildings"].as_array_mut().unwrap().push(json!({"id":"port","type":"YAYARD","category":"building","x":23,"y":7,"health":100}));
+            }
+            "merely offered" => {
+                v["production"] = json!([]);
+                v["actions"].as_array_mut().unwrap().push(
+                    json!({"id":"dock","kind":"produce","type":"YAYARD","category":"building"}),
+                );
+            }
+            "income" => v["buildings"].as_array_mut().unwrap().push(
+                json!({"id":"oil","type":"CAOILD","category":"building","x":3,"y":4,"health":100}),
+            ),
+            _ => {}
+        }
+        let w = World::read(&v).unwrap();
+        let mut map = Geography::default();
+        map.update(&w);
+        map.atlas.unsettled = true;
+        map.atlas.islets.push(Cell(29, 5));
+        if case == "home oil" {
+            map.atlas.wells.push(Cell(7, 5));
+        }
+        if case == "barred" {
+            map.atlas.barred.push(Cell(29, 5));
+        }
+        let ids = Registry::default().advance(&w, &book);
+        let mut policy = Policy::default();
+        if case != "standard" {
+            policy.mode = crate::options::MatchMode::Megawealth;
+        }
+        let mut intel = Intel::read(&w, &book, policy);
+        intel.directive = Default::default();
+        if matches!(case, "same direction" | "split" | "urgent") {
+            let other = if case == "split" {
+                Cell(7, 26)
+            } else {
+                Cell(22, 7)
+            };
+            for at in [Cell(19, 7), other] {
+                intel.knowledge.probes.push(Probe {
+                    at,
+                    question: if case == "urgent" {
+                        Question::Landing
+                    } else {
+                        Question::Economy
+                    },
+                    priority: 30,
+                });
+            }
+        }
+        let t = Turn {
+            w: &w,
+            map: &map,
+            ids: &ids,
+            book: &book,
+            intel: &intel,
+            policy,
+        };
+        let mut p = Production::default();
+        p.observe(&t);
+        let mut a = Activity::default();
+        if case == "held" {
+            a.occupied.insert(ids.id(w.units[0]));
+        }
+        if case == "alarm" {
+            a.rear_alarm = Some(w.home);
+        }
+        let defer = matches!(case, "building" | "ready" | "placed" | "same direction");
+        assert!(
+            crate::fronts::request(&t, &a, &p, false).is_some(),
+            "{case}"
+        );
+        assert_eq!(
+            Request::scout(&t, &a, &p, case == "danger").is_none(),
+            defer,
+            "{case}"
+        );
+        if case == "building" {
+            // A different buyer can still nominate the very same infantry.
+            assert_eq!(select(&t, &p, 0, &[(239, "BRUTE")]).1, ["BRUTE"]);
+        }
+    }
+}
+
+#[test]
 fn only_a_usable_first_oil_crossing_can_postpone_the_factory_or_hold_a_wage() {
     let mut b = crate::rules::tests::compile(
         "[BuildingTypes]\n1=YACNST\n2=YABRCK\n3=YAWEAP\n4=YAYARD\n5=NAPSIS\n\
@@ -569,6 +720,233 @@ fn wealth_reserve_prices_the_three_houses_and_releases_after_loss() {
                 );
             });
         }
+    }
+}
+
+#[test]
+fn a_naval_screen_can_fund_the_first_site_but_never_borrow_an_oil_payment() {
+    let book = crate::rules::tests::compile(
+        "[General]\nBuildSpeed=.7\n[BuildingTypes]\n10=NACNST\n11=NAHAND\n12=CAOILD\n13=NAFLAK\n14=NABNKR\n\
+         [NACNST]\nConstructionYard=yes\nFactory=BuildingType\nStrength=800\n\
+         [NAHAND]\nFactory=InfantryType\nStrength=400\n\
+         [CAOILD]\nCapturable=yes\nProduceCashDelay=80\nProduceCashAmount=40\nStrength=500\n\
+         [NAFLAK]\nIsBaseDefense=yes\nTechLevel=1\nPower=-40\nCost=900\nStrength=500\nPrimary=Flak\n\
+         [NABNKR]\nIsBaseDefense=yes\nCost=400\nStrength=500\n\
+         [InfantryTypes]\n10=E2\n[E2]\nCost=120\nSpeed=4\nStrength=100\nPrimary=Gun\n\
+         [VehicleTypes]\n10=SUB\n11=SAPC\n[SUB]\nNaval=yes\nStrength=500\nSpeed=5\n\
+         [SAPC]\nNaval=yes\nPassengers=8\nStrength=300\nSpeed=7",
+    );
+    let ordinary = &["E2", "NABNKR"][..];
+    for (case, cash, expected) in [
+        ("screen", 899, &[][..]),
+        ("exact", 900, &["NAFLAK"]),
+        ("surplus", 1020, &["E2", "NAFLAK"]),
+        ("transport", 899, ordinary),
+        ("distant", 899, ordinary),
+        ("early", 899, ordinary),
+        ("lost oil", 899, ordinary),
+        ("no power", 899, ordinary),
+        ("landing", 899, ordinary),
+        ("pair", 899, ordinary),
+        ("empty pair", 899, &[]),
+        ("no offer", 899, ordinary),
+        ("covered", 899, ordinary),
+        ("busy", 899, &["E2"]),
+        ("under fire", 899, ordinary),
+        ("under fire funded", 900, &["NAFLAK"]),
+    ] {
+        let (_, mut v) = input(cash);
+        v["units"] = json!([]);
+        v["buildings"] = json!([
+            {"id":"hq","type":"NACNST","category":"building","x":5,"y":5,"health":100},
+            {"id":"camp","type":"NAHAND","category":"building","x":7,"y":5,"health":100},
+            {"id":"oil","type":"CAOILD","category":"building","x":9,"y":6,"health":100}
+        ]);
+        v["enemies"] = json!([{"id":"ship","type":"SUB","category":"naval","x":18,"y":5,"health":100,"owner":"red"}]);
+        v["actions"] = json!([
+            {"id":"guard","kind":"produce","category":"infantry","type":"E2"},
+            {"id":"gun","kind":"produce","category":"defense","type":"NABNKR"},
+            {"id":"site","kind":"produce","category":"defense","type":"NAFLAK"}
+        ]);
+        match case {
+            "transport" => v["enemies"][0]["type"] = json!("SAPC"),
+            "distant" => v["enemies"][0]["x"] = json!(72),
+            "lost oil" => v["buildings"][2]["health"] = json!(0),
+            "no power" => v["economy"]["powerOutput"] = json!(60),
+            "landing" => v["enemies"].as_array_mut().unwrap().push(json!({"id":"foe","type":"E2","category":"infantry","x":9,"y":5,"health":100,"owner":"red"})),
+            "pair" | "empty pair" => {
+                v["exploredTerrain"] = json!([{"x":17,"y":6,"cells":"ii"}]);
+                let cargo = i32::from(case == "pair");
+                v["enemies"].as_array_mut().unwrap().extend((0..2).map(|i|
+                    json!({"id":format!("boat{i}"),"type":"SAPC","category":"naval",
+                        "x":17+i,"y":6,"owner":"red","health":100,"occupants":cargo})));
+            }
+            "covered" => v["buildings"].as_array_mut().unwrap().push(json!({"id":"post","type":"NAFLAK","category":"defense","x":6,"y":6,"health":100})),
+            "no offer" => { v["actions"].as_array_mut().unwrap().pop(); }
+            "busy" => v["production"] = json!([{"type":"NABNKR","category":"defense","state":"paused","progress":50}]),
+            _ => {}
+        }
+        at(&book, &v, false, |base| {
+            let policy = Policy {
+                mode: crate::options::MatchMode::Megawealth,
+                ..base.policy
+            };
+            let mut intel = Intel::read(base.w, &book, policy);
+            intel.directive.country = crate::campaign::Country::Russia;
+            intel.directive.opening = crate::campaign::Opening::Island;
+            intel.knowledge.siege_eta = Some(if case == "early" { 8_000 } else { 500 });
+            if case.starts_with("under fire") {
+                intel
+                    .knowledge
+                    .doubts
+                    .entry("red".into())
+                    .or_default()
+                    .sieges = 1;
+            }
+            let mut map = Geography::default();
+            map.update(base.w);
+            let t = Turn {
+                policy,
+                map: &map,
+                intel: &intel,
+                ..*base
+            };
+            let mut p = Production::default();
+            p.observe(&t);
+            let mut bids = vec![
+                Request::from_pair((248, "E2")),
+                Request::from_pair((226, "NABNKR")),
+            ];
+            bids.extend(flak::requests(&t, &p).into_iter().map(Request::from_pair));
+            let mut m = Investment::default();
+            m.imminent = true;
+            let mut out = vec![];
+            Offers::read(t.w, EconomyPolicy::read(&policy.knobs), &p).suggest(
+                &t,
+                &m,
+                &Activity::default(),
+                &crate::relay::Requests::default(),
+                &mut bids,
+                &mut out,
+            );
+            let mut chosen = out
+                .iter()
+                .map(|(_, intent)| {
+                    let Offered(a) = intent else { panic!() };
+                    text(a, "type")
+                })
+                .collect::<Vec<_>>();
+            chosen.sort_unstable();
+            assert_eq!(chosen, expected, "{case} cash={cash}");
+        });
+    }
+}
+
+#[test]
+fn a_short_wait_for_the_second_interceptor_only_delays_ground_armor() {
+    let book = crate::rules::tests::compile(
+        "[General]\nBuildSpeed=.7\n[BuildingTypes]\n10=NACNST\n11=CAOILD\n12=NAFLAK\n13=NAWEAP\n\
+         [NACNST]\nConstructionYard=yes\nFactory=BuildingType\nStrength=800\n\
+         [NAWEAP]\nFactory=UnitType\nStrength=1000\n\
+         [CAOILD]\nCapturable=yes\nProduceCashDelay=100\nProduceCashAmount=20\nStrength=500\n\
+         [NAFLAK]\nIsBaseDefense=yes\nTechLevel=1\nPower=-40\nCost=1000\nStrength=500\nPrimary=Flak\n\
+         [InfantryTypes]\n10=E2\n[E2]\nCost=100\nSpeed=4\nStrength=100\nPrimary=Gun\n\
+         [VehicleTypes]\n10=HTNK\n11=HTK\n12=SUB\n\
+         [HTNK]\nCost=900\nStrength=400\nSpeed=5\nPrimary=Gun\n\
+         [HTK]\nCost=500\nStrength=200\nSpeed=8\nPrimary=Gun\nSecondary=Flak\n\
+         [SUB]\nNaval=yes\nCost=900\nStrength=500\nSpeed=5\nPrimary=Gun",
+    );
+    for (case, expected) in [
+        ("tank first", ""),
+        ("tank last", ""),
+        ("low yield", "HTNK"),
+        ("no siege", "HTNK"),
+        ("no gun", "HTNK"),
+        ("no current", "HTNK"),
+        ("offline", "HTNK"),
+        ("incoming", "HTNK"),
+        ("shore", "HTNK"),
+        ("funded", "NAFLAK"),
+        ("mobile", "HTK"),
+        ("ship", "SUB"),
+    ] {
+        let (_, mut v) = input(if case == "funded" { 1000 } else { 900 });
+        v["units"] = json!([]);
+        v["buildings"] = json!([
+            {"id":"hq","type":"NACNST","category":"building","x":5,"y":5,"health":100},
+            {"id":"factory","type":"NAWEAP","category":"building","x":7,"y":5,"health":100},
+            {"id":"oil","type":"CAOILD","category":"building","x":9,"y":6,"health":100},
+            {"id":"post","type":"NAFLAK","category":"building","x":6,"y":6,"health":100}
+        ]);
+        let (unit, cat) = match case {
+            "mobile" => ("HTK", "vehicle"),
+            "ship" => ("SUB", "naval"),
+            _ => ("HTNK", "vehicle"),
+        };
+        v["actions"] = json!([
+            {"id":"u","kind":"produce","category":cat,"type":unit},
+            {"id":"site","kind":"produce","category":"defense","type":"NAFLAK"}
+        ]);
+        match case {
+            "no gun" => {
+                v["buildings"].as_array_mut().unwrap().pop();
+            }
+            "no current" => v["economy"]["powerOutput"] = json!(60),
+            "offline" => v["buildings"][3]["online"] = json!(false),
+            "incoming" => {
+                v["enemies"] = json!([{"id":"missile","type":"DMISL","category":"aircraft","x":15,"y":5,"health":100,"owner":"red"}])
+            }
+            "shore" => {
+                v["enemies"] = json!([{"id":"foe","type":"E2","category":"infantry","x":9,"y":5,"health":100,"owner":"red"}])
+            }
+            _ => {}
+        }
+        at(&book, &v, false, |base| {
+            let policy = Policy {
+                mode: crate::options::MatchMode::Megawealth,
+                ..base.policy
+            };
+            let mut intel = Intel::read(base.w, &book, policy);
+            if case != "no siege" {
+                intel
+                    .knowledge
+                    .doubts
+                    .entry("red".into())
+                    .or_default()
+                    .sieges = 1;
+            }
+            let t = Turn {
+                policy,
+                intel: &intel,
+                ..*base
+            };
+            let mut p = Production::default();
+            p.observe(&t);
+            let mut bids = vec![Request::from_pair((
+                if case == "tank first" { 246 } else { 240 },
+                unit,
+            ))];
+            bids.extend(flak::requests(&t, &p).into_iter().map(Request::from_pair));
+            let mut a = Activity::default();
+            a.outlook.oils = if case == "low yield" { 60 } else { 720 };
+            let mut out = vec![];
+            Offers::read(t.w, EconomyPolicy::read(&policy.knobs), &p).suggest(
+                &t,
+                &Investment::default(),
+                &a,
+                &crate::relay::Requests::default(),
+                &mut bids,
+                &mut out,
+            );
+            let chosen = out
+                .iter()
+                .map(|(_, order)| {
+                    let Offered(q) = order else { panic!() };
+                    text(q, "type")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(chosen.join(" "), expected, "{case}");
+        });
     }
 }
 

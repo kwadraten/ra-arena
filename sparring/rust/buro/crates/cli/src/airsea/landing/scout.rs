@@ -49,6 +49,57 @@ fn quorum(robot: Stats, guards: &[(Stats, i32)]) -> Option<usize> {
     (VANGUARD..=MOST).find(|&n| left(n).is_some_and(|x| x >= LEFT))
 }
 
+/// Two wells can finance an entire wave. If a single scout can look at
+/// the objective during production, its report can still change that wave.
+/// This estimate grants no command and never counts a projected passenger.
+pub(crate) fn early_look(t: &Turn, goal: Cell) -> bool {
+    if !t.policy.knobs.on("adaptive-opponent") || t.w.limit == 0 {
+        return false;
+    }
+    let s = t.book.get(ROBOT, "vehicle", 0, None);
+    if !s.body_known || s.speed <= 0 || !s.cost_known {
+        return false;
+    }
+    // Preserve the observation contract when the last few finish. An
+    // empty approach before any house is seen has no positive report.
+    if t.intel.shore.is_some() {
+        return true;
+    }
+    let n = t.w.count(&[ROBOT]);
+    if n == 0 || n >= VANGUARD {
+        return false;
+    }
+    let factories =
+        t.w.bases
+            .iter()
+            .filter(|b| {
+                b.hp != Some(0)
+                    && b.raw["underConstruction"] != true
+                    && t.book.kind(b.code) == crate::rules::Kind::Factory
+            })
+            .count();
+    let Some(cycle) = t.book.duration(s, factories) else {
+        return false;
+    };
+    // The current head might be about to leave the works. Budget only
+    // the remaining full cycles, and leave one step to use the sighting.
+    let budget = cycle.saturating_mul((VANGUARD - n - 1) as i32);
+    t.w.units.iter().any(|&u| {
+        u.code == ROBOT
+            && u.hp.is_some_and(|hp| hp > 50)
+            && u.raw["online"] != false
+            && u.can("march")
+            && !t.w.loaded(u)
+            && crate::ballistics::closing(
+                crate::strategic::point(u.pos).distance(crate::strategic::point(goal)),
+                0,
+                WATCH * SCALE,
+                s.speed,
+            )
+            .is_some_and(|flight| flight.saturating_add(16) < budget)
+    })
+}
+
 /// Who looks on: the first robot, until the group sets sail.
 fn pick(t: &Turn, old: Option<Actor>, sailing: bool, reported: bool) -> Option<Actor> {
     if !crate::economy::harbour::probes(t)
@@ -174,26 +225,19 @@ mod tests {
         )
     }
 
-    fn observe(state: &mut Crossing, book: &crate::rules::Book, at: u32) {
+    fn encounter(
+        state: &mut Crossing,
+        book: &crate::rules::Book,
+        at: u32,
+        units: Vec<serde_json::Value>,
+        enemies: Vec<serde_json::Value>,
+    ) -> (bool, usize) {
         use crate::{
             campaign::Opening,
             options::{MatchMode, Policy},
             strategic::Intel,
         };
         use serde_json::json;
-        let units: Vec<_> = (!state.lost)
-            .then(|| {
-                json!({"id":"s","type":"ROBO",
-            "category":"vehicle","x":85,"y":10,"health":100,"capabilities":["march"]})
-            })
-            .into_iter()
-            .collect();
-        let enemies = [
-            json!({"id":"post","type":"NAPOWR","category":"building","owner":"foe",
-                    "x":96,"y":10,"health":100}),
-            json!({"id":format!("man-{at}"),"type":"E2","category":"infantry",
-                   "owner":"foe","x":94,"y":10,"health":100}),
-        ];
         let v = json!({"tick":at/16,"frame":at,"rally":[10,10],"units":units,"actions":[],
                    "buildings":[{"id":"h","type":"GACNST","category":"building","x":10,"y":10,"health":100}],
                    "enemies":enemies,"neutralBuildings":[],"production":[],
@@ -213,6 +257,8 @@ mod tests {
         let mut intel = Intel::read(&w, book, policy);
         state.memory.observe(&w, &map, book, &mut intel, policy);
         intel.directive.opening = Opening::Island;
+        intel.shore = state.landing.open();
+        intel.crowd = state.landing.crowd(at);
         let t = Turn {
             w: &w,
             map: &map,
@@ -226,6 +272,135 @@ mod tests {
         state
             .landing
             .plan(&t, &mut activity, &mut orders, &Default::default(), 0);
+        let back = orders
+            .iter()
+            .filter(|(_, o)| matches!(o,Intent::Route(_,p,false) if !afar(*p,HOME,5)))
+            .count();
+        (activity.events.contains(&"landing_regroup"), back)
+    }
+
+    fn observe(state: &mut Crossing, book: &crate::rules::Book, at: u32) {
+        use serde_json::json;
+        let units: Vec<_> = (!state.lost)
+            .then(|| {
+                json!({"id":"s","type":"ROBO",
+            "category":"vehicle","x":85,"y":10,"health":100,"capabilities":["march"]})
+            })
+            .into_iter()
+            .collect();
+        let enemies = vec![
+            json!({"id":"post","type":"NAPOWR","category":"building","owner":"foe",
+                    "x":96,"y":10,"health":100}),
+            json!({"id":format!("man-{at}"),"type":"E2","category":"infantry",
+                   "owner":"foe","x":94,"y":10,"health":100}),
+        ];
+        encounter(state, book, at, units, enemies);
+    }
+
+    #[test]
+    fn losing_a_crossing_calls_the_column_home_even_after_contact_breaks() {
+        use serde_json::json;
+        let book = crossing_book();
+        let pass = |s: &mut Crossing, at: u32, x: i32, n: i32, m: i32| {
+            let units = (0..n)
+                .map(|i| {
+                    json!({"id":format!("r{i}"),"type":"ROBO",
+                "category":"vehicle","x":x-i/5,"y":8+i%5,"health":100,"capabilities":["march"]})
+                })
+                .collect();
+            let guards = (0..m)
+                .map(|i| {
+                    json!({"id":format!("g-{at}-{i}"),"type":"E2",
+                "category":"infantry","owner":"foe","x":x+3+i/6,"y":8+i%6,"health":100})
+                })
+                .collect();
+            encounter(s, &book, at, units, guards)
+        };
+        let voyage = || {
+            let mut state = Crossing::default();
+            state.landing.sailing = true;
+            state.landing.assault = true;
+            state
+        };
+        let mut state = voyage();
+        assert_eq!(pass(&mut state, 6400, 60, 5, 24), (true, 5));
+        assert_eq!(state.landing.open(), Some(false));
+        assert!(!state.landing.sailing && !state.landing.repelled());
+        assert_eq!(pass(&mut state, 6416, 57, 5, 0), (false, 5));
+        pass(&mut state, 7360, 18, 5, 0);
+        assert_ne!(state.landing.open(), Some(false), "a retreat is temporary");
+        for (x, n, m) in [(60, 5, 7), (60, 2, 24), (18, 5, 24), (60, 14, 8)] {
+            assert!(!pass(&mut voyage(), 6400, x, n, m).0, "{x} {n} {m}");
+        }
+        let mut last = voyage();
+        last.landing.last = true;
+        assert!(!pass(&mut last, 6400, 60, 5, 24).0);
+    }
+
+    #[test]
+    fn funded_crossings_scout_only_if_a_report_can_beat_the_muster() {
+        use crate::{
+            options::{MatchMode, Policy},
+            strategic::Intel,
+            world::World,
+        };
+        use serde_json::json;
+        let b = crate::rules::tests::compile(
+            "[General]\nBuildSpeed=.7\n[VehicleTypes]\n1=ROBO\n\
+             [ROBO]\nStrength=180\nArmor=heavy\nCost=600\nSpeed=10\n\
+             [BuildingTypes]\n1=GAWEAP\n2=CAOILD\n\
+             [GAWEAP]\nFactory=UnitType\nStrength=1000\n\
+             [CAOILD]\nCapturable=yes\nProduceCashAmount=20\n",
+        );
+        for (name, n, report, want) in [
+            ("first", 1, None, true),
+            ("late", 6, None, false),
+            ("ready", 7, None, false),
+            ("reported", 7, Some(false), true),
+            ("damaged", 1, None, false),
+            ("distant", 1, None, false),
+            ("closed", 1, None, false),
+            ("stopped", 1, None, false),
+        ] {
+            let mut v = json!({"tick":350,"frame":5600,"rally":[10,10],"maxOrdersPerStep":10,
+                "buildings":[{"id":"works","type":"GAWEAP","category":"building","x":8,"y":10,"health":100},
+                {"id":"one","type":"CAOILD","category":"building","x":9,"y":15,"health":100},
+                {"id":"two","type":"CAOILD","category":"building","x":5,"y":15,"health":100}],
+                "units":(0..n).map(|j| json!({"id":format!("r{j}"),"type":"ROBO","category":"vehicle",
+                    "x":10+j,"y":10,"health":100,"capabilities":["march"]})).collect::<Vec<_>>(),
+                "actions":[],"enemies":[],"neutralBuildings":[],"production":[],"terrain":[]});
+            match name {
+                "damaged" => v["units"][0]["health"] = json!(40),
+                "closed" => v["buildings"][0]["underConstruction"] = json!(true),
+                "stopped" => v["units"][0]["online"] = json!(false),
+                _ => {}
+            }
+            let w = World::read(&v).unwrap();
+            let mut map = crate::geography::Geography::default();
+            map.update(&w);
+            map.atlas.opposite = Some(if name == "distant" {
+                Cell(266, 10)
+            } else {
+                GOAL
+            });
+            let ids = crate::tracking::Registry::default().advance(&w, &b);
+            let policy = Policy {
+                mode: MatchMode::NavalWar,
+                sealed: true,
+                ..Default::default()
+            };
+            let mut intel = Intel::read(&w, &b, policy);
+            intel.shore = report;
+            let t = Turn {
+                w: &w,
+                map: &map,
+                book: &b,
+                ids: &ids,
+                policy,
+                intel: &intel,
+            };
+            assert_eq!(crate::economy::harbour::probes(&t), want, "{name}");
+        }
     }
 
     #[test]

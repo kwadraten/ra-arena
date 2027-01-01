@@ -5,12 +5,13 @@ use super::{
     evidence::{CYCLES, Evidence, Reply},
     formation::Exchange,
     menu::{Codes, Path},
-    simulation::{Events, Sim},
+    simulation::{Approaches, Events, Sim},
 };
 
 #[derive(Default)]
 pub(super) struct Cache {
     rows: Vec<Row>,
+    approaches: Approaches,
 }
 #[derive(Default)]
 struct Row {
@@ -55,16 +56,16 @@ impl Cache {
                 if hits == 1 {
                     line.after_two.clone_from(&line.after_one);
                     line.after_two.orders(e, &p.next, Some(&p.root));
-                    line.after_two.step(e, m, 1);
+                    line.after_two.step_with(e, m, 1, &mut self.approaches);
                 }
                 line
             } else {
                 let mut one = Sim::new(e, m);
                 one.orders(e, &p.root, None);
-                one.step(e, m, 0);
+                one.step_with(e, m, 0, &mut self.approaches);
                 let mut two = one.clone();
                 two.orders(e, &p.next, Some(&p.root));
-                two.step(e, m, 1);
+                two.step_with(e, m, 1, &mut self.approaches);
                 let fresh = Line {
                     after_one: one,
                     after_two: two,
@@ -80,12 +81,12 @@ impl Cache {
         } else {
             state = Sim::new(e, m);
             state.orders(e, &p.root, None);
-            state.step(e, m, 0);
-            state.step(e, m, 1);
+            state.step_with(e, m, 0, &mut self.approaches);
+            state.step_with(e, m, 1, &mut self.approaches);
         }
         state.orders(e, &p.later, Some(&p.next));
         for tick in 2..CYCLES {
-            state.step(e, m, tick);
+            state.step_with(e, m, tick, &mut self.approaches);
         }
         state.finish(e);
         (state.value(e), state.events, state.exchange)

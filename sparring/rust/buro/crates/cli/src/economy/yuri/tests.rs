@@ -98,7 +98,16 @@ fn a_restricted_technology_tree_keeps_ground_queues_and_growth_open() {
             let requests = bids.requests();
             let asks = |code: &str| requests.iter().any(|(_, c)| c == code);
             assert!(bids.keeps("LTNK") && bids.keeps("YTNK"));
-            assert_eq!(asks("LTNK"), restricted, "{requests:?}");
+            // An available technology tree cannot stop a column today.
+            // With no controller on offer the exposed factory needs a tank
+            // while the barracks and the defensive line respond in parallel.
+            assert_eq!(asks("LTNK"), restricted || active_column, "{requests:?}");
+            if active_column {
+                assert!(
+                    requests.iter().any(|(p, c)| *p == 247 && c == "LTNK"),
+                    "{requests:?}"
+                );
+            }
             if restricted {
                 assert!(
                     ["YAPSYT", "YURI", "MIND", "DISK", "YATECH"]

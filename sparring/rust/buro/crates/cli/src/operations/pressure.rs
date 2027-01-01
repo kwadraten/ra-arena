@@ -17,9 +17,22 @@ pub(crate) struct Post {
     pub peak: i32,
     pub regroup: Option<Cell>,
     pub held: u32,
+    // Only tight shots at the edge of a reserve need explicit stations.
+    // A generic formation centered on one legal cell could cross the line.
+    stations: Option<Line>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    slots: [Cell; 12],
+    count: usize,
 }
 
 impl Post {
+    pub fn stations(&self) -> Option<&[Cell]> {
+        self.stations.as_ref().map(|line| &line.slots[..line.count])
+    }
+
     /// Pass a focus hint only on the final approach. It cannot authorize
     /// a chase or remove the tactical target check.
     pub fn fire_target(self) -> Option<Cell> {
@@ -32,6 +45,17 @@ impl Post {
                "focus":self.focus,"aim":self.aim.map(|p|[p.0,p.1]),
                "present":self.on_site,"sent_power":self.peak,"held":self.held})
     }
+}
+
+// Count remembered crews for this owner, including those momentarily
+// outside vision. An empty estimate is not evidence of a lone worker.
+fn thin_supply(t: &Turn, owner: &str) -> bool {
+    t.intel.directive.local_pressure == 0
+        && t.intel
+            .knowledge
+            .enemies
+            .get(owner)
+            .is_some_and(|q| matches!(q.workers, 1 | 2))
 }
 
 fn direct(focus: &str) -> bool {
@@ -257,7 +281,9 @@ impl Front<'_> {
                 } else {
                     continue;
                 };
-            if e.pos.d(self.goal) >= 14 * 14 {
+            // The worker may cross the reserve. The entire firing line
+            // still stays outside it, with a current track checked below.
+            if e.pos.d(self.goal) >= 14 * 14 || kind == "miner" && thin_supply(t, e.owner) {
                 out.push((e.pos, base - self.origin.d(e.pos).isqrt() * 16, kind));
             }
         }
@@ -357,7 +383,39 @@ impl Front<'_> {
             })
             .min_by_key(|e| (e.pos.d(target), e.pos, e.name))?;
         let weapon = self.tank.hit(&e.stats);
+        let forecast = if focus == "miner" && e.pos.d(self.goal) < 14 * 14 {
+            // A field anchor can select a different worker on the last
+            // leg. Recheck the actual owner and the current association.
+            if !thin_supply(t, e.owner) {
+                return None;
+            }
+            let worker = t.intel.targets.iter().find(|w| {
+                w.enemy
+                    && w.miner
+                    && w.center() == e.pos
+                    && w.object.code == e.name
+                    && text(w.object.raw, "owner") == e.owner
+            })?;
+            let trace = t.intel.knowledge.current_track(*worker, t.w.frame)?;
+            let next = if trace.trail.velocity? == Cell(0, 0) {
+                e.pos
+            } else {
+                crate::memory::projected(trace, t.w.frame, e.stats.speed)?
+            };
+            if !t.map.atlas.inside(next)
+                || !t.map.walk(next)
+                || t.map.obstruction(next)
+                || !crossing(t, e.pos, next)
+                || t.intel.knowledge.hazards.iter().any(|h| h.contains(next))
+            {
+                return None;
+            }
+            Some(next)
+        } else {
+            None
+        };
         (weapon.damage > 0 && !weapon.suicide).then_some(Shot {
+            forecast,
             aim: e.pos,
             target,
             min: weapon.min,
@@ -431,7 +489,11 @@ impl Front<'_> {
             return None;
         }
         let price = self.tank.price;
-        let risk = self.risk(t, step).max(proposed.approach / 2);
+        let edge = shot.filter(|s| s.forecast.is_some());
+        let mut risk = self.risk(t, step).max(proposed.approach / 2);
+        if edge.is_some() && step != at {
+            risk = risk.max(self.risk(t, at));
+        }
         let unknown = if t.map.visible(step) { 0 } else { price };
         let minimum = if direct(focus) {
             risk * 3 / 2 + price + unknown
@@ -444,10 +506,40 @@ impl Front<'_> {
         if self.budget < minimum {
             return None;
         }
+        let stations = if let Some(window) = edge {
+            // Price the final line before spending a leg to get there.
+            // The live roster and the actual available spaces are checked
+            // again on arrival. Never aim at the projection.
+            let mut line = Line {
+                slots: [at; 12],
+                count: 0,
+            };
+            for r in 0..=2_i32 {
+                for x in -r..=r {
+                    for y in -r..=r {
+                        if x.abs().max(y.abs()) != r || line.count == line.slots.len() {
+                            continue;
+                        }
+                        let p = Cell(at.0 + x, at.1 + y);
+                        if window.covers(t.w.home, p) && self.legal(t, from, p) {
+                            line.slots[line.count] = p;
+                            line.count += 1;
+                        }
+                    }
+                }
+            }
+            if line.count < 3 || line.count as i32 * price < minimum {
+                return None;
+            }
+            (step == at).then_some(line)
+        } else {
+            None
+        };
         Some(Post {
             step,
+            stations,
             goal: target,
-            aim: shot.map(|s| s.aim),
+            aim: shot.filter(|_| edge.is_none() || step == at).map(|s| s.aim),
             minimum,
             risk,
             value: value - risk / 2 - proposed.distance * 6,
@@ -460,7 +552,7 @@ impl Front<'_> {
                 .filter(|&p| {
                     p != step
                         && p.d(self.origin) <= 196
-                        && self.safe(t, p)
+                        && self.legal(t, self.origin, p)
                         && self.risk(t, p) * 2 <= price
                 }),
             held: 0,
@@ -496,6 +588,7 @@ fn towards(a: Cell, b: Cell, r: i32) -> Cell {
 
 #[derive(Clone, Copy)]
 struct Shot {
+    forecast: Option<Cell>,
     aim: Cell,
     target: Cell,
     min: i32,
@@ -504,20 +597,24 @@ struct Shot {
 }
 
 impl Shot {
+    fn covers(self, home: Cell, p: Cell) -> bool {
+        if p.d(self.target) > 64 || p.d(self.aim) > 64 || p.d(home) >= self.aim.d(home) {
+            return false;
+        }
+        let hit = |q| {
+            let d = point(p).distance(point(q));
+            d > self.blast && d >= self.min && d <= self.range
+        };
+        hit(self.aim) && self.forecast.is_none_or(hit)
+    }
+
     fn find(
         self,
         home: Cell,
         previous: Option<Cell>,
         legal: impl Fn(Cell) -> bool,
     ) -> Option<Cell> {
-        let supply = self.aim.d(home);
-        let in_band = |p: Cell| {
-            if p.d(self.target) > 64 || p.d(self.aim) > 64 || p.d(home) >= supply {
-                return false;
-            }
-            let d = point(p).distance(point(self.aim));
-            d > self.blast && d >= self.min && d <= self.range
-        };
+        let in_band = |p| self.covers(home, p);
         let ideal = firing_post(self.aim, home, self.range, self.blast);
         if let Some(p) = previous
             .into_iter()
@@ -572,6 +669,7 @@ mod tests {
         let step = Cell(77, 31);
         let near = Cell(81, 30);
         let worker = Shot {
+            forecast: None,
             target: near,
             aim: Cell(79, 29),
             min: 0,

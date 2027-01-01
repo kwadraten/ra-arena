@@ -209,6 +209,19 @@ impl Sentry {
 }
 
 impl Volley {
+    /// Extra recruits keep the same departure floor. An additional
+    /// barracks is useful only if it actually shortens the training clock.
+    pub(crate) fn reinforce(&mut self, book: &crate::rules::Book) {
+        self.wave.train = self.wave.train.max(WAVE);
+        let rifle = book.get("E1", "infantry", 0, None);
+        if let (Some(now), Some(next)) = (
+            book.duration(rifle, self.halls),
+            book.duration(rifle, HALLS),
+        ) && next < now
+        {
+            self.halls = HALLS;
+        }
+    }
     /// At the bid this is an upper bound. Recheck after local tasks take
     /// their members. Only a party already inside can skip the rally.
     pub(super) fn viable(self, now: u32, seat: Cell, party: &[Object]) -> bool {
@@ -267,6 +280,45 @@ impl Volley {
         (support >= self.wave.launch.div_ceil(2) && close >= REST && engaged).then_some(front)
     }
 
+    /// Count only this rival's live guards at the settled destination.
+    /// A scout elsewhere cannot veto the march. Give any queued recruits
+    /// credit once, including the head under construction.
+    pub(crate) fn screened(
+        self,
+        w: &World,
+        g: &Geography,
+        i: &crate::strategic::Intel,
+        own: &[(Object, crate::rules::Stats)],
+    ) -> bool {
+        use crate::world::{list, production_count};
+        if w.frame >= GO.1 || g.atlas.unsettled || i.targets.len() < self.wave.launch {
+            return false;
+        }
+        let Some(seat) = g.atlas.opposite else {
+            return false;
+        };
+        let Some(rival) = list(w.view, "players")
+            .iter()
+            .find(|r| Country::rival(r).is_some())
+            .map(|r| text(r, "name"))
+            .filter(|name| !name.is_empty())
+        else {
+            return false;
+        };
+        let pending = list(w.view, "production")
+            .iter()
+            .filter(|q| BASIC_INFANTRY_CODES.contains(&text(q, "type")))
+            .map(production_count)
+            .sum::<usize>();
+        let planned = (w.count(BASIC_INFANTRY_CODES) + pending)
+            .max(self.wave.train)
+            .max(self.wave.launch);
+        crate::fronts::probe_screened(&i.targets, seat, own, planned, |e| {
+            text(e.object.raw, "owner") == rival
+                && (!g.has_terrain() || g.land_reachable(e.center()))
+        })
+    }
+
     /// Propose before the campaign counts uncommitted troops. Any strategic
     /// veto in Director::commit releases both the men and their funding.
     pub(crate) fn offer(
@@ -277,7 +329,7 @@ impl Volley {
     ) -> Option<Self> {
         let seat = g.atlas.opposite?;
         if w.frame >= 12_000
-            || !crate::campaign::land_duel(w, policy)
+            || crate::campaign::land_rival(w, policy).is_none()
             || !matches!(policy.style, Style::Balanced | Style::Pressure)
             || g.atlas.oil_only
             || !policy.knobs.on("duel-volley")
@@ -350,6 +402,44 @@ mod tests {
         let mut g = Geography::default();
         g.atlas.opposite = Some(Cell(20 + distance, 30));
         g
+    }
+
+    #[test]
+    fn a_scout_can_open_the_short_march_against_either_controller() {
+        let b = compile("[InfantryTypes]\n1=E1\n[E1]\nStrength=125\nCost=200\nSpeed=4");
+        for human in [false, true] {
+            for rival in ["French", "YuriCountry"] {
+                let mut v = scenario(1200, 0);
+                v["players"][0]["country"] = json!("Americans");
+                v["players"][1] = json!({"name":"them","own":false,"country":rival,"human":human});
+                v["exploredTerrain"] = json!([{"x":78,"y":30,"cells":"ggggg"}]);
+                let w = World::read(&v).unwrap();
+                let mut map = board(60);
+                map.update(&w);
+                let mut i = Intel::read(&w, &b, policy());
+                let offer = |i: &Intel| {
+                    crate::campaign::first_volley(&w, &map, policy(), Country::America, i, &b)
+                };
+                assert!(offer(&i).is_none(), "no survey {rival} {human}");
+                for (guns, pressure, want) in [
+                    (0, false, true),
+                    (1, false, false),
+                    (0, true, false),
+                    (0, false, true),
+                ] {
+                    let e = i.knowledge.enemies.entry("them".to_owned()).or_default();
+                    e.capital = Some(Cell(80, 30));
+                    e.recruits = Some(0);
+                    e.ground_guns = guns;
+                    e.behavior.pressure = pressure;
+                    let got = offer(&i);
+                    assert_eq!(got.is_some(), want, "{rival} {human} {guns} {pressure}");
+                    if let Some(v) = got {
+                        assert_eq!((v.wave.train, v.wave.launch), (28, 18));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -77,8 +77,23 @@ pub struct Network {
     pub lanes: Vec<Lane>,
     pub expanded: usize,
     at: u32,
+    checked: Vec<Probe>,
 }
 impl Network {
+    // All terrain-dependent decisions of the solver go through open(), even
+    // failed anchor and neighbour tests. With identical inputs, the same
+    // decisions visit the same cells in the same order. A cell never read by
+    // that search cannot be the first difference in a new search.
+    fn reusable(&self, g: &Geography, home: Cell, target: Cell, perimeter: &Perimeter) -> bool {
+        !self.checked.is_empty()
+            && self.endpoints == Some((home, target))
+            && &self.perimeter == perimeter
+            && self
+                .checked
+                .iter()
+                .all(|v| Solver::read_open(g, v.at) == v.ground)
+    }
+
     /// The same ways over the ground explored so far. Unknown cells count as
     /// open but dear, and a longer look at the map redraws the ways. Ways that
     /// barely change are kept, since a column may be on them.
@@ -99,8 +114,13 @@ impl Network {
         if !moved && now.saturating_sub(self.at) < SURVEY {
             return false;
         }
+        if self.reusable(g, home, target, &perimeter) {
+            self.at = now;
+            return false;
+        }
         let mut next = Self {
             live: true,
+            checked: std::mem::take(&mut self.checked),
             ..Default::default()
         };
         next.update(g, home, target, now, perimeter);
@@ -113,6 +133,11 @@ impl Network {
                     .all(|p| b.cells.iter().any(|q| q.d(*p) <= 9))
             });
         if same {
+            // The tolerance above keeps the old lanes and endpoints. Never
+            // credit a nearby but different request to the retained key.
+            if self.endpoints == next.endpoints && self.perimeter == next.perimeter {
+                self.checked = next.checked;
+            }
             self.at = now;
             return false;
         }
@@ -138,26 +163,33 @@ impl Network {
         self.perimeter = perimeter;
         self.endpoints = Some((home, target));
         self.lanes.clear();
+        self.checked.clear();
         self.expanded = 0;
         if !(g.has_terrain() || self.live) || home.d(target) < 225 {
             return true;
         }
         let mut solver = Solver::new(g);
+        self.solve(&mut solver, home, target);
+        self.expanded = solver.expanded;
+        if !g.has_terrain() {
+            solver.remember(&mut self.checked);
+        }
+        true
+    }
+    fn solve(&mut self, solver: &mut Solver, home: Cell, target: Cell) {
         let (Some(src), Some(goal)) = (solver.anchor(home), solver.anchor(target)) else {
-            return true;
+            return;
         };
         if src.d(goal) >= 36 * 36 {
             let routes = solver.entrances(src, goal, &self.perimeter);
             if routes.len() >= 2 {
                 self.lanes = routes;
-                self.expanded = solver.expanded;
-                return true;
+                return;
             }
             // Open plains still benefit from separated flanks.
         }
         let Some(first) = solver.search(src, goal, LIMIT / 2 + solver.expanded) else {
-            self.expanded = solver.expanded;
-            return true;
+            return;
         };
         let length = first.length;
         let spread = (first.cells.len() / 9).clamp(5, 13) as i32;
@@ -174,8 +206,6 @@ impl Network {
             }
             self.lanes.push(next);
         }
-        self.expanded = solver.expanded;
-        true
     }
     pub fn diagnostic(&self) -> serde_json::Value {
         serde_json::json!({"expanded":self.expanded,"radius":self.perimeter.radius,"lanes":self.lanes.iter().map(Lane::diagnostic).collect::<Vec<_>>()})
@@ -198,7 +228,13 @@ fn separate(prev: &Lane, other: &Lane, spread: i32) -> bool {
     count >= other.cells.len().div_ceil(5).max(6)
 }
 
-type TerrainCache = Vec<OnceCell<Vec<OnceCell<Option<(u8, i8, u32)>>>>>;
+type Ground = Option<(u8, i8, u32)>;
+type TerrainCache = Vec<OnceCell<Vec<OnceCell<Ground>>>>;
+
+struct Probe {
+    at: Cell,
+    ground: Ground,
+}
 
 struct Solver<'a> {
     map: &'a Geography,
@@ -223,21 +259,34 @@ impl<'a> Solver<'a> {
             expanded: 0,
         }
     }
-    fn open(&self, p: Cell) -> Option<(u8, i8, u32)> {
+    fn remember(&self, checked: &mut Vec<Probe>) {
+        for (y, slot) in self.terrain.iter().enumerate() {
+            let Some(row) = slot.get() else { continue };
+            for (x, square) in row.iter().enumerate() {
+                if let Some(&ground) = square.get() {
+                    checked.push(Probe {
+                        at: Cell(x as i32, y as i32),
+                        ground,
+                    });
+                }
+            }
+        }
+    }
+    fn open(&self, p: Cell) -> Ground {
         // 同一次求解共享不可变地形，按需分配访问过的行，同时缓存不可通行格。
         let i = index(p)?;
         let row = self.terrain[i / SIDE].get_or_init(|| vec![OnceCell::new(); SIDE]);
-        *row[i % SIDE].get_or_init(|| self.read_open(p))
+        *row[i % SIDE].get_or_init(|| Self::read_open(self.map, p))
     }
-    fn read_open(&self, p: Cell) -> Option<(u8, i8, u32)> {
-        if !self.map.atlas.inside(p) {
+    fn read_open(map: &Geography, p: Cell) -> Ground {
+        if !map.atlas.inside(p) {
             return None;
         }
-        let (flags, z, _) = self.map.surface(p)?;
-        if !self.map.has_terrain() {
-            return if !self.map.has_observed_terrain(p) {
-                (self.map.atlas.within_rim(p) && !self.map.outside(p)).then_some((0, 0, 13))
-            } else if self.map.walk(p) && !self.map.obstruction(p) {
+        let (flags, z, _) = map.surface(p)?;
+        if !map.has_terrain() {
+            return if !map.has_observed_terrain(p) {
+                (map.atlas.within_rim(p) && !map.outside(p)).then_some((0, 0, 13))
+            } else if map.walk(p) && !map.obstruction(p) {
                 Some((0, 0, 10))
             } else {
                 None
@@ -470,7 +519,81 @@ mod tests {
         let mut n = Network::default();
         assert!(n.update(&map, Cell(5, 16), Cell(62, 16), 0, Default::default()));
         assert_eq!(n.lanes.len(), 1);
+        assert!(n.checked.is_empty());
         assert!(!n.update(&map, Cell(5, 16), Cell(62, 16), 640, Default::default()));
+    }
+    fn live_strip(map: &mut Geography, frame: u32, tree: Option<Cell>) {
+        let terrain = tree
+            .map(|Cell(x, y)| json!({"x":x,"y":y,"kind":0,"object":"TREE01"}))
+            .into_iter()
+            .collect::<Vec<_>>();
+        let view = json!({
+            "tick":frame/16,"frame":frame,"rally":[5,16],"units":[],"buildings":[],
+            "enemies":[],"actions":[],"production":[],"neutralBuildings":[],
+            "exploredTerrain":[{"x":5,"y":16,"cells":"g".repeat(25)}],"terrain":terrain
+        });
+        map.update(&crate::world::World::read(&view).unwrap());
+    }
+    #[test]
+    fn live_survey_rechecks_blocked_cells_and_preserves_the_refresh_clock() {
+        let mut map = Geography::default();
+        let mut n = Network::default();
+        let mut reference = Network::default();
+        let (a, b) = (Cell(5, 16), Cell(29, 16));
+        let gap = Some(Cell(17, 16));
+        let p = Perimeter::default();
+        for (frame, tree, reusable, changed, open) in [
+            (0, None, false, true, true),
+            (SURVEY, Some(Cell(100, 100)), true, false, true),
+            (SURVEY + 16, gap, false, false, true),
+            (2 * SURVEY, gap, false, true, false),
+            (3 * SURVEY, gap, true, false, false),
+            (4 * SURVEY, None, false, true, true),
+        ] {
+            live_strip(&mut map, frame, tree);
+            assert_eq!(n.reusable(&map, a, b, &p), reusable, "{frame} {tree:?}");
+            reference.checked.clear();
+            assert_eq!(
+                reference.refresh(&map, a, b, frame, Default::default()),
+                changed,
+                "reference {frame}"
+            );
+            assert_eq!(
+                n.refresh(&map, a, b, frame, Default::default()),
+                changed,
+                "{frame}"
+            );
+            assert_eq!(n.at, reference.at, "{frame}");
+            assert_eq!(n.diagnostic(), reference.diagnostic(), "{frame}");
+            assert_eq!(n.lanes.len(), usize::from(open), "{frame}");
+            if open {
+                let expected: Vec<_> = (5..=29).map(|x| Cell(x, 16)).collect();
+                assert_eq!(n.lanes[0].cells, expected, "{frame}");
+            }
+        }
+    }
+    #[test]
+    fn retained_nearby_lanes_do_not_certify_a_different_request() {
+        let mut map = Geography::default();
+        live_strip(&mut map, 0, None);
+        let (a, b) = (Cell(5, 16), Cell(29, 16));
+        for (home, goal, radius) in [(Cell(6, 16), b, 0), (a, Cell(28, 16), 0), (a, b, 16)] {
+            let mut n = Network::default();
+            assert!(n.refresh(&map, a, b, 0, Default::default()));
+            let mut other = Perimeter::default();
+            if radius != 0 {
+                other.radius = radius;
+            }
+            assert!(
+                !n.reusable(&map, home, goal, &other),
+                "{home:?} {goal:?} {radius}"
+            );
+            assert!(!n.refresh(&map, home, goal, SURVEY, other));
+            assert_eq!(n.endpoints, Some((a, b)));
+            assert!(n.checked.is_empty());
+            assert!(!n.refresh(&map, a, b, 2 * SURVEY, Default::default()));
+            assert!(n.reusable(&map, a, b, &Default::default()));
+        }
     }
     #[test]
     fn explored_ground_is_enough_for_two_ways() {
@@ -501,6 +624,7 @@ mod tests {
             );
         }
         // Nothing new was seen, so nothing is redrawn.
+        assert!(n.reusable(&map, a, b, &Default::default()));
         assert!(!n.refresh(&map, a, b, 5_000, Default::default()));
         assert!(!n.refresh(&map, a, b, 5_100, Default::default()));
     }

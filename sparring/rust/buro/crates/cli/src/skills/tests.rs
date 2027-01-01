@@ -66,6 +66,7 @@ impl Test {
                 .insert(ids.id(*w.units.iter().find(|o| o.id == id).unwrap()));
         }
         let mut plan = vec![];
+        self.manager.observe_crew(&t, &mut tasks);
         self.manager.plan(&t, &mut tasks, &mut plan);
         if let Some(a) = w.offers.first() {
             plan.push((255, Intent::Offered(a)));
@@ -84,6 +85,9 @@ mod repair;
 fn borrowed_engineer_returns_after_only_observed_recovery() {
     let mut b = Test::default();
     assert_eq!(b.step(&scene(0, false, 40)), ["ride"]);
+    let mut booked = BTreeSet::new();
+    b.manager.commitments(&mut booked);
+    assert_eq!(booked.len(), 3, "driver, engineer and patient");
     assert_eq!(b.step(&scene(16, true, 40)), ["fix"]);
     assert!(b.events.contains(&"repair_mode_observed"));
     assert!(b.step(&scene(32, true, 65)).is_empty());
@@ -96,6 +100,9 @@ fn borrowed_engineer_returns_after_only_observed_recovery() {
     assert!(b.step(&returned).is_empty());
     assert!(b.events.contains(&"field_return_observed"));
     assert!(b.manager.field.is_none());
+    booked.clear();
+    b.manager.commitments(&mut booked);
+    assert!(booked.is_empty());
 }
 #[test]
 fn higher_priority_actions_retry_each_unsubmitted_phase() {
@@ -274,6 +281,7 @@ Primary=Basic
         };
         let mut tasks = Activity::default();
         let mut plan = vec![];
+        mgr.observe_crew(&t, &mut tasks);
         mgr.plan(&t, &mut tasks, &mut plan);
         let orders = resolve(&w, plan);
         mgr.submitted(&t, &orders, &crate::execute::dispatched(&t, &orders));
@@ -299,7 +307,7 @@ Primary=Basic
     let v0 = step_json(
         0,
         json!([
-            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]},
+            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"],"capacity":5,"occupants":0,"passengers":[]},
             {"id":"g1","type":"GGI","category":"infantry","x":11,"y":7,"capabilities":["march"]},
             {"id":"g2","type":"GGI","category":"infantry","x":12,"y":7,"capabilities":["march"]},
             {"id":"g3","type":"GGI","category":"infantry","x":14,"y":7,"capabilities":["march"]}
@@ -312,11 +320,11 @@ Primary=Basic
     assert!(open0 > 0);
     assert!(o0.iter().all(|s| !s.contains(":enter:")));
 
-    // g1 vanished -> confirmed boarded; board g2
+    // g1 joins the manifest. Board g2.
     let v1 = step_json(
         16,
         json!([
-            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]},
+            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"],"capacity":5,"occupants":1,"passengers":["g1"]},
             {"id":"g2","type":"GGI","category":"infantry","x":12,"y":7,"capabilities":["march"]},
             {"id":"g3","type":"GGI","category":"infantry","x":14,"y":7,"capabilities":["march"]}
         ]),
@@ -327,11 +335,11 @@ Primary=Basic
     assert!(e1.contains(&"crew_boarded"));
     assert_eq!(riders1.get(&bf_actor).map(String::as_str), Some("GGI"));
 
-    // g2 vanished -> board g3 without board offer yet (must issue stop + march, never enter)
+    // g2 joins the manifest. Approach g3 without an authorized boarding yet.
     let v2 = step_json(
         32,
         json!([
-            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]},
+            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"],"capacity":5,"occupants":2,"passengers":["g1","g2"]},
             {"id":"g3","type":"GGI","category":"infantry","x":14,"y":7,"capabilities":["march"]}
         ]),
         json!([]),
@@ -346,7 +354,7 @@ Primary=Basic
     let v3 = step_json(
         48,
         json!([
-            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]},
+            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"],"capacity":5,"occupants":2,"passengers":["g1","g2"]},
             {"id":"g3","type":"GGI","category":"infantry","x":11,"y":7,"capabilities":["march"]}
         ]),
         json!([{"id":"b3","kind":"board","unit":"g3","target":"bf"}]),
@@ -355,7 +363,7 @@ Primary=Basic
     assert_eq!(o3, ["b3"]);
     let v4 = step_json(
         64,
-        json!([{"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]}]),
+        json!([{"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"],"capacity":5,"occupants":3,"passengers":["g1","g2","g3"]}]),
         json!([{"id":"u","kind":"unload","unit":"bf"}]),
     );
     let (o4, e4, riders4, occ4, _, _) = run(&mut reg, &mut mgr, &v4, false);
@@ -363,6 +371,63 @@ Primary=Basic
     assert!(e4.contains(&"crew_boarded"));
     assert_eq!(riders4.get(&bf_actor).map(String::as_str), Some("GGI"));
     assert!(!occ4.contains(&bf_actor));
+
+    for case in [
+        "legal",
+        "count",
+        "vanished",
+        "wrong",
+        "contradiction",
+        "full",
+        "active",
+    ] {
+        let mut r = Registry::default();
+        let mut m = Manager::default();
+        let mut ready = v0.clone();
+        ready["units"].as_array_mut().unwrap().truncate(2);
+        ready["actions"] = json!([]);
+        ready["units"][1]["capabilities"] = json!(["march", "board"]);
+        if case == "full" {
+            ready["units"][0]["passengers"] = json!(["a", "b", "c", "d", "e"]);
+            ready["units"][0]["occupants"] = json!(5);
+        }
+        let (o, _, _, occupied, _, cid) = run(&mut r, &mut m, &ready, false);
+        if case == "full" {
+            assert!(o.is_empty() && !occupied.contains(&cid));
+            continue;
+        }
+        assert_eq!(o, ["r:0:board:g1:bf"], "{case}");
+        let mut after = v1.clone();
+        after["units"].as_array_mut().unwrap().truncate(1);
+        after["actions"] = json!([]);
+        match case {
+            "vanished" => after["units"][0] = ready["units"][0].clone(),
+            "wrong" => after["units"][0]["passengers"] = json!(["g5"]),
+            "contradiction" => after["units"][0]["occupants"] = json!(2),
+            "count" => {
+                after["units"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("passengers");
+            }
+            "active" => {
+                after["units"] = ready["units"].clone();
+                after["enemies"] = json!([{"id":"r","type":"E1","category":"infantry","owner":"red","x":12,"y":7,"health":100}]);
+            }
+            _ => {}
+        }
+        let (_, events, riders, occupied, _, _) = run(&mut r, &mut m, &after, false);
+        let evidence = matches!(case, "legal" | "count");
+        assert_eq!(riders.contains_key(&cid), evidence, "{case} {events:?}");
+        assert_eq!(
+            events.contains(&"crew_boarded"),
+            evidence,
+            "{case} {events:?}"
+        );
+        if case == "active" {
+            assert!(!occupied.contains(&cid), "{events:?}");
+        }
+    }
 
     // FV + GGI boarding + ablation counterexample
     let fv_json = step_json(
@@ -380,11 +445,11 @@ Primary=Basic
         true,
     );
     assert!(o_off.is_empty() && open_off == 0);
-    let (o_fv, _, _, _, _, _) = run(
-        &mut Registry::default(),
-        &mut Manager::default(),
-        &fv_json,
-        false,
-    );
+    let mut crew = Manager::default();
+    let (o_fv, _, _, occupied, _, car) = run(&mut Registry::default(), &mut crew, &fv_json, false);
     assert_eq!(o_fv, ["b_fv"]);
+    let mut booked = BTreeSet::new();
+    crew.commitments(&mut booked);
+    assert!(booked.contains(&car) && booked.len() == 2);
+    assert_eq!(booked, occupied, "pickup is pending before anyone boards");
 }

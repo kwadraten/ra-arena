@@ -222,6 +222,15 @@ impl Directive {
         self.goal
             .filter(|_| self.has_column() && self.can_spare_column())
     }
+    /// Production and home defense use the same evidence that a healthy
+    /// vehicle has actually joined a funded push. A plan alone is not a move.
+    pub(crate) fn advancing_with_column(&self, u: Object) -> bool {
+        self.advancing
+            && u.hp.is_some_and(|h| h >= 55)
+            && u.destination()
+                .zip(self.funded_goal())
+                .is_some_and(|(p, goal)| p.d(goal) <= 18 * 18 && p.d(goal) < u.pos.d(goal))
+    }
     /// Price the same column before and after allocation. An escort that
     /// is already on its way was counted in the escort reserve.
     pub(crate) fn can_spare_column(&self) -> bool {

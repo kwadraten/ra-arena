@@ -5,6 +5,75 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+#[test]
+#[ignore = "set BURO_RULES_INI to stock rulesmd.ini"]
+fn a_first_coast_guard_needs_a_real_lift_dock_and_favourable_trade() {
+    let Some(file) = std::env::var_os("BURO_RULES_INI") else {
+        return;
+    };
+    let b = Book::load(
+        &crate::rules::Sources {
+            base: Some(file.into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    for (line, gun, ferry, dock) in [
+        ("LTNK", "YTNK", "YHVR", "YAYARD"),
+        ("HTNK", "HTK", "SAPC", "NAYARD"),
+    ] {
+        for case in [
+            "open",
+            "armour",
+            "funded",
+            "no crossing",
+            "no dock",
+            "no post",
+            "offline",
+            "paid",
+            "missing",
+            "ordinary",
+        ] {
+            let mut v = scene();
+            v["frame"] = json!(2880);
+            v["tick"] = json!(180);
+            v["enemies"] = if case == "armour" {
+                json!([{"id":"e","type":"MTNK","category":"vehicle","x":29,"y":20,"health":100,"owner":"p2"}])
+            } else {
+                json!([])
+            };
+            v["buildings"][0]["type"] = json!(if case == "no dock" { "GACNST" } else { dock });
+            if case != "no post" {
+                let post = if gun == "YTNK" { "YAGGUN" } else { "NALASR" };
+                v["buildings"].as_array_mut().unwrap().push(json!({"id":"post","type":post,"category":"building","x":18,"y":17,"health":100,"online":case!="offline"}));
+            }
+            if case == "funded" {
+                v["buildings"].as_array_mut().unwrap().push(json!({"id":"oil","type":"CAOILD","category":"building","x":23,"y":17,"health":100}));
+            }
+            if case != "no crossing" {
+                v["units"] = json!([{"id":"lift","type":ferry,"category":"vehicle","x":22,"y":20,"health":100}]);
+            }
+            if case == "paid" {
+                v["units"].as_array_mut().unwrap().push(json!({"id":"cover","type":gun,"category":"vehicle","x":25,"y":20,"health":100}));
+            }
+            v["actions"][0]["type"] = json!(if case == "missing" { line } else { gun });
+            v["actions"][1]["type"] = json!(line);
+            at(&b, &v, &mut Memory::default(), &[], |t| {
+                let mut t = Turn { ..*t };
+                if case != "ordinary" {
+                    t.policy.mode = crate::options::MatchMode::Megawealth;
+                }
+                assert_eq!(
+                    coast_guard(&t, line),
+                    (case == "open").then_some(gun),
+                    "{case} {line}"
+                );
+            });
+        }
+    }
+}
+
 /// An extra miner finishes in 756 frames on this grid and the screen
 /// in 324. The tenth rifleman is 33 cells away with a four-cell gun.
 /// Keep the original order if a worker can safely finish first.

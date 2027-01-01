@@ -346,7 +346,7 @@ pub(super) fn near_ferry(t: &Turn, e: &Target) -> bool {
 }
 
 /// One ship on a confirmed inbound course or a pair near home.
-pub(crate) fn incoming(t: &Turn) -> Option<(Cell, usize)> {
+pub(crate) fn incoming(t: &Turn) -> Option<(Cell, Option<Cell>)> {
     let home = t.w.home;
     // Off the island chain two vehicles crossing land do not establish
     // a naval incident, even when one has already reached water.
@@ -355,11 +355,19 @@ pub(crate) fn incoming(t: &Turn) -> Option<(Cell, usize)> {
     });
     let first = boats.next()?;
     let key = |p: Cell| (p.d(home), p);
-    if let Some(other) = boats.map(|e| key(e.center())).min() {
-        Some((other.min(key(first.center())).1, 2))
+    let mut lead = key(first.center());
+    let mut second = None;
+    for ship in boats {
+        let next = key(ship.center());
+        let tail = lead.max(next);
+        lead = lead.min(next);
+        second = Some(second.map_or(tail, |old| tail.min(old)));
+    }
+    if let Some((_, other)) = second {
+        Some((lead.1, Some(other)))
     } else {
         crate::campaign::island::approach(t, first)?;
-        Some((first.center(), 1))
+        Some((first.center(), None))
     }
 }
 
@@ -466,7 +474,7 @@ impl Beach {
             return guard;
         }
         let now = t.w.frame;
-        let contact = incoming(t);
+        let contact = incoming(t).map(|(at, other)| (at, 1 + usize::from(other.is_some())));
         if self.warning.is_some_and(|(_, last)| {
             now < last || contact.is_none() && now.saturating_sub(last) >= 96
         }) {
@@ -567,7 +575,14 @@ impl Beach {
             .map(|e| e.center())
             .filter(|&p| !afar(p, home, REACH))
             .min_by_key(|&p| (home.d(p), p));
-        if let Some(p) = landed.or(boat.map(|(p, _)| p)) {
+        let immediate = landed.or(boat.map(|(p, _)| p));
+        let staging =
+            if !local && immediate.is_none() && t.intel.targets.len() >= super::landing::CROWD {
+                tasks.assessment.landing_reserve(t)
+            } else {
+                0
+            };
+        if let Some(p) = immediate.or_else(|| (staging > 0).then_some(home)) {
             let mut men: Vec<_> = t
                 .ids
                 .units
@@ -580,7 +595,11 @@ impl Beach {
             men.sort_unstable();
             guard.men = men
                 .into_iter()
-                .take(swimmers::GUARD)
+                .take(if staging > 0 {
+                    staging.min(swimmers::GUARD)
+                } else {
+                    swimmers::GUARD
+                })
                 .map(|(_, id)| id)
                 .collect();
             if !guard.men.is_empty() {

@@ -66,6 +66,11 @@ pub fn line(s: Stats, category: &str) -> bool {
     if s.air || s.aircraft {
         return false;
     }
+    // An omni crusher can anchor the armoured line even with no
+    // passenger weapon or when a mobile gunner has only AA fire.
+    if s.fortress() {
+        return s.body_known && s.speed > 0;
+    }
     if s.seats > 0 && !s.gunner {
         return false;
     }

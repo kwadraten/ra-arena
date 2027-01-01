@@ -256,4 +256,48 @@ impl Book {
         rider.firepower = scaled(rider.firepower, self.rider_power);
         (rider.primary.air || rider.primary.ground).then_some(rider)
     }
+
+    /// A boarding order confirms no rank for a rider after embarkation.
+    /// Estimate one available weapon against the current threat. Range,
+    /// reload and bonuses come from the same rules as combat resolution.
+    pub(crate) fn fortress_rider<'a>(
+        &self,
+        hull: Stats,
+        crew: &'a [String],
+        contact: Option<(Stats, i32)>,
+    ) -> Option<&'a str> {
+        if !hull.fortress() {
+            return None;
+        }
+        let score = |s: Stats| {
+            if let Some((enemy, distance)) = contact {
+                let h = s.hit(&enemy);
+                let ready = distance > 0 && h.damage > 0 && (h.min..=h.range).contains(&distance);
+                let rate = i64::from(h.damage) * i64::from(h.burst.max(1)) * 100
+                    / i64::from(h.reload.max(1));
+                (ready, rate, h.range)
+            } else {
+                s.guns(false)
+                    .map(|w| {
+                        (
+                            false,
+                            i64::from(w.base.max(0)) * 100 / i64::from(s.reload(w)),
+                            w.range,
+                        )
+                    })
+                    .max()
+                    .unwrap_or_default()
+            }
+        };
+        let base = score(hull);
+        crew.iter()
+            .take(hull.seats.clamp(0, 16) as usize)
+            .filter_map(|code| {
+                let rider = self.rider(hull, self.get(code, "infantry", 0, None))?;
+                let value = score(rider);
+                (value.1 > 0 && value > base).then_some((value, code.as_str()))
+            })
+            .max()
+            .map(|(_, code)| code)
+    }
 }

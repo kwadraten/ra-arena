@@ -85,16 +85,25 @@ pub(super) fn ship(c: &Contact, b: &Book) -> bool {
     !c.fixed && crate::economy::flak::airship(&b.get(&c.code, &c.category, 0, None))
 }
 
+/// Only a surface launcher can be counted sunk when it disappears in
+/// clear view. A missile submarine may simply have dived.
 pub(super) fn siege(c: &Contact) -> bool {
     !c.fixed && crate::airsea::BESIEGERS.contains(&c.code.as_str())
 }
 
 /// Whether something that such a ship has launched is in the air. It is seen
 /// over the own shore, long before anybody sees the ship.
-fn volley(w: &World, owner: &str) -> bool {
-    list(w.view, "enemies")
-        .iter()
-        .any(|e| text(e, "owner") == owner && ["DMISL", "HORNET"].contains(&text(e, "type")))
+fn volley(w: &World, b: &Book, owner: &str) -> bool {
+    let payloads = [
+        b.child_type("CARRIER").unwrap_or("HORNET"),
+        b.child_type("DRED").unwrap_or("DMISL"),
+        b.child_type("BSUB").unwrap_or("CMISL"),
+    ];
+    list(w.view, "enemies").iter().any(|e| {
+        text(e, "owner") == owner
+            && num(e, "health") != Some(0)
+            && payloads.contains(&text(e, "type"))
+    })
 }
 
 pub(crate) fn tank(c: &Contact, b: &Book) -> bool {
@@ -186,9 +195,15 @@ impl Doubts {
             let ships = self.ships.entry(name.to_owned()).or_default();
             let ships = ships.update(w.frame, aloft, fallen);
             let afloat = (k.contacts.iter())
-                .filter(|c| c.owner == name && c.seen == w.frame && siege(c))
+                .filter(|c| {
+                    c.owner == name
+                        && c.seen == w.frame
+                        && !c.fixed
+                        && c.health > 0
+                        && crate::knowledge::SEA_CAPITAL_CODES.contains(&c.code.as_str())
+                })
                 .count()
-                .max(usize::from(volley(w, name)));
+                .max(usize::from(volley(w, b, name)));
             let sunk = lost.sieges.get(name).copied().unwrap_or(0);
             let sieges = self.sieges.entry(name.to_owned()).or_default();
             let sieges = sieges.update(w.frame, afloat, sunk);

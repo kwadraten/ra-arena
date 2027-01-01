@@ -140,9 +140,14 @@ impl Sim {
             return None;
         }
         let enemy = self.choose(e, i, Reply::Nearest, false, false)?;
+        others &= e.leaders[enemy];
+        if others == 0 {
+            return None;
+        }
         let at = self.pieces[i].at;
         let goal = self.pieces[enemy].at;
-        if distance_sq(at, goal) <= sq(e.reach(i, enemy, e.b.hit(i, enemy))) {
+        let distance = distance_sq(at, goal);
+        if distance <= sq(e.reach(i, enemy, e.b.hit(i, enemy))) {
             return None;
         }
         let mut leader = None;
@@ -150,7 +155,7 @@ impl Sim {
         while others != 0 {
             let j = others.trailing_zeros() as usize;
             others &= others - 1;
-            if !self.mobile(e, j) || e.controller(j) || e.auto[j] & bit(enemy) == 0 {
+            if self.held[j].is_some() {
                 continue;
             }
             let to = self.pieces[j].at;
@@ -164,10 +169,12 @@ impl Sim {
             }
         }
         let ahead = self.pieces[leader?].at;
-        let separation = at.distance(goal) - ahead.distance(goal);
-        if separation > SCALE {
+        // Both distances were rounded down. A tie at one cell still waits
+        // for normal acquisition, including a fractional excess below one unit.
+        let distance = distance.isqrt() as i32;
+        if best < sq((distance - SCALE).max(0)) {
             Some(Act::Move(ahead))
-        } else if separation < -SCALE {
+        } else if best >= sq(distance + SCALE + 1) {
             Some(Act::Guard)
         } else {
             None

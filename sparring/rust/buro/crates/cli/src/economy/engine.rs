@@ -1,5 +1,4 @@
-//! Tactical responses to the observed build. The original controller and
-//! country rules below are retained only for paired ablation.
+//! Tactical responses to the observed build and its recent rate of change.
 use super::*;
 use crate::memory::Estimate;
 use buro_strategy::style::Style as Build;
@@ -8,7 +7,7 @@ pub(super) fn adaptive(t: &Turn) -> bool {
     t.policy.knobs.on("adaptive-opponent")
 }
 
-pub(super) fn flood(p: &Estimate) -> bool {
+pub(crate) fn flood(p: &Estimate) -> bool {
     p.foot.max(p.crowd) >= 12
         || p.recruits.is_some_and(|r| r >= 12)
         || p.style
@@ -125,7 +124,7 @@ pub(crate) fn response(t: &Turn) -> Reply {
 
 pub(super) fn growth(t: &Turn) -> bool {
     if !adaptive(t) {
-        return mechanical(t);
+        return inspected(t).is_some_and(exposed);
     }
     match response(t) {
         Reply::Hold { .. } | Reply::AntiArmor | Reply::AntiFoot => false,
@@ -134,7 +133,7 @@ pub(super) fn growth(t: &Turn) -> bool {
     }
 }
 
-pub(super) fn exposed(p: &Estimate) -> bool {
+pub(crate) fn exposed(p: &Estimate) -> bool {
     bare(p) && p.ships == 0
 }
 
@@ -148,26 +147,6 @@ pub(super) fn watched(t: &Turn) -> Option<bool> {
 /// Nothing on land that stops a robot, whatever swims in front of it.
 pub(super) fn bare(p: &Estimate) -> bool {
     light(p) && p.guardians == 0 && p.ground_guns == 0
-}
-
-/// Whether every rival still standing is run by the engine. The players' list
-/// says so in public, and the belief about the rival's bank rests on it too.
-pub(crate) fn mechanical(t: &Turn) -> bool {
-    engine_run(list(t.w.view, "players"))
-}
-
-fn engine_run(players: &[serde_json::Value]) -> bool {
-    let mut foes = players
-        .iter()
-        .filter(|p| p["own"] == false && p["defeated"] != true)
-        .peekable();
-    foes.peek().is_some() && foes.all(|p| p["human"] == false)
-}
-
-/// Whether such a house belongs to a side that trains conscripts. Its barracks
-/// turns out one every 64 frames from the first minute on.
-pub(crate) fn conscripts(t: &Turn) -> bool {
-    mechanical(t) && t.w.faces_soviets()
 }
 
 #[cfg(test)]
@@ -328,18 +307,6 @@ mod tests {
         assert!(flood(&p) && !light(&p));
     }
 
-    #[test]
-    fn only_a_field_of_engine_houses_counts() {
-        let own = json!({"own": true, "human": true});
-        let engine = json!({"own": false, "human": false});
-        let bot = json!({"own": false, "human": true});
-        let gone = json!({"own": false, "human": true, "defeated": true});
-        assert!(engine_run(&[own.clone(), engine.clone()]));
-        assert!(!engine_run(&[own.clone(), bot.clone()]));
-        assert!(!engine_run(&[own.clone(), engine.clone(), bot]));
-        assert!(engine_run(&[own.clone(), engine, gone]));
-        assert!(!engine_run(&[own]), "nobody is left to judge");
-    }
     /// Feed the ordinary world, contacts, belief filter and opening rules.
     /// A scout sees the same base for a whole sampling interval.
     #[derive(Debug, PartialEq, Eq)]
@@ -499,9 +466,14 @@ mod tests {
                 opposition: Some(20)
             }
         );
-        let old = observe(false, "Russians", 0, true, true);
-        assert!(old.early_crossing && old.save_for_industry && old.opposition.is_none());
-        let old = observe(true, "Russians", 0, true, true);
-        assert!(!old.early_crossing && !old.save_for_industry && old.gather == 0);
+        for country in ["Russians", "Americans", "YuriCountry"] {
+            for growth in [0, 1] {
+                assert_eq!(
+                    observe(false, country, growth, true, true),
+                    observe(true, country, growth, true, true),
+                    "ablation {country} {growth}"
+                );
+            }
+        }
     }
 }

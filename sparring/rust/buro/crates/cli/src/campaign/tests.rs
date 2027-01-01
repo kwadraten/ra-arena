@@ -331,6 +331,38 @@ fn only_an_eligible_industrial_column_can_take_a_longer_initial_route() {
 }
 
 #[test]
+fn land_planning_is_available_to_either_controller_and_respects_the_room() {
+    let policy = Policy {
+        short_game: Some(true),
+        ..Default::default()
+    };
+    for (country, soviet) in [
+        ("Arabs", true),
+        ("Americans", false),
+        ("YuriCountry", false),
+    ] {
+        for human in [Some(false), Some(true), None] {
+            let mut v = view(Cell(20, 30), country);
+            v["players"][1]["human"] = json!(human);
+            let w = World::read(&v).unwrap();
+            assert!(land_rival(&w, policy).is_some(), "{country} {human:?}");
+            assert_eq!(land_duel(&w, policy), soviet, "{country} {human:?}");
+            assert!(
+                land_rival(
+                    &w,
+                    Policy {
+                        short_game: Some(false),
+                        ..policy
+                    }
+                )
+                .is_none()
+            );
+            v["players"][1]["defeated"] = json!(true);
+            assert!(land_rival(&World::read(&v).unwrap(), policy).is_none());
+        }
+    }
+}
+#[test]
 fn forward_industry_takes_only_a_reachable_booked_first_camp() {
     use crate::options::{MatchMode, Options};
     let mut v = view(Cell(20, 30), "Arabs");

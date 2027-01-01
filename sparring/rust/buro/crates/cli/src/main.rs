@@ -298,10 +298,9 @@ impl Bot {
         let mut intel = strategic::Intel::read(&w, &self.book, self.policy);
         self.memory
             .observe(&w, &self.map, &self.book, &mut intel, self.policy);
-        self.posture
-            .mark_fields(w.frame, &mut intel.knowledge.hazards);
         mark("intel");
         let mut tasks = combat::Activity::default();
+        self.posture.mark_fields(w.frame, &mut tasks.radiation);
         let observation = combat::Turn {
             w: &w,
             map: &self.map,
@@ -409,7 +408,6 @@ impl Bot {
             self.director.island = Some(true);
         }
         self.policy.sealed = self.policy.knobs.on("sea-land") && self.director.island == Some(true);
-        self.policy.crowded = self.raiders.crowded;
         mark("navigation");
         self.production.observe(&turn);
         let grid = if self.policy.knobs.on("security") {
@@ -484,7 +482,20 @@ impl Bot {
         self.construction.plan(&turn, &mut tasks, &mut plan);
         ledger.note(&plan, "construction");
         mark("construction");
-        // Before anybody else sends an engineer away alone.
+        // Evaluate exposure once, after the opening and home claims are known.
+        turn.policy.gains = self
+            .spies
+            .assess(&turn, &self.production.deliveries, &mut tasks);
+        // These planners run later. Only their existing assignments are
+        // protected here. New bids still go through the normal arbitration.
+        let mut booked = std::collections::BTreeSet::new();
+        self.relay.commitments(&turn, &mut booked);
+        self.skills.commitments(&mut booked);
+        self.emergency.commitments(&mut booked);
+        self.tactics.commitments(&mut booked);
+        turn.policy.raid = self
+            .raiders
+            .assess(&turn, &tasks, &self.investment, &booked);
         self.raiders
             .plan(&turn, &self.fronts.network, &mut tasks, &mut plan);
         ledger.note(&plan, "raiders");
@@ -510,6 +521,7 @@ impl Bot {
             self.tactics.plan_income(&turn, &mut tasks, &mut plan, lift);
             ledger.note(&plan, "tactics");
         }
+        self.relay.guide(&turn, &self.fronts.network);
         let relay = self.relay.plan(
             &turn,
             &mut tasks,
@@ -534,7 +546,7 @@ impl Bot {
             &mut plan,
         );
         ledger.note(&plan, "clearance");
-        tasks.raid_rest = self.spies.resting(&turn);
+        tasks.raid_rest |= self.spies.resting(&turn);
         if !home_first {
             let lift = self.airsea.oil_lift(&turn, &tasks, &plan);
             self.tactics.plan_income(&turn, &mut tasks, &mut plan, lift);
@@ -542,6 +554,9 @@ impl Bot {
         }
         mark("income");
         tasks.assess_drones(&turn, |u, e| self.tactics.drone_free_for(&turn, u, e));
+        if self.policy.knobs.on("specials") {
+            self.skills.observe_crew(&turn, &mut tasks);
+        }
         let capacity = economy::plan(
             &turn,
             &self.investment,
@@ -580,7 +595,8 @@ impl Bot {
             self.spies.plan(&turn, &mut tasks, &mut plan);
             ledger.note(&plan, "spies");
         }
-        self.tactics.plan(&turn, &mut tasks, &mut plan);
+        self.tactics
+            .plan_with_roads(&turn, &mut tasks, &mut plan, &self.fronts.network);
         ledger.note(&plan, "tactics");
         mark("tactics");
         if self.policy.knobs.on("superweapons") {
@@ -600,12 +616,21 @@ impl Bot {
             ledger.note(&plan, "hound");
             self.fronts.dig_in(&turn, &mut tasks, &mut plan);
             ledger.note(&plan, "trench");
+            // A field is a stance commitment. Reserve the actor before
+            // ordinary posture, routing and local fire can bid for it.
+            self.fronts.eruption(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "fronts");
         }
         if self.policy.knobs.on("micro") {
             self.posture.plan(&turn, &mut tasks, &mut plan);
             ledger.note(&plan, "posture");
         }
         crew.station(&turn, &mut tasks);
+        // Preserve current guards, local orders and the crew of each post.
+        if self.policy.knobs.on("specials") && self.policy.knobs.on("emergency") {
+            self.skills.restore_power(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "skills");
+        }
         if self.policy.knobs.on("spawn-control") {
             self.launchers.plan(&turn, &mut tasks, &mut plan);
             ledger.note(&plan, "launchers");
@@ -627,8 +652,6 @@ impl Bot {
         if coordinated {
             self.fronts
                 .follow(&turn, &tasks, &self.navigation, &mut plan);
-            ledger.note(&plan, "fronts");
-            self.fronts.eruption(&turn, &mut tasks, &mut plan);
             ledger.note(&plan, "fronts");
             self.fronts.charge(&turn, &mut tasks, &mut plan);
             ledger.note(&plan, "fronts");
@@ -683,6 +706,8 @@ impl Bot {
             self.operations.submitted(&turn, &tasks, &dispatched);
         }
         self.blackout.submitted(&turn, &orders);
+        self.raiders
+            .submitted(&turn, &orders, &dispatched, &mut tasks);
         self.relay
             .submitted(&turn, &orders, &dispatched, &mut tasks);
         self.acquired.submitted(&turn, &orders, &mut tasks);
@@ -706,7 +731,8 @@ impl Bot {
             .submitted(&turn, &self.production, &self.investment, &mut tasks);
         let project = self.strategist.submitted(&turn, &self.production);
         self.production.assigned(&dispatched);
-        self.combat.submitted(&turn, &orders, &mut r);
+        self.combat
+            .record_orders(&turn, &orders, &dispatched, &mut r);
         self.outpost
             .submitted(&turn, &self.investment, &orders, &mut tasks);
         self.investment

@@ -112,7 +112,9 @@ pub struct Relay {
     primary: Option<Cell>,
     bookings: usize,
 }
-mod ride;
+mod course;
+pub(crate) use course::{Approach, Course};
+pub(crate) mod ride;
 mod travel;
 
 fn cover<'a>(t: &Turn<'_, 'a>, a: &mut Activity, p: Cell, out: &mut Plan<'a>) -> bool {
@@ -272,6 +274,11 @@ fn command<'a>(t: &Turn<'_, 'a>, u: Object<'a>, target: Cell) -> Option<Intent<'
 }
 
 impl Relay {
+    pub(crate) fn guide(&mut self, t: &Turn, lanes: &crate::navigation::corridors::Network) {
+        if let Some(ride) = self.ride.as_mut() {
+            ride.guide(t, ride.goal, lanes, &[]);
+        }
+    }
     pub fn unstarted(&self) -> bool {
         self.bookings == 0 && self.active.is_none() && self.ride.is_none() && self.post.is_none()
     }
@@ -666,9 +673,9 @@ impl Relay {
                 a.events.push("relay_watch_door");
                 a.assault_sites.insert(e.center());
             } else {
+                // A step towards the door or a proposal that lost arbitration
+                // must keep its courier. Release only on the exact receipt.
                 self.send(t, u, e, a, out);
-                self.next = now.saturating_add(288);
-                return;
             }
         } else if c.needs_step(now, u.pos, t.policy.knobs.on("relay-pace")) {
             if let Some(cmd) = command(t, u, c.target) {
@@ -715,6 +722,17 @@ impl Relay {
             return Requests::default();
         }
         self.observe(t, a, &production.deliveries);
+        for (id, at) in std::mem::take(&mut a.raid_entries) {
+            if let Some(u) = t.ids.get(id).filter(|&u| soldier(t, u))
+                && let Some(&site) = t
+                    .intel
+                    .targets
+                    .iter()
+                    .find(|&&e| e.center() == at && asset(t, e))
+            {
+                self.send(t, u, site, a, out);
+            }
+        }
         if self.post.is_some() {
             return self.forward(t, a, out);
         }
@@ -774,7 +792,7 @@ impl Relay {
                     crate::operations::is_ours(t, u)
                         && !s.spy
                         && !s.engineer
-                        && !t.book.facts(u.code).is_crew_carrier
+                        && !ride::carrier(t, u.code)
                         && (s.primary.base > 0 || crate::strategic::threat(s) > 0)
                         && u.pos.d(p) <= activate * activate
                 })
@@ -783,16 +801,15 @@ impl Relay {
                 >= 2
         });
         let waiting = mode == Entry::Ride
+            && self.active.is_none()
+            && self.ride.as_ref().is_none_or(|ride| !ride.unloading())
             && self.post.is_none()
             && t.policy.knobs.get(crate::params::P::RelayRideWithAssault) != 0
             && !t.intel.directive.operation.engaged
             && !friendly_near;
         if waiting {
             let has_engineer = w.units.iter().any(|&u| soldier(t, u));
-            let has_carrier = w
-                .units
-                .iter()
-                .any(|&u| t.book.facts(u.code).is_crew_carrier);
+            let has_carrier = w.units.iter().any(|&u| ride::carrier(t, u.code));
             let req = Requests {
                 engineer: !has_engineer,
                 carrier: if !has_carrier { ride::order(t) } else { None },
@@ -815,9 +832,7 @@ impl Relay {
                     .units
                     .iter()
                     .filter(|(id, u)| {
-                        t.book.facts(u.code).is_crew_carrier
-                            && ride::car(t, **u)
-                            && !a.occupied.contains(id)
+                        ride::carrier(t, u.code) && ride::car(t, **u) && !a.occupied.contains(id)
                     })
                     .min_by_key(|(_, u)| u.pos.d(home))
                     .map(|(&id, &u)| (id, u));
@@ -850,9 +865,7 @@ impl Relay {
                 }
             } else {
                 for (&id, &u) in &t.ids.units {
-                    if (soldier(t, u) || t.book.facts(u.code).is_crew_carrier)
-                        && u.pos.d(home) <= 49 * 49
-                    {
+                    if (soldier(t, u) || ride::carrier(t, u.code)) && u.pos.d(home) <= 49 * 49 {
                         a.occupied.insert(id);
                     }
                 }
@@ -870,14 +883,15 @@ impl Relay {
                 .units
                 .iter()
                 .any(|&u| soldier(t, u) && u.pos.d(home) < 196)
-            && let Some((&id, _)) = t.ids.units.iter().find(|(_, v)| {
-                t.book.facts(v.code).is_crew_carrier && v.pos.d(home) < 225 && !w.loaded(**v)
-            })
+            && let Some((&id, _)) =
+                t.ids.units.iter().find(|(_, v)| {
+                    ride::carrier(t, v.code) && v.pos.d(home) < 225 && !w.loaded(**v)
+                })
         {
             a.occupied.insert(id);
         }
         let ready_pair = w.count_codes(t.book.codes_of_role(Role::Engineer)) > 0
-            && w.units.iter().any(|u| t.book.facts(u.code).is_crew_carrier);
+            && w.units.iter().any(|u| ride::carrier(t, u.code));
         let early_pair = ready_pair
             && w.frame < 800
             && w.cash.unwrap_or(0) >= 1200
@@ -929,7 +943,7 @@ impl Relay {
             let prefer = mode == Entry::Ride
                 && w.frame < 5350
                 && (carrier.is_some()
-                    || w.units.iter().any(|u| t.book.facts(u.code).is_crew_carrier)
+                    || w.units.iter().any(|u| ride::carrier(t, u.code))
                     || w.count_codes(t.book.codes_of_kind(Kind::Factory)) == 0
                         && w.frame < 3800
                         && w.count(&[crate::knowledge::yard_links_for(
@@ -938,7 +952,7 @@ impl Relay {
                         .yard])
                             == 0);
             if let travel::Pick::Go(r) = pick {
-                self.ride = Some(r);
+                self.ride = Some(*r);
                 self.bookings += 1;
                 a.opportunities += 1;
                 a.events.push("relay_ride_claim");
@@ -960,12 +974,12 @@ impl Relay {
                 };
             } else if prefer && w.frame < 5350 {
                 a.forward = Some(p);
-                let has_car = w.units.iter().any(|u| t.book.facts(u.code).is_crew_carrier);
+                let has_car = w.units.iter().any(|u| ride::carrier(t, u.code));
                 let soon = has_car
                     || carrier.is_some()
                     || list(w.view, "production")
                         .iter()
-                        .any(|q| t.book.facts(text(q, "type")).is_crew_carrier);
+                        .any(|q| ride::carrier(t, text(q, "type")));
                 if soon
                     && let Some((&id, _)) = t.ids.units.iter().find(|(id, u)| {
                         !a.occupied.contains(id) && soldier(t, **u) && u.pos.d(home) < 196
@@ -1098,9 +1112,20 @@ impl Relay {
         self.attempts.retain(|q| !dispatched.contains_key(&q.actor));
         for (id, site) in std::mem::take(&mut self.issued) {
             if let Some(u) = t.ids.get(id)
-                && w.actions(u)
-                    .any(|x| x["kind"] == "capture" && sent(text(x, "id")))
+                && w.actions(u).any(|x| {
+                    x["kind"] == "capture"
+                        && sent(text(x, "id"))
+                        && w.targets
+                            .get(text(x, "target"))
+                            .is_some_and(|&b| Site::new(b) == site)
+                })
             {
+                if t.book.kind(&site.code) != Kind::Barracks
+                    && self.active.as_ref().is_some_and(|c| c.actor == id)
+                {
+                    self.active = None;
+                    self.next = w.frame.saturating_add(288);
+                }
                 self.attempts.retain(|q| q.actor != id);
                 self.attempts.push(Attempt {
                     actor: id,
@@ -1113,7 +1138,70 @@ impl Relay {
             }
         }
         if let Some(r) = &mut self.ride {
-            r.submitted(t, orders, a);
+            r.submitted(t, orders, dispatched, a);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_courier_keeps_the_door_until_its_own_capture_is_sent() {
+    use serde_json::json;
+    let book = crate::rules::tests::compile(
+        "[BuildingTypes]\n1=NAWEAP\n[NAWEAP]\nFactory=UnitType\nCapturable=yes\nStrength=1000\n[InfantryTypes]\n1=ENGINEER\n[ENGINEER]\nEngineer=yes\nStrength=100\n",
+    );
+    let v = json!({"tick":500,"frame":8000,"rally":[2,3],"maxOrdersPerStep":4,
+    "units":[{"id":"u","category":"infantry","type":"ENGINEER","x":35,"y":7,"health":100}],
+    "enemies":[{"id":"w","owner":"foe","type":"NAWEAP","category":"building","x":37,"y":7,"health":100},
+    {"id":"other","owner":"foe","type":"NAWEAP","category":"building","x":46,"y":7,"health":100}],
+    "actions":[{"id":"right","unit":"u","kind":"capture","target":"w"},{"id":"wrong","unit":"u","kind":"capture","target":"other"}],
+    "buildings":[],"terrain":[],"neutralBuildings":[],"production":[]});
+    let w = World::read(&v).unwrap();
+    let map = crate::geography::Geography::default();
+    let ids = crate::tracking::Registry::default().advance(&w, &book);
+    let intel = crate::strategic::Intel::read(&w, &book, Default::default());
+    let t = Turn {
+        w: &w,
+        map: &map,
+        book: &book,
+        ids: &ids,
+        intel: &intel,
+        policy: Default::default(),
+    };
+    let mut relay = Relay {
+        active: Some(Courier {
+            actor: ids.id(w.units[0]),
+            target: Cell(37, 7),
+            start: 8000,
+            last_order: None,
+            waypoint: None,
+            shield: None,
+            arrived: None,
+            last_progress: 8000,
+            best: i32::MAX,
+        }),
+        ..Default::default()
+    };
+    for order in ["", "wrong", "right"] {
+        let mut a = Activity::default();
+        let mut plan = vec![];
+        relay.run(&t, &mut a, &mut plan);
+        assert_eq!(crate::execute::resolve(&w, plan), ["right"], "{order}");
+        let chosen = (!order.is_empty())
+            .then(|| order.to_owned())
+            .into_iter()
+            .collect::<Vec<_>>();
+        relay.submitted(
+            &t,
+            &chosen,
+            &crate::execute::dispatched(&t, &chosen),
+            &mut a,
+        );
+        assert_eq!(relay.active.is_none(), order == "right", "{order}");
+        assert_eq!(
+            relay.attempts.len(),
+            usize::from(order == "right"),
+            "{order}"
+        );
     }
 }

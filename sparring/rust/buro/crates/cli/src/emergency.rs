@@ -86,11 +86,10 @@ impl Wrench {
         if !s.click_repair || step <= 0 || period <= 0 || s.full <= 0 {
             return Self::default();
         }
-        let share = i64::from(s.price.max(0)) / (i64::from(s.full) / step).max(1);
         Self {
             step,
             period,
-            cost: (share * i64::from(book.repair_percent.max(0)) / 1000).max(1),
+            cost: book.repair_charge(s),
         }
     }
     fn rate(&self, cash: i32) -> i64 {
@@ -415,6 +414,10 @@ fn exposed(t: &Turn, u: Object, s: Stats) -> bool {
 }
 
 impl Emergency {
+    pub(crate) fn commitments(&self, booked: &mut BTreeSet<Actor>) {
+        booked.extend(self.live.iter().chain(&self.pending).map(|job| job.actor));
+    }
+
     fn monitor<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         let Some(mut m) = self.live.take() else {
             return;

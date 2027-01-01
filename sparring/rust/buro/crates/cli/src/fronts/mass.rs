@@ -123,6 +123,7 @@ pub(super) fn plan(
         let places = eruption::shelter(t, &front, def.toward, body.len().div_ceil(2));
         let stations = body
             .iter()
+            .filter(|m| !m.s.rad_immune())
             .enumerate()
             .filter(|_| !places.is_empty())
             .map(|(i, m)| (m.id, places[i % places.len()]))
@@ -365,6 +366,41 @@ pub(super) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_carrier_does_not_join_its_own_shelter_line() {
+        use crate::fronts::tests::{base, unit, with_map};
+        let mut v = base();
+        let mut crew = (0..4)
+            .map(|i| unit(i, "E2", 5, 16 + i as i32))
+            .collect::<Vec<_>>();
+        let mut carrier = unit(4, "DESO", 14, 19);
+        carrier["category"] = json!("infantry");
+        crew.push(carrier);
+        v["units"] = json!(crew);
+        with_map(&v, &[], |source| {
+            let book = crate::rules::tests::compile(
+                "[InfantryTypes]\n4=E2\n5=DESO\n[E2]\nSpeed=4\nPrimary=Gun\n\
+                 [DESO]\nSpeed=4\nPrimary=Gun\nSecondary=Zone\nDeployer=yes\nDeployFire=yes\nImmuneToRadiation=yes\n\
+                 [Zone]\nDamage=1\nRange=1\nROF=60\nRadLevel=500\nWarhead=Rad\n[Rad]\nRadiation=yes\nCellSpread=10",
+            );
+            let t = Turn {
+                book: &book,
+                ..*source
+            };
+            let a = Activity::default();
+            let members = Member::ground(&t, &a).collect::<Vec<_>>();
+            let def = crate::operations::RushDefense {
+                anchor: t.w.home,
+                focus: None,
+                toward: Cell(40, 19),
+            };
+            let mass = plan(&t, &members, def).unwrap();
+            assert_eq!(members.len(), 5);
+            assert_eq!(mass.stations.len(), 4);
+            assert!(!mass.stations.contains_key(&t.ids.id(t.w.units[4])));
+        });
+    }
 
     #[test]
     fn a_distant_or_absent_enemy_never_draws_the_body_out() {

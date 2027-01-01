@@ -13,7 +13,10 @@ const FAR: i32 = 28;
 /// Land kind of a beach.
 const BEACH: u8 = 6;
 
-pub(super) struct Ground(BTreeSet<Cell>);
+pub(super) struct Ground {
+    cells: BTreeSet<Cell>,
+    doorway: Option<Cell>,
+}
 
 impl Ground {
     /// The ground connected with the place on which this man stands.
@@ -47,11 +50,66 @@ impl Ground {
                 }
             }
         }
-        Self(seen)
+        Self {
+            cells: seen,
+            doorway: houses.contains(&start).then_some(start),
+        }
     }
 
     pub(super) fn has(&self, c: Cell) -> bool {
-        self.0.contains(&c)
+        self.cells.contains(&c)
+    }
+
+    fn clear(&self, t: &Turn, p: Cell) -> bool {
+        self.has(p)
+            && self.doorway != Some(p)
+            && !t.w.units.iter().any(|u| u.pos == p && u.hp != Some(0))
+            && !t.w.targets.values().any(|u| u.pos == p && u.hp != Some(0))
+            && !t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
+    }
+
+    /// A recruit can appear on a foundation. The flood includes that
+    /// origin so he can leave, but Enter may never path through its wall.
+    /// Use a free, dry side of the same doorway, not a diagonal shortcut.
+    pub(super) fn step_out(&self, t: &Turn, rider: Object, boat: Cell) -> Option<Cell> {
+        let origin = self.doorway?;
+        if rider.pos != origin || !rider.can("march") || origin.d(boat) <= 2 {
+            return None;
+        }
+        around()
+            .filter(|&(x, y)| x * y == 0)
+            .map(|(x, y)| Cell(origin.0 + x, origin.1 + y))
+            .filter(|&p| self.clear(t, p))
+            .min_by_key(|&p| (p.d(boat), p))
+    }
+
+    /// An amphibious pilot can cross the ridge, but its passenger
+    /// cannot. Meet on a vacant dry cell on the passenger's side.
+    /// A loaded surveyor already beside its rider needs the opposite
+    /// side, not another approach to the same blocked square.
+    pub(super) fn pickup(
+        &self,
+        t: &Turn,
+        rider: Cell,
+        boat: Cell,
+        bad: &[Cell],
+        change_side: bool,
+    ) -> Option<Cell> {
+        let gap = rider.d(boat);
+        if self.doorway.is_some() || gap == 0 || change_side != (gap <= 2) {
+            return None;
+        }
+        around()
+            .map(|(x, y)| Cell(rider.0 + x, rider.1 + y))
+            .filter(|&p| self.clear(t, p) && !bad.contains(&p))
+            .filter(|&p| !change_side || p.d(rider) == 1 && !t.intel.knowledge.avoid(boat, p))
+            .min_by_key(|&p| {
+                (
+                    p.d(rider),
+                    if change_side { -p.d(boat) } else { p.d(boat) },
+                    p,
+                )
+            })
     }
 
     /// Whether he can step into a boat that lies here.

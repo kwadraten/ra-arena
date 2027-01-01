@@ -140,6 +140,32 @@ fn survey(t: &Turn, a: &Activity, sight: i32, second: bool) -> bool {
     })
 }
 
+impl Activity {
+    /// An early search quota can exceed the number of useful bearings.
+    /// Keep the first fast scout, replacements and independent probes.
+    pub(crate) fn covers_hunt(&self, t: &Turn, code: &str) -> bool {
+        let d = &t.intel.directive;
+        let runner = t.book.get(code, "infantry", 0, None);
+        hunting(t)
+            && !d.operation.recall
+            && d.operation.rush_defense.is_none()
+            && !t.intel.knowledge.probes.iter().any(|p| p.urgent())
+            && t.w
+                .offers
+                .iter()
+                .any(|q| q["kind"] == "produce" && q["category"] == "infantry" && q["type"] == code)
+            && Member::ground(t, self).any(|m| {
+                m.u.category == "infantry"
+                    && m.s.speed >= runner.speed
+                    && !self.riders.contains_key(&m.id)
+                    && t.map.land_reachable(m.u.pos)
+                    && !eruption::deterred(t, m.u.code)
+                    && rank(t, m.u).is_some_and(|r| r >= QUICK)
+            })
+            && !survey(t, self, runner.sight, true)
+    }
+}
+
 /// Leave a busy barracks to its current customers. An observer already
 /// expected on another line also closes the vacancy, unlike line armor.
 fn incoming(t: &Turn, production: &Production, probe_only: bool) -> bool {

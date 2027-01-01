@@ -1,6 +1,7 @@
 //! Commit one spy to an existing assault or a separate economic raid.
 //! Cover troops keep their own assignments. Only current offers can enter buildings.
 mod grid;
+mod returns;
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
@@ -10,6 +11,7 @@ use crate::{
     world::{Cell, Object, list, text},
 };
 use buro_tasks::Actor;
+pub(crate) use returns::Gains;
 use std::collections::BTreeMap;
 
 const SCREEN: &[&str] = &["E1", "E2", "GGI", "FLAKT", "YURI", "INIT"];
@@ -60,15 +62,6 @@ fn classify(t: &Turn, c: &str, s: crate::rules::Stats) -> Option<Benefit> {
     }
 }
 
-fn spy_profile(t: &Turn) -> crate::rules::Stats {
-    let code = t
-        .book
-        .codes_of_role(UnitRole::Spy)
-        .first()
-        .map_or("SPY", String::as_str);
-    t.book.get(code, "infantry", 0, None)
-}
-
 fn screen(u: Object) -> bool {
     u.category == "infantry" && SCREEN.contains(&u.code) && u.hp.is_some_and(|h| h >= 40)
 }
@@ -81,6 +74,35 @@ fn supporting(t: &Turn, u: Object, target: Object) -> bool {
             || matches!(target.category, "infantry" | "vehicle")
                 && t.book.facts(u.code).is_crew_carrier
                 && t.book.profile(u).primary.base > 0)
+}
+
+/// A lone spy and one moving with a screen use the same visible disguise options.
+pub(crate) fn disguise<'a>(
+    t: &Turn<'_, 'a>,
+    u: Object<'a>,
+    owner: &str,
+) -> Option<(&'a serde_json::Value, Object<'a>)> {
+    let w = t.w;
+    w.actions(u)
+        .filter(|o| o["kind"] == "disguise")
+        .filter_map(|o| {
+            let target = *w.targets.get(text(o, "target"))?;
+            (w.enemy(target.id)
+                && (target.category == "infantry"
+                    || target.category.is_empty()
+                        && t.book.entry_by_offer()
+                        && SCREEN.contains(&target.code))
+                && !t.book.has_role(target.code, UnitRole::Spy)
+                && !t.book.profile(target).detector)
+                .then_some((o, target))
+        })
+        .min_by_key(|(_, o)| {
+            (
+                text(o.raw, "owner") != owner,
+                !SCREEN.contains(&o.code),
+                o.pos.d(u.pos),
+            )
+        })
 }
 
 fn open_door(t: &Turn, u: Object, x: Target) -> bool {
@@ -98,26 +120,90 @@ fn open_door(t: &Turn, u: Object, x: Target) -> bool {
         })
 }
 
-pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
+/// Quote the same legal, fresh destination for a courier and a spy on
+/// foot. Detector paths are tested separately at each actual approach.
+pub(crate) fn quote(t: &Turn, x: Target) -> Option<i32> {
+    let kind = benefit(t, x)?;
+    if t.policy.gains.redundant(t, kind, x.object.code) || blocked(t, x.center(), x.center()) {
+        return None;
+    }
+    Some(utility(
+        t,
+        kind,
+        text(x.object.raw, "owner"),
+        x.center(),
+        0,
+        false,
+    ))
+}
+
+/// A minimal observation has no rule catalogue. A live action addressed
+/// to this spy can still establish a destination on foot. Do not turn it
+/// into an opportunity to produce a spy, book a car or infer a reward.
+pub(crate) fn walk_in(t: &Turn, u: Object, x: Target) -> Option<i32> {
+    if !t.book.entry_by_offer() {
+        return quote(t, x);
+    }
+    if !x.enemy
+        || !x.stats.spyable
+        || x.object.category != "building"
+        || x.object.hp == Some(0)
+        || blocked(t, u.pos, x.center())
+        || !t
+            .w
+            .actions(u)
+            .any(|a| a["kind"] == "infiltrate" && a["target"] == x.object.id)
+    {
+        return None;
+    }
+    use crate::knowledge::{TargetValue, target_value};
+    let prior = match t.book.kind(x.object.code) {
+        Kind::Refinery if t.w.cash.is_some_and(|cash| cash < 2200) => {
+            TargetValue::SpyRefineryLowCash
+        }
+        Kind::Refinery => TargetValue::SpyRefineryHighCash,
+        Kind::Barracks | Kind::Factory | Kind::Lab => TargetValue::SpyProducerBonus,
+        Kind::Power if t.intel.directive.attack() => TargetValue::SpyPowerAttackBonus,
+        _ => return None,
+    };
+    Some(target_value(prior))
+}
+
+pub(crate) fn available<'a>(t: &Turn<'_, 'a>) -> Option<(&'a str, i32)> {
     let w = t.w;
     if w.units.len() > 512
         || t.intel.targets.len() > 256
-        || w.count_codes(t.book.codes_of_role(UnitRole::Spy)) > 0
         || w.bases.len() > 256
-        || !w
-            .offers
-            .iter()
-            .any(|x| x["kind"] == "produce" && t.book.has_role(text(x, "type"), UnitRole::Spy))
+        || w.count_codes(t.book.codes_of_role(UnitRole::Spy)) > 0
         || list(w.view, "production")
             .iter()
             .any(|x| t.book.has_role(text(x, "type"), UnitRole::Spy))
     {
+        return None;
+    }
+    w.offers
+        .iter()
+        .filter_map(|x| {
+            let code = text(x, "type");
+            if x["kind"] != "produce" || !t.book.has_role(code, UnitRole::Spy) {
+                return None;
+            }
+            let s = t.book.get(code, "infantry", 0, None);
+            (s.spy && s.cost_known && s.price > 0).then_some((code, s.price))
+        })
+        .min_by_key(|&(c, price)| (price, c))
+}
+
+pub fn needs(t: &Turn) -> Vec<(u8, String)> {
+    let w = t.w;
+    let Some((code, price)) = available(t) else {
+        return vec![];
+    };
+    if crate::raiders::besieged(t) {
         return vec![];
     }
-    let s = spy_profile(t);
-    if !s.spy || !s.cost_known || s.price <= 0 || w.cash.unwrap_or(0) < s.price.saturating_add(350)
-    {
-        return vec![];
+    if t.policy.raid.spy.is_some() && w.cash.unwrap_or(0) >= price.saturating_add(900) {
+        return vec![(236, code.to_owned())];
     }
     let covered = w
         .units
@@ -128,19 +214,19 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         .count()
         >= 3;
     if !covered
-        || w.cash.unwrap_or(0) < s.price.saturating_add(1200)
+        || w.cash.unwrap_or(0) < price.saturating_add(1200)
         || !t
             .intel
             .targets
             .iter()
-            .any(|&x| safe_destination(t, x.center(), x))
+            .any(|&x| quote(t, x).is_some_and(|v| v >= price))
     {
-        return Vec::new();
+        return vec![];
     }
-    vec![(225, "SPY")]
+    vec![(225, code.to_owned())]
 }
 
-fn blocked(t: &Turn, from: Cell, to: Cell) -> bool {
+pub(crate) fn blocked(t: &Turn, from: Cell, to: Cell) -> bool {
     t.intel.knowledge.avoid(from, to)
         || t.intel
             .knowledge
@@ -204,6 +290,10 @@ enum Action {
 #[derive(Default)]
 pub struct CellTeam {
     run: Option<Run>,
+    evidence: returns::Evidence,
+    // Short lease for the disembarked actor. A budget loss is retriable
+    // without a second unload or an escort appearing at the door.
+    landing: Option<(Actor, u32)>,
     pending: Option<(String, Action)>,
     last: Option<u32>,
     cooldown: u32,
@@ -216,11 +306,26 @@ fn utility(t: &Turn, kind: Benefit, owner: &str, pos: Cell, close: usize, remote
     let w = t.w;
     match kind {
         Benefit::Cash => {
-            (if w.cash.unwrap_or(i32::MAX) < 1600 {
+            let activity = t.intel.knowledge.enemies.get(owner).map_or(0, |e| {
+                // Production and cash flow are evidence of an active
+                // economy. The opponent's bank balance remains hidden.
+                if e.income900 <= 0 && e.factories == 0 && e.workers == 0 {
+                    -400
+                } else {
+                    (e.income900.clamp(0, 1600) / 4) as i32
+                        + if e.crowd >= 12 || e.recruits.is_some_and(|n| n >= 5) {
+                            300
+                        } else {
+                            0
+                        }
+                }
+            });
+            ((if w.cash.unwrap_or(i32::MAX) < 1600 {
                 2600
             } else {
                 1300
-            }) * t.book.spy_percent.clamp(1, 100)
+            }) + activity)
+                * t.book.spy_percent.clamp(1, 100)
                 / 50
         }
         Benefit::Power => {
@@ -249,14 +354,27 @@ fn utility(t: &Turn, kind: Benefit, owner: &str, pos: Cell, close: usize, remote
         }
         Benefit::Vehicles => {
             if w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0 {
-                1950
+                1950 + if list(w.view, "production")
+                    .iter()
+                    .any(|v| v["category"] == "vehicle")
+                {
+                    475
+                } else {
+                    0
+                }
             } else {
                 600
             }
         }
         Benefit::Infantry => {
             if w.count_codes(t.book.codes_of_kind(Kind::Barracks)) > 0 {
-                1550
+                1550 + if list(w.view, "production").iter().any(|v| {
+                    v["category"] == "infantry" && !t.book.has_role(text(v, "type"), UnitRole::Spy)
+                }) {
+                    800
+                } else {
+                    0
+                }
             } else {
                 500
             }
@@ -272,13 +390,17 @@ impl CellTeam {
         a.events.push(reason);
     }
 
-    pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
-        let w = t.w;
-        let now = w.frame;
+    fn sync(&mut self, now: u32) {
         if self.last.is_some_and(|f| now < f || now - f > 32) {
             *self = Self::default();
         }
         self.last = Some(now);
+        self.landing = self.landing.filter(|&(_, until)| now <= until);
+    }
+    pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+        let w = t.w;
+        let now = w.frame;
+        self.sync(now);
         self.pending = None;
         self.fighting.retain(|_, until| now <= *until);
         self.unloading
@@ -291,8 +413,8 @@ impl CellTeam {
     pub fn diagnostic(&self) -> Option<serde_json::Value> {
         None
     }
-    pub fn resting(&self, _t: &Turn) -> bool {
-        false
+    pub fn resting(&self, t: &Turn) -> bool {
+        self.run.is_some() || self.landing.is_some() || t.w.frame < self.cooldown
     }
 
     // An accepted unload and a smaller manifest allow a partial drop.
@@ -317,6 +439,9 @@ impl CellTeam {
     fn covered<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
         let w = t.w;
         let now = w.frame;
+        if let Some((id, _)) = a.spy_entry {
+            self.landing = Some((id, now.saturating_add(128)));
+        }
         let selected = if let Some(r) = &self.run {
             let Some(u) = t
                 .ids
@@ -351,11 +476,12 @@ impl CellTeam {
             t.ids
                 .units
                 .iter()
-                .find(|(id, u)| {
+                .filter(|(id, u)| {
                     t.book.has_role(u.code, UnitRole::Spy)
                         && !a.occupied.contains(id)
                         && !a.riders.contains_key(id)
                 })
+                .min_by_key(|&(&id, _)| (self.landing.is_none_or(|(k, _)| k != id), id))
                 .map(|(&id, &u)| (id, u))
         };
         let Some((id, u)) = selected else {
@@ -388,9 +514,15 @@ impl CellTeam {
         {
             self.screen_contact = Some((u.pos, now));
         }
-        let mut door = false;
+        if self.arrived(t, id, u) {
+            self.landing = Some((id, now.saturating_add(128)));
+        }
+        let landed = self.landing.is_some_and(|(k, _)| k == id);
+        if landed {
+            a.occupied.insert(id);
+        }
         if self.run.is_none() {
-            if now < self.cooldown {
+            if now < self.cooldown && !landed {
                 if guards.len() >= 2
                     && t.intel.targets.iter().any(|x| {
                         benefit(t, *x).is_some()
@@ -402,14 +534,8 @@ impl CellTeam {
                 }
                 return;
             }
-            let landed = self.arrived(t, id, u);
             if guards.len() < 2 && !landed || u.hp.unwrap_or(0) < 50 {
                 return;
-            }
-            if landed {
-                // A newly disembarked spy cannot fall through to a blind walk
-                // on the same step when the door is guarded or has no offer.
-                a.occupied.insert(id);
             }
             let grid = grid::Windows::read(t);
             let speed = t.book.profile(u).speed.max(1);
@@ -422,7 +548,11 @@ impl CellTeam {
                     let kind = benefit(t, x)?;
                     let goal = x.center();
                     let gap = u.pos.d(goal);
-                    if gap > 1600 || a.assault_sites.contains(&goal) || blocked(t, u.pos, goal) {
+                    if gap > 1600
+                        || t.policy.gains.redundant(t, kind, x.object.code)
+                        || a.assault_sites.contains(&goal) && a.spy_entry != Some((id, goal))
+                        || blocked(t, u.pos, goal)
+                    {
                         return None;
                     }
                     let forward = guards
@@ -445,7 +575,7 @@ impl CellTeam {
                     (value > 0).then_some((value, x, kind, remote, entry))
                 })
                 .max_by_key(|(v, x, _, _, entry)| (*entry, *v, x.center()));
-            let Some((_, x, kind, remote, entry)) = best else {
+            let Some((_, x, kind, remote, _)) = best else {
                 // Do not hand the same blocked offer to the fallback while a
                 // local group is facing a detector. No command is fabricated.
                 if t.intel.targets.iter().any(|x| {
@@ -463,7 +593,6 @@ impl CellTeam {
             if remote {
                 a.events.push("cell_remote_power");
             }
-            door = entry;
             self.run = Some(Run {
                 id,
                 since: now,
@@ -501,6 +630,10 @@ impl CellTeam {
         r.last_pos = u.pos;
         r.last_cash = w.cash;
         if target.is_none()
+            || a.assault_sites.contains(&dest) && a.spy_entry != Some((id, dest))
+            || target.is_some_and(|x| {
+                benefit(t, *x).is_some_and(|b| t.policy.gains.redundant(t, b, x.object.code))
+            })
             || blocked(t, u.pos, dest)
             || u.hp.unwrap_or(0) < 35
             || now - r.since > 768
@@ -521,12 +654,22 @@ impl CellTeam {
             );
             return;
         }
-        let target = target.unwrap().object;
+        let live = target.unwrap();
+        let clear = open_door(t, u, *live);
+        let door = landed && clear;
+        let target = live.object;
         a.occupied.insert(id);
+        if gap <= 144 {
+            a.assault_sites.insert(dest);
+        }
         if r.sent.is_some_and(|f| now - f < 160) {
             return;
         }
-        if !door && guards.len() < 2 && !(r.sent.is_some() && gap <= 36) {
+        if landed && !clear && guards.len() < 2 {
+            a.events.push("cell_wait_door");
+            return;
+        }
+        if !door && guards.len() < 2 && !(r.sent.is_some() && clear) {
             if u.can("stop") {
                 out.push((239, Intent::Stance(u, "stop")));
             }
@@ -554,24 +697,7 @@ impl CellTeam {
         }
         if !door
             && r.mask.is_none()
-            && let Some((order, model)) = w
-                .actions(u)
-                .filter(|o| o["kind"] == "disguise")
-                .filter_map(|o| {
-                    let target = *w.targets.get(text(o, "target"))?;
-                    (w.enemy(target.id)
-                        && target.category == "infantry"
-                        && !t.book.has_role(target.code, UnitRole::Spy)
-                        && !t.book.profile(target).detector)
-                        .then_some((o, target))
-                })
-                .min_by_key(|(_, o)| {
-                    (
-                        text(o.raw, "owner") != r.site.owner,
-                        !SCREEN.contains(&o.code),
-                        o.pos.d(u.pos),
-                    )
-                })
+            && let Some((order, model)) = disguise(t, u, &r.site.owner)
         {
             self.pending = Some((
                 text(order, "id").to_owned(),
@@ -609,7 +735,7 @@ impl CellTeam {
         let go = door
             || recent
             || (mixed && gap <= 225 && (r.mask.is_some() || gap <= 36))
-            || (r.sent.is_some() && gap <= 36);
+            || (r.sent.is_some() && clear);
         if go
             && let Some(o) = w
                 .actions(u)
@@ -659,6 +785,7 @@ impl CellTeam {
         {
             return;
         }
+        self.evidence.sent(t, orders);
         for (&id, cmd) in dispatch {
             if !matches!(
                 cmd,

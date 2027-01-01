@@ -211,6 +211,7 @@ pub struct Slot {
     pub suicide: bool,
     pub effect: Effect,
     unused: bool,
+    spares_allies: bool,
     no_transport: bool,
     flags: u8,
     verses: [i32; 11],
@@ -221,6 +222,15 @@ const POISON: u8 = 4;
 const CONTROL: u8 = 8;
 const DRONE: u8 = 16;
 impl Slot {
+    /// A bounded conventional payload can be estimated as direct damage.
+    pub fn conventional_damage(&self) -> bool {
+        !self.suicide
+            && self.rad_level == 0
+            && self.flags == 0
+            && self.effect == Effect::Damage
+            && self.status == Status::None
+    }
+
     fn parse(ini: &Ini, name: &str) -> Self {
         let Some(s) = ini.get(name) else {
             return Self::default();
@@ -347,6 +357,7 @@ impl Slot {
                 && !yes(s, "UseFireParticles", false)
                 && !yes(wh, "Temporal", false),
             suicide: yes(s, "Suicide", false),
+            spares_allies: !yes(wh, "AffectsAllies", true),
             verses,
             flags,
             effect,
@@ -495,6 +506,12 @@ pub struct Stats {
     rof: i32,
 }
 impl Stats {
+    /// Gate both purchases and vehicle orders on the rule's service
+    /// capability. A naval yard repairs ships and a grinder is only an MCV
+    /// prerequisite. Neither is a workshop for a tank.
+    pub(crate) fn services(&self, naval: bool) -> bool {
+        self.repair && self.naval == naval
+    }
     /// For an air column and its exposure to fire use the same rate.
     /// A flight override cannot grant motion to an immobile object.
     pub fn cruise(&self) -> Option<i32> {
@@ -549,6 +566,16 @@ impl Stats {
         let omni = self.omni_crush && !target.omni_crush_resistant;
         ordinary || omni
     }
+    /// Combat transports with independent passenger fire and the ability
+    /// to run over armour retain their place in the combat line.
+    pub(crate) fn fortress(&self) -> bool {
+        self.omni_crush
+            && self.open_topped()
+            && self.seats > 0
+            && !self.air
+            && !self.naval
+            && !self.building
+    }
     pub fn crusher(&self) -> bool {
         self.crush || self.omni_crush
     }
@@ -600,6 +627,27 @@ impl Stats {
             edge: self.death.edge,
         }
     }
+    /// Only a friendly-safe instantaneous psychic blast can be evaluated
+    /// as a one-shot alternative to the controller's usual attack.
+    pub(crate) fn psychic_pulse(&self) -> Option<Slot> {
+        let p = self.deployed;
+        (self.deployer
+            && self.deploy_fire
+            && self.control_slots > 0
+            && self.primary.effect == Effect::Control
+            && p.flags == PSY
+            && p.spares_allies
+            && p.status == Status::None
+            && p.effect == Effect::Damage
+            && p.rad_level == 0
+            && !p.suicide
+            && p.ground
+            && p.base > 0
+            && p.reload > 0
+            && p.radius >= SCALE)
+            .then_some(p)
+    }
+
     pub fn can_control(&self, d: &Stats) -> bool {
         self.control_slots > 0
             && !d.immune_to_control()
@@ -697,6 +745,7 @@ struct Entry {
     fallback_death: Option<i32>,
     free_unit: Option<String>,
     accepts_cargo: bool,
+    infantry_power: i32,
     can_teleport: bool,
     overpowerable: Option<bool>,
     deposit_at: Vec<String>,
@@ -729,6 +778,8 @@ pub struct Book {
     pub low_power: [i32; 3],
     pub disguises: Vec<String>,
     pub building_red: i32,
+    /// Highest reported enemy health that one engineer may plan to capture.
+    pub engineer_ceiling: i32,
     pub shelter: Fortification,
     pub refund_rate: i32,
     pub spy_percent: i32,
@@ -976,6 +1027,17 @@ fn base_stats(s: &Section, building: bool, air: bool) -> Stats {
 }
 
 impl Book {
+    /// Without a rules catalogue an offer can validate a present unit's
+    /// action. It must never authorize speculative purchases or rides.
+    pub(crate) fn entry_by_offer(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Rival buildings only. A rounded health band must fit completely
+    /// under the one-engineer threshold. Neutral sites have separate rules.
+    pub(crate) fn single_engineer(&self, hp: Option<i32>) -> bool {
+        hp.is_some_and(|value| (1..=self.engineer_ceiling).contains(&value))
+    }
     pub fn load(src: &Sources, overlay: Option<&Value>) -> io::Result<Self> {
         let Some(file) = &src.base else {
             if src.art.is_some() || !src.layers.is_empty() {
@@ -1062,6 +1124,20 @@ impl Book {
         .map(|(key, default)| value(g, key, default).clamp(0, 1000000));
         book.crew = ["AlliedCrew", "SovietCrew", "ThirdCrew"].map(|key| field(g, key).to_owned());
         book.building_red = fixed(g, "ConditionRed", 100, FALLBACK_CONDITION_RED).clamp(0, 100);
+        // Enemy health rounds down to a five-point band. Only an explicit
+        // single-engineer rule can authorize a purchase above ConditionRed.
+        book.engineer_ceiling = if ini
+            .get("MultiplayerDialogSettings")
+            .is_some_and(|s| !yes(s, "MultiEngineer", true))
+        {
+            100
+        } else {
+            let visual = ini.get("AudioVisual").unwrap_or(g);
+            fixed(visual, "ConditionRed", 100, book.building_red)
+                .clamp(0, 100)
+                .saturating_sub(5)
+                .max(0)
+        };
         let empty = Section::new();
         let combat = ini.get("CombatDamage").unwrap_or(&empty);
         let rate = |k| real(field(combat, k)).unwrap_or(1.).clamp(0., 100.) as f32;
@@ -1380,6 +1456,14 @@ impl Book {
                             .contains_key("Overpowerable")
                             .then(|| yes(s, "Overpowerable", false)),
                         accepts_cargo: yes(s, "DockUnload", false) && a.docks == 1,
+                        infantry_power: if a.building
+                            && a.seats > 0
+                            && yes(s, "InfantryAbsorb", false)
+                        {
+                            value(s, "ExtraPower", 0).max(0)
+                        } else {
+                            0
+                        },
                         deposit_at: if yes(s, "Harvester", false) {
                             field(s, "Dock")
                                 .split(',')
@@ -1474,6 +1558,10 @@ impl Book {
                 .unwrap_or(false)
         }
     }
+    /// Nominal generator bonus per soldier. This reveals no occupied slots.
+    pub(crate) fn infantry_power(&self, code: &str) -> i32 {
+        self.entries.get(code).map_or(0, |e| e.infantry_power)
+    }
     pub fn known(&self, code: &str) -> bool {
         self.entries.contains_key(code)
     }
@@ -1528,6 +1616,14 @@ impl Book {
         } else {
             self.mines.host.as_deref() == Some(code)
         }
+    }
+    /// Shared building and vehicle repair fee. Integer shares precede
+    /// the fraction. Per-mille arithmetic can overestimate a retail step
+    /// by one on a floating-point boundary. Use it as a budget estimate.
+    pub(crate) fn repair_charge(&self, s: Stats) -> i64 {
+        let steps = (s.full / self.repair_step.max(1)).max(1);
+        let share = i64::from(s.price.max(0) / steps);
+        (share * i64::from(self.repair_percent.max(0)) / 1000).max(1)
     }
     pub fn refund(&self, s: Stats) -> Option<i32> {
         if s.unsellable || !s.cost_known || self.refund_rate == 0 {
@@ -1612,8 +1708,17 @@ impl Book {
             }
         } else if s.mode.open
             && let Some(rider) = rider
-            && let Some(armed) = self.rider(s, self.raw(rider, "infantry", rank, None))
+            && let Some(armed) = self.rider(
+                s,
+                self.raw(rider, "infantry", if s.fortress() { 0 } else { rank }, None),
+            )
         {
+            if s.fortress() {
+                // The rider fires from an independent weapon slot. The
+                // chassis's rank cannot promote the embarked infantry.
+                s.firepower = armed.firepower;
+                s.rof = armed.rof;
+            }
             s.primary = armed.primary;
             if s.secondary.base <= 0 {
                 s.secondary = armed.secondary;

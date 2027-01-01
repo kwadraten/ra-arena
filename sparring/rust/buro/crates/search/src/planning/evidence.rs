@@ -84,6 +84,9 @@ pub(super) struct Evidence<'a> {
     pub supporting: u64,
     pub objectives: [Option<ObjectiveKind>; MAX_ACTORS],
     pub cohort: [u64; MAX_ACTORS],
+    /// Mobile non-controllers that can acquire each target. Regroup still
+    /// checks current ownership, visibility, survival and active links.
+    pub leaders: [u64; MAX_ACTORS],
     pub clocks: Vec<Option<Clock>>,
     flight: Vec<Flight>,
     pub incoming: Vec<(usize, usize, i32)>,
@@ -183,6 +186,7 @@ impl<'a> Evidence<'a> {
             upper: 0,
             objectives: [None; MAX_ACTORS],
             cohort: [0; MAX_ACTORS],
+            leaders: [0; MAX_ACTORS],
             clocks: vec![None; if c.timing.is_empty() { 0 } else { n * n }],
             flight: vec![Flight::default(); if c.flight.is_empty() { 0 } else { n * n }],
             incoming: vec![],
@@ -463,6 +467,7 @@ impl<'a> Evidence<'a> {
             // Each body can be damaged, die and change hands once in the
             // terminal valuation. Leave room for bounded progress and tempo.
             this.upper += i64::from(a.value) * 270 + i64::from(a.threat) * 10 + 4000;
+            let can_lead = c.doctrine && a.mobile && a.speed > 0 && !this.controller(i);
             for j in 0..n {
                 if i == j {
                     continue;
@@ -482,6 +487,9 @@ impl<'a> Evidence<'a> {
                     this.targets[i] |= bit(j);
                     if !h.no_auto && h.triggers() || (i >= b.menus.len() && ability.is_some()) {
                         this.auto[i] |= bit(j);
+                        if can_lead {
+                            this.leaders[j] |= bit(i);
+                        }
                         if h.moving && ability.is_none() {
                             this.moving[i] |= bit(j);
                         }

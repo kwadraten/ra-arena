@@ -18,7 +18,13 @@ pub(super) struct Visit {
     unload: Option<u32>,
 }
 
-fn near_priority_job(t: &Turn, p: Cell) -> bool {
+impl Visit {
+    pub(super) fn actors(&self) -> [Actor; 3] {
+        [self.car, self.rider, self.patient]
+    }
+}
+
+pub(crate) fn near_priority_job(t: &Turn, p: Cell) -> bool {
     t.w.bases.iter().any(|b| {
         b.hp.is_some_and(|hp| hp <= 35)
             && matches!(t.book.kind(b.code), Kind::ConYard | Kind::Factory)

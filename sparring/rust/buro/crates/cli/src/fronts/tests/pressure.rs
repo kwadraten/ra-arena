@@ -14,8 +14,12 @@ fn field(code: &str, n: usize) -> Value {
 }
 
 fn fixture(v: &Value, options: &[&str], run: impl FnOnce(&Turn, &mut Intel)) {
+    with_weapons(v, options, "", run);
+}
+
+fn with_weapons(v: &Value, options: &[&str], weapons: &str, run: impl FnOnce(&Turn, &mut Intel)) {
     with_map(v, options, |source| {
-        let book = compile(
+        let book = compile(&format!(
             "
 [VehicleTypes]
 4=HTNK
@@ -88,30 +92,34 @@ Damage=5
 ROF=30
 Warhead=WH
 Projectile=P
-",
-        );
-        let ids = Registry::default().advance(source.w, &book);
-        let mut intel = Intel::read(source.w, &book, source.policy);
-        let d = &mut intel.directive;
-        *d = source.intel.directive.clone();
-        d.core = source.w.units.len();
-        d.raids = d.core / 4;
-        d.phase = Phase::Secure;
-        d.development.goal = Some(Goal::Contain);
-        let op = &mut d.operation;
-        op.tank = Some(book.profile(source.w.units[0]));
-        op.required = 5;
-        op.available = d.core;
-        op.allocation.now.primary = d.core;
-        op.goal = Some(TARGET);
-        op.staging = Some(HOME);
-        let t = Turn {
-            book: &book,
-            ids: &ids,
-            ..*source
-        };
-        run(&t, &mut intel);
+{weapons}",
+        ));
+        with_book(source, &book, run);
     });
+}
+
+fn with_book(source: &Turn, book: &crate::rules::Book, run: impl FnOnce(&Turn, &mut Intel)) {
+    let ids = Registry::default().advance(source.w, book);
+    let mut intel = Intel::read(source.w, book, source.policy);
+    let d = &mut intel.directive;
+    *d = source.intel.directive.clone();
+    d.core = source.w.units.len();
+    d.raids = d.core / 4;
+    d.phase = Phase::Secure;
+    d.development.goal = Some(Goal::Contain);
+    let op = &mut d.operation;
+    op.tank = Some(book.profile(source.w.units[0]));
+    op.required = 5;
+    op.available = d.core;
+    op.allocation.now.primary = d.core;
+    op.goal = Some(TARGET);
+    op.staging = Some(HOME);
+    let t = Turn {
+        book,
+        ids: &ids,
+        ..*source
+    };
+    run(&t, &mut intel);
 }
 
 fn raiders(a: &Activity) -> Vec<Actor> {
@@ -591,3 +599,176 @@ fn a_raider_in_range_uses_the_current_offer_and_releases_a_lost_worker() {
         });
     }
 }
+
+const PLANT: Cell = Cell(41, 18);
+
+fn mine_column(n: usize) -> Value {
+    let mut v = field("HTNK", n);
+    for (i, u) in v["units"].as_array_mut().unwrap().iter_mut().enumerate() {
+        u["x"] = json!(16 + i % 3);
+    }
+    v["enemies"].as_array_mut().unwrap().push(json!({
+        "id":"plant","type":"NAWEAP","owner":"P2","category":"building",
+        "x":PLANT.0,"y":PLANT.1,"health":100
+    }));
+    v
+}
+
+fn watch_mine(intel: &mut Intel, frame: u32, velocity: Cell, workers: usize) {
+    let mut worker = crate::memory::Contact::house("HARV", ORE);
+    worker.owner = "P2".into();
+    worker.category = "vehicle".into();
+    worker.fixed = false;
+    worker.seen = frame;
+    worker.trail.velocity = Some(velocity);
+    worker.trail.gap = 16;
+    worker.trail.samples = 2;
+    worker.previous = Some(Cell(ORE.0 - velocity.0, ORE.1 - velocity.1));
+    let mut factory = crate::memory::Contact::house("NAWEAP", PLANT);
+    factory.owner = worker.owner.clone();
+    factory.seen = frame;
+    intel.knowledge.contacts = vec![worker, factory];
+    intel.knowledge.enemies.insert(
+        "P2".into(),
+        crate::memory::Estimate {
+            workers,
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn a_worker_at_the_factory_edge_requires_a_full_firing_line_on_our_side() {
+    // The miner stands eleven cells from the plant. A six-cell gun may
+    // cover it without crossing the fourteen-cell reserve. At +3 cells
+    // towards the plant, only one square still covers both locations.
+    for (case, workers, dx, expect) in [
+        ("one", 1, 0, true),
+        ("two", 2, -1, true),
+        ("unknown", 0, 0, false),
+        ("large", 3, 0, false),
+        ("returning", 1, 1, false),
+        ("alarm", 1, 0, false),
+        ("stale", 1, 0, false),
+        ("ambiguous", 1, 0, false),
+        ("off", 1, 0, false),
+    ] {
+        let v = mine_column(12);
+        let opts: &[&str] = if case == "off" {
+            &["--ablate", "scouting", "--ablate", "campaign-pressure"]
+        } else {
+            &["--ablate", "scouting"]
+        };
+        fixture(&v, opts, |source, intel| {
+            watch_mine(intel, source.w.frame, Cell(dx, 0), workers);
+            match case {
+                "alarm" => intel.directive.local_pressure = 1,
+                "stale" => intel.knowledge.contacts[0].seen -= 16,
+                "ambiguous" => intel
+                    .knowledge
+                    .contacts
+                    .push(intel.knowledge.contacts[0].clone()),
+                _ => {}
+            }
+            let t = Turn { intel, ..*source };
+            let op = crate::operations::Commander::default().plan(
+                &t,
+                &Default::default(),
+                &Default::default(),
+            );
+            let miner = op.pressure.filter(|p| p.focus == "miner");
+            assert_eq!(miner.is_some(), expect, "{case} {:?}", op.diagnostic());
+            let Some(post) = miner else { return };
+            assert_eq!(post.fire_target(), Some(ORE), "{case} {post:?}");
+            assert!(!op.has_column());
+            intel.directive.operation = op;
+            let t = Turn { intel, ..*source };
+            let mut a = Activity::default();
+            Commander::default().plan(&t, &mut a);
+            let mut slots = BTreeSet::new();
+            for job in a.assignments.values().filter(|j| j.role == Role::Blockade) {
+                let at = job.station.unwrap();
+                assert!(slots.insert(at), "{case} {at:?}");
+                assert!(at.d(PLANT) >= 196 && at.d(ORE) <= 36, "{case} {at:?}");
+                assert_eq!(job.focus, Some(ORE));
+                let miner = t.intel.targets.iter().copied().find(|e| e.miner).unwrap();
+                assert_eq!(job.priority(miner, 6 * SCALE, 6 * SCALE), Some(4200));
+                assert_eq!(job.priority(miner, 7 * SCALE, 6 * SCALE), None);
+            }
+            assert_eq!(slots.len(), 4, "{case} {:?} {:?}", a.assignments, a.events);
+        });
+    }
+}
+
+#[test]
+fn a_mining_column_never_counts_a_distant_pair_or_borrows_a_guard_to_launch() {
+    let mut c = Commander::default();
+    for (step, case, expect) in [
+        (0, "split", false),
+        (1, "guard", false),
+        (2, "ready", true),
+        (3, "alarm", false),
+        (20, "restored", true),
+    ] {
+        let mut v = mine_column(12);
+        v["tick"] = json!(300 + step);
+        v["frame"] = json!(4800 + step * 16);
+        if case == "split" {
+            for i in 0..2 {
+                v["units"][i]["x"] = json!(2);
+                v["units"][i]["y"] = json!(36 + i);
+            }
+        }
+        fixture(&v, &["--ablate", "scouting"], |source, intel| {
+            watch_mine(intel, source.w.frame, Cell(0, 0), 1);
+            let t = Turn { intel, ..*source };
+            let quote = crate::operations::Commander::default().plan(
+                &t,
+                &Default::default(),
+                &Default::default(),
+            );
+            let mut post = quote
+                .pressure
+                .unwrap_or_else(|| panic!("{case} {:?}", quote.diagnostic()));
+            assert_eq!(post.focus, "miner", "{case} {post:?}");
+            post.regroup = Some(Cell(16, 18));
+            intel.directive.operation.pressure = Some(post);
+            // Keep the quote but simulate late claims on all but four tanks.
+            let mut a = Activity::default();
+            for &u in source.w.units.iter().skip(4) {
+                a.occupied.insert(source.ids.id(u));
+            }
+            let guard = source.ids.id(source.w.units[0]);
+            if case == "guard" {
+                a.assignments
+                    .insert(guard, Assignment::new(Role::Cover, HOME, 0, 0));
+            }
+            if case == "alarm" {
+                a.rear_alarm = Some(HOME);
+            }
+            let t = Turn { intel, ..*source };
+            c.plan(&t, &mut a);
+            let deployed = a
+                .assignments
+                .values()
+                .filter(|o| o.role == Role::Blockade)
+                .count();
+            assert_eq!(
+                deployed,
+                if expect { 4 } else { 0 },
+                "{case} {:?}",
+                a.assignments
+            );
+            if case == "guard" {
+                assert_eq!(a.assignments[&guard].role, Role::Cover);
+                assert!(
+                    a.events.contains(&"campaign_pressure_reform"),
+                    "{:?}",
+                    a.events
+                );
+            }
+        });
+    }
+}
+
+mod pair;

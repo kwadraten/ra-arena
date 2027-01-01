@@ -81,15 +81,33 @@ pub(super) fn ahead(t: &Turn, a: &Activity, routes: &BTreeMap<Actor, Route>) -> 
             continue;
         }
         let Some(u) = t.ids.get(id) else { continue };
-        let s = t.book.profile(u);
+        let s = a.unit_profile(t, id, u);
         if s.speed <= 0 {
             continue;
         }
         let eta = crate::operations::contact_time(u.pos, o.goal, &s);
-        columns
-            .entry(Column::of(o))
-            .or_default()
-            .push((eta, u.pos.d(o.goal).isqrt(), id));
+        // A loaded fortress can be the only slow unit in the column.
+        // Require motion along an admitted leg and subsequent progress.
+        // An idle pickup or a stalled vehicle cannot set the pace.
+        let escort = s.fortress()
+            && (a.mounted.contains(&id) || u.occupants().is_some_and(|n| n > 0))
+            && u.hp
+                .is_some_and(|hp| hp > t.policy.knobs.get(crate::params::P::CrushMinHp))
+            && u.raw["moving"] == true
+            && !a.breaking.contains(&id)
+            && routes.get(&id).is_some_and(|r| {
+                Column::of(r.mission) == Column::of(o)
+                    && r.progress > r.sent
+                    && t.w.frame.saturating_sub(r.progress) <= 64
+                    && r.next.is_some_and(|p| p.d(o.goal) < u.pos.d(o.goal))
+            });
+        columns.entry(Column::of(o)).or_default().push((
+            eta,
+            u.pos.d(o.goal).isqrt(),
+            id,
+            escort,
+            u.pos,
+        ));
     }
     for mut rows in columns.into_values() {
         if rows.len() < 2 {
@@ -98,9 +116,16 @@ pub(super) fn ahead(t: &Turn, a: &Activity, routes: &BTreeMap<Actor, Route>) -> 
         let lead = rows.iter().map(|r| r.1).min().unwrap();
         rows.retain(|r| r.1 <= lead + depth);
         rows.sort_unstable();
-        let (eta, away, _) = rows[rows.len() - 1 - rows.len() / 4];
-        for (arrival, gap, id) in rows {
-            if gap + 8 < away && arrival.saturating_add(ARRIVAL_WINDOW) < eta {
+        let (eta, away, ..) = rows[rows.len() - 1 - rows.len() / 4];
+        // Only nearby outriders wait. A separate flank stays independent
+        // even when its destination happens to be in the same district.
+        let escort = rows.iter().rev().find(|r| r.3 && r.1 <= lead + 16).copied();
+        for (arrival, gap, id, _, at) in rows {
+            let limit = arrival.saturating_add(ARRIVAL_WINDOW);
+            let split = escort.is_some_and(|(time, remaining, _, _, pos)| {
+                gap + 8 < remaining && limit < time && at.d(pos) <= 16 * 16
+            });
+            if gap + 8 < away && limit < eta || split {
                 ahead.insert(id);
             }
         }
@@ -170,6 +195,9 @@ fn offset(c: Cell, axis: Cell, lateral: i32, depth: i32) -> Cell {
     )
 }
 fn rear(m: &Member) -> i32 {
+    if m.s.fortress() {
+        return if m.u.hp.unwrap_or(100) < 55 { 3 } else { 0 };
+    }
     let reach = m.s.primary.range.max(m.s.secondary.range) / SCALE;
     let health = m.u.hp.unwrap_or(100);
     let support = m.s.gunner || m.s.primary.effect == crate::rules::Effect::Control || m.s.deployer;

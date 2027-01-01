@@ -446,6 +446,18 @@ fn clinic(frame: u32, hp: i32, flag: Option<bool>) -> Value {
 }
 
 #[test]
+fn a_pad_must_be_ready_before_reserving_a_vehicle_or_a_command() {
+    for (field, value) in [("online", false), ("underConstruction", true)] {
+        let mut b = Test::default();
+        let mut v = clinic(16, 30, None);
+        v["buildings"][0][field] = value.into();
+        assert!(b.step(&v).is_empty());
+        assert!(b.manager.bay.is_empty());
+        assert_eq!(b.step(&clinic(32, 30, None)), ["r:2:enter:tank:pad"]);
+    }
+}
+
+#[test]
 fn a_short_cash_gap_cannot_fail_a_usable_pad_or_admit_an_extra_patient() {
     for case in [
         "waiting",
@@ -589,6 +601,88 @@ fn a_parasite_report_does_not_bypass_the_depot_or_the_command_limit() {
     let mut miner = clinic(16, 85, Some(true));
     miner["units"][1]["type"] = "HARV".into();
     assert_eq!(b.step(&miner), ["away"]);
+}
+
+#[test]
+fn one_paid_visit_can_clear_a_confirmed_parasite_near_an_open_pad() {
+    // Synthetic APOC costs 1750 for 800 HP, over 100 steps. At 15%
+    // each visit costs floor(floor(1750 / 100) * .15) = 2.
+    let view = |now, cash: i32| {
+        let mut v = clinic(now, 85, Some(true));
+        v["buildings"][0]["x"] = json!(13);
+        v["buildings"][0]["y"] = json!(9);
+        v["economy"]["credits"] = json!(cash);
+        v
+    };
+    let mut b = Test::default();
+    assert_eq!(b.step(&view(16, 2)), ["r:1:enter:tank:pad"]);
+    assert!(b.step(&view(32, 2)).is_empty());
+    assert_eq!(b.manager.bay.len(), 1);
+    let mut clear = view(48, 0);
+    clear["units"][1]["health"] = json!(90);
+    clear["units"][1]["parasite"] = json!(false);
+    assert!(b.step(&clear).is_empty());
+    assert!(b.manager.risk.is_empty() && b.manager.bay.is_empty());
+    assert!(!b.events.contains(&"depot_done"));
+
+    for case in [
+        "short", "missing", "distant", "offline", "enemy", "busy", "medic", "disabled",
+    ] {
+        let mut v = view(16, 2);
+        let mut b = Test::default();
+        match case {
+            "short" => v["economy"]["credits"] = json!(1),
+            "missing" => v["units"][1]["parasite"] = Value::Null,
+            "distant" => v["buildings"][0]["x"] = json!(30),
+            "offline" => v["buildings"][0]["online"] = json!(false),
+            "enemy" => {
+                v["enemies"] = json!([{"id":"foe","type":"APOC","category":"vehicle","x":14,"y":8,"health":100}])
+            }
+            "busy" => b.conflict = Some("tank"),
+            "medic" => {
+                v["units"][0]["mode"] = json!("repair");
+                v["actions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":"fix","kind":"repair_vehicle","unit":"car","target":"tank"}));
+            }
+            "disabled" => b.disabled = Some("parasite-report"),
+            _ => unreachable!(),
+        }
+        let orders = b.step(&v);
+        assert!(
+            !orders.iter().any(|s| s.contains(":enter:")) && b.manager.bay.is_empty(),
+            "{case} {orders:?} {:?}",
+            b.events
+        );
+        if case == "medic" {
+            assert_eq!(orders, ["fix"]);
+        }
+    }
+}
+
+#[test]
+fn a_single_paid_visit_must_not_fund_a_second_car_or_a_second_pad() {
+    let mut b = Test::default();
+    let mut v = clinic(16, 80, Some(true));
+    v["maxOrdersPerStep"] = json!(8);
+    v["economy"]["credits"] = json!(2);
+    let mut car = v["units"][1].clone();
+    car["id"] = json!("second");
+    car["x"] = json!(13);
+    car["y"] = json!(9);
+    v["units"].as_array_mut().unwrap().push(car);
+    v["buildings"] = json!([
+        {"id":"first","type":"NADEPT","category":"building","health":100,"x":10,"y":9},
+        {"id":"other","type":"NADEPT","category":"building","health":100,"x":15,"y":10}
+    ]);
+    let orders = b.step(&v);
+    assert_eq!(
+        orders.iter().filter(|s| s.contains(":enter:")).count(),
+        1,
+        "{orders:?}"
+    );
+    assert_eq!(b.manager.bay.len(), 1);
 }
 
 #[test]

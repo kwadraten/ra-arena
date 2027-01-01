@@ -644,8 +644,9 @@ pub struct Policy {
     pub mode: MatchMode,
     /// Water parts the seats, whatever the mode is called.
     pub sealed: bool,
-    /// The engine's player keeps his conscripts at home.
-    pub crowded: bool,
+    /// A fresh proposal shared by the tactical assignments and all buyers.
+    pub(crate) raid: crate::raiders::Brief,
+    pub(crate) gains: crate::infiltration::Gains,
     /// Our riflemen stand before the walls in his base.
     pub breach: bool,
     pub entry: Entry,

@@ -326,3 +326,97 @@ fn an_independent_intercept_and_a_sale_share_the_same_power_supply() {
         assert_eq!(a.retiring.contains(&AT), sell, "{v}");
     }
 }
+
+#[test]
+fn a_home_gun_covers_a_column_without_giving_up_its_range_advantage() {
+    let book = compile_art(
+        "[BuildingTypes]\n4=GACNST\n5=NALASR\n6=GAPILL\n7=NAHAND\n\
+         [GACNST]\nConstructionYard=yes\nStrength=1000\nFactory=BuildingType\n\
+         [NAHAND]\nFactory=InfantryType\nCost=500\nStrength=500\n\
+         [NALASR]\nCost=500\nStrength=400\nPrimary=PostGun\nIsBaseDefense=yes\n\
+         [GAPILL]\nCost=500\nStrength=400\nPrimary=PostGun\nIsBaseDefense=yes\n\
+         [PostGun]\nRange=5.5\nDamage=50\nROF=26\nWarhead=Full\nProjectile=P\n\
+         [InfantryTypes]\n3=E2\n4=E1\n5=ENGINEER\n\
+         [E2]\nCost=100\nSpeed=4\nStrength=125\nPrimary=Rifle\n\
+         [E1]\nCost=100\nSpeed=4\nStrength=125\nPrimary=Rifle\n\
+         [ENGINEER]\nCost=500\nStrength=75\nEngineer=yes\n\
+         [Rifle]\nRange=4\nROF=25\nDamage=15\nWarhead=Full\nProjectile=P\n\
+         [Full]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        "[NALASR]\nFoundation=1x1\n[GAPILL]\nFoundation=1x1",
+    );
+    // Two ranks at 13 and 14. From 8 only the first is in range and
+    // none can reply. From 9 both are in range but only the first can
+    // reply. At 10 every soldier can return fire.
+    for (case, near, far, want) in [
+        ("column", 4, 8, "line"),
+        ("exposed", 9, 3, "edge"),
+        ("clear", 6, 6, "line"),
+        ("door", 6, 6, "edge"),
+        ("small", 2, 2, "edge"),
+        ("contact", 4, 8, "edge"),
+        ("forecast", 12, 0, "edge"),
+        ("alone", 4, 8, "rear"),
+        ("lost", 0, 0, ""),
+        ("again", 4, 8, "line"),
+    ] {
+        for (gun, rifle, reverse) in [("NALASR", "E2", false), ("GAPILL", "E1", true)] {
+            let mut v = scene(20);
+            v["buildings"] = json!([{"id":"base","category":"building","type":"GACNST","x":4,"y":10,"health":100}]);
+            if case == "door" {
+                v["buildings"].as_array_mut().unwrap().push(json!({
+                    "id":"door","category":"building","type":"NAHAND","x":11,"y":10,"health":100
+                }));
+            }
+            v["production"][0]["type"] = gun.into();
+            let mut foes: Vec<_> = (0..near + far)
+                .map(|i| {
+                    json!({
+                        "id":format!("f{i}"),"category":"infantry","type":rifle,
+                        "x":if i < near {13} else {14},"y":10,"owner":"red","health":100
+                    })
+                })
+                .collect();
+            if case == "contact" {
+                foes.push(
+                    json!({"id":"special","category":"infantry","type":"ENGINEER",
+                    "x":3,"y":10,"owner":"red","health":100}),
+                );
+            }
+            v["enemies"] = foes.into();
+            let place = |id: &str, x| json!({"id":id,"kind":"place","category":"defense","type":gun,"x":x,"y":10});
+            let mut sites = match case {
+                "alone" => vec![place("rear", 18)],
+                "forecast" => vec![place("rear", 18), place("edge", 8)],
+                _ => vec![place("edge", 8), place("front", 10), place("line", 9)],
+            };
+            if reverse {
+                sites.reverse();
+            }
+            v["actions"] = sites.into();
+            let w = World::read(&v).unwrap();
+            let mut map = Geography::default();
+            map.update(&w);
+            let policy = crate::options::Policy::default();
+            let ids = Registry::default().advance(&w, &book);
+            let intel = Intel::read(&w, &book, policy);
+            let t = Turn {
+                w: &w,
+                ids: &ids,
+                book: &book,
+                map: &map,
+                intel: &intel,
+                policy,
+            };
+            let mut a = Activity::default();
+            assert_eq!(
+                a.assessment.home_post(&t, gun),
+                near + far >= 10,
+                "{case} {gun}"
+            );
+            let mut plan = Vec::new();
+            Manager::default().plan(&t, &mut a, &mut plan);
+            let orders = resolve(&w, plan);
+            assert_eq!(orders.join(","), want, "{case} {gun}");
+        }
+    }
+}

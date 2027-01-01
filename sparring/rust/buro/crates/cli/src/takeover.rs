@@ -346,6 +346,7 @@ fn defense<'a>(
     bridgehead: Option<Cell>,
     surplus: Option<i32>,
     departures: &crate::extension::Departures,
+    home: Option<&crate::outpost::fortify::Pickets>,
 ) -> Option<(&'a Value, Placement)> {
     let w = t.w;
     let s = t.book.get(code, "building", 0, None);
@@ -362,14 +363,21 @@ fn defense<'a>(
     offers.peek()?;
     // The weapons, armour and value of each sighting are identical across
     // the offered sites. Only the distance and the forward anchor vary.
+    const INFANTRY_SHOT: i64 = 900;
     let ground = s.guns(false).next().is_some();
-    let targets: Vec<_> = t
+    let contacts = t
         .intel
         .targets
         .iter()
-        .filter(|e| e.enemy && e.object.hp != Some(0))
-        .take(112)
-        .map(|e| {
+        .enumerate()
+        .filter(|(_, e)| e.enemy && e.object.hp != Some(0))
+        .take(112);
+    let mut line = home.and_then(|guard| {
+        let (last, _) = contacts.clone().last()?;
+        crate::outpost::fortify::Assault::read_through(t, code, guard, last)
+    });
+    let targets: Vec<_> = contacts
+        .map(|(target, e)| {
             let h = s.hit(&e.stats);
             let aim = crate::ballistics::middle(e.center(), e.stats.footprint);
             let reply = if ground
@@ -394,10 +402,11 @@ fn defense<'a>(
                 e.object.hp.unwrap_or(100),
             ))
             .clamp(120, 4000);
-            let payoff = if e.stats.engineer || e.stats.demolition || e.stats.spy {
+            let infiltrator = e.stats.engineer || e.stats.demolition || e.stats.spy;
+            let payoff = if infiltrator {
                 6200
             } else if e.object.category == "infantry" {
-                900 + worth * useful / hp.max(1)
+                INFANTRY_SHOT + worth * useful / hp.max(1)
             } else if e.stats.building {
                 650 + worth * useful / hp.max(1)
             } else if !e.stats.building && e.danger > 0 {
@@ -405,11 +414,13 @@ fn defense<'a>(
             } else {
                 0
             };
-            (aim, e.stats.building, h, payoff, reply)
+            let rifle = !infiltrator && line.as_ref().is_some_and(|wave| wave.contains(target));
+            (aim, e.stats.building, h, payoff, reply, infiltrator, rifle)
         })
         .collect();
     let mut best = (false, false, 0);
     let mut action = None;
+    let mut post = None;
     for &v in offers {
         let Some(p) = Cell::at(v) else { continue };
         let advance =
@@ -417,18 +428,28 @@ fn defense<'a>(
         let mut score = 0;
         let mut present = !ground;
         let mut replies = 0;
-        for (aim, building, h, payoff, reply) in &targets {
+        let mut ordinary = !advance;
+        for (aim, building, h, payoff, reply, infiltrator, rifle) in &targets {
             let distance = crate::ballistics::structure_center_distance(*aim, p, s.footprint);
             if reply.as_ref().is_some_and(|r| r.contains(&distance)) {
                 replies += 1;
+                ordinary &= *rifle;
             }
             if h.damage <= 0 || *payoff == 0 || *building && !advance || distance < h.min {
                 continue;
             }
             if distance <= h.range {
                 present = true;
+                ordinary &= *rifle;
                 score += *payoff;
-            } else if !*building && distance <= h.range + buro_search::SCALE {
+            } else if !*building
+                && (home.is_none() || *infiltrator)
+                && distance <= h.range + buro_search::SCALE
+            {
+                // A possible shot at a straggler must not steal a post
+                // from the assault or landing. An infiltrator can still
+                // take a building before the next placement opportunity.
+                ordinary = false;
                 score += *payoff / 2;
             }
         }
@@ -463,10 +484,34 @@ fn defense<'a>(
             present,
             score * 256 / (1 + replies),
         );
-        if score > 0 && rank > best {
-            best = rank;
-            action = Some((v, Placement { at: p, drain }));
+        if score <= 0 {
+            continue;
         }
+        let offer = (v, Placement { at: p, drain });
+        if rank > best {
+            best = rank;
+            action = Some(offer);
+        }
+        // Compare the whole menu on one scale. A forward post, an
+        // intruder or mixed fire keeps the tactical ranking for all sites.
+        if !ordinary {
+            line = None;
+        } else if let Some(wave) = &line {
+            // Against one rifle column, each reply costs one shot. Dividing
+            // the whole column by the reply count favours a few stragglers
+            // over a much wider arc with a handful of return shots.
+            let margin =
+                score - replies * INFANTRY_SHOT - wave.approach_loss(p, s.footprint, INFANTRY_SHOT);
+            let cover = (rank.0, present, margin, rank.2);
+            if post.as_ref().is_none_or(|(old, _)| cover > *old) {
+                post = Some((cover, offer));
+            }
+        }
+    }
+    if line.is_some()
+        && let Some((_, offer)) = post
+    {
+        return Some(offer);
     }
     action
 }
@@ -669,7 +714,16 @@ impl Manager {
                     anchors.push(b.pos);
                 }
             }
-            if let Some((action, p)) = defense(t, code, &anchors, bridgehead, surplus, previous) {
+            let home_post = a.assessment.home_post(t, code);
+            if let Some((action, p)) = defense(
+                t,
+                code,
+                &anchors,
+                bridgehead,
+                surplus,
+                previous,
+                home_post.then(|| a.assessment.pickets(t)),
+            ) {
                 at = Some(p);
                 a.events.push("reserve_intercept");
                 a.reserve = Reserve::Intercept(p.at);
@@ -678,6 +732,7 @@ impl Manager {
                 // A crowd is stopped by a standing battery, and a held gun
                 // blocks the lane that should build the next one.
                 && !crate::outpost::fortify::battery(t)
+                && !home_post
                 // Missiles come from beyond every gun, so there is no moment to
                 // wait for. One site lay here for 1,400 frames under fire.
                 && !crate::economy::flak::awaited(t, code)

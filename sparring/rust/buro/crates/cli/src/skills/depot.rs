@@ -5,6 +5,8 @@ use super::*;
 
 /// Healthy enough to keep fighting.
 const HURT: i32 = 60;
+/// Cash at which this queue can admit a new patient.
+pub(crate) const INTAKE: i32 = 150;
 /// Leaving earlier brings the same casualty back at once.
 const FIT: i32 = 95;
 /// A pad heals one step in about fifteen frames. This long without any means
@@ -85,18 +87,51 @@ impl Job {
     }
 }
 
-fn pads(t: &Turn) -> Vec<Cell> {
+fn patient(t: &Turn, u: Object) -> Option<Stats> {
+    if !vehicle(t.book, u) || !u.can("enter") || t.book.has_role(u.code, UnitRole::Miner) {
+        return None;
+    }
+    let s = t.book.profile(u);
+    (!s.air).then_some(s)
+}
+
+/// A single paid step can dislodge a parasite. Never move a distant
+/// casualty on this budget, or infer treatment from an entry receipt.
+fn one_visit(t: &Turn, u: Object, pad: Cell) -> bool {
+    if u.pos.d(pad) > 6 * 6 || t.book.repair_step <= 0 {
+        return false;
+    }
+    let s = t.book.profile(u);
+    s.body_known
+        && s.cost_known
+        && s.full > 0
+        && s.price > 0
+        && i64::from(t.w.cash.unwrap_or(0)) >= t.book.repair_charge(s)
+}
+
+/// The longer-term building bid shares the queue's physical eligibility.
+/// A current combat order can delay treatment, but cannot create demand
+/// for a ground workshop from a fleet or miners that never use this queue.
+pub(crate) fn casualty_loss(t: &Turn, u: Object) -> Option<i64> {
+    let hp = u.hp.filter(|&hp| (1..HURT).contains(&hp))?;
+    let s = patient(t, u)?;
+    (!s.naval && s.primary.base > 0).then(|| i64::from(s.price.max(0)) * i64::from(100 - hp) / 100)
+}
+
+fn pads(t: &Turn) -> Vec<(Cell, bool)> {
     t.w.bases
         .iter()
-        .filter(|b| {
-            let s = t.book.profile(**b);
-            b.category == "building"
+        .filter_map(|&b| {
+            let s = t.book.profile(b);
+            (b.category == "building"
                 && s.repair
+                && b.raw["underConstruction"] != true
+                && b.raw["online"] != false
                 && b.hp.is_some_and(|hp| hp > 40)
                 && (!s.powered || t.w.surplus.is_some_and(|v| v >= 0))
-                && away_from_fire(t, b.pos)
+                && away_from_fire(t, b.pos))
+            .then_some((b.pos, s.naval))
         })
-        .map(|b| b.pos)
         .collect()
 }
 
@@ -111,8 +146,11 @@ impl Manager {
 
     pub(super) fn depot<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         let now = t.w.frame;
-        let funded = t.w.cash.is_some_and(|cash| cash >= 150);
-        if !funded && self.bay.is_empty() {
+        let funded = t.w.cash.is_some_and(|cash| cash >= INTAKE);
+        let rescue = !funded
+            && t.w.cash.is_some_and(|cash| cash > 0)
+            && self.risk.values().any(|r| matches!(r, Exposure::Reported));
+        if !funded && !rescue && self.bay.is_empty() {
             return;
         }
         let pads = pads(t);
@@ -131,7 +169,10 @@ impl Manager {
             if m.sent.is_none() && hp >= HURT && !infected(&id) {
                 return false;
             }
-            match review(hp, now.saturating_sub(m.gained), pads.contains(&m.pad)) {
+            let capable = pads
+                .iter()
+                .any(|(p, naval)| *p == m.pad && *naval == t.book.profile(u).naval);
+            match review(hp, now.saturating_sub(m.gained), capable) {
                 Verdict::Keep => {
                     if !care::free(t, tasks, id) {
                         tasks.interrupted += 1;
@@ -140,7 +181,9 @@ impl Manager {
                     if funded {
                         return true;
                     }
-                    if m.docking(t, u) {
+                    if m.docking(t, u)
+                        || rescue && infected(&id) && m.admitted(now) && one_visit(t, u, m.pad)
+                    {
                         tasks.occupied.insert(id);
                         true
                     } else {
@@ -165,19 +208,18 @@ impl Manager {
                 }
             }
         });
-        if !funded {
+        if !funded && (!rescue || !self.bay.is_empty()) {
             return;
         }
-        for &pad in &pads {
+        for &(pad, naval) in &pads {
             let line = self.bay.values().filter(|m| m.pad == pad).count();
             let mut queue = t
                 .ids
                 .units
                 .iter()
                 .filter(|(id, u)| {
-                    vehicle(t.book, **u)
-                        && u.can("enter")
-                        && !t.book.has_role(u.code, UnitRole::Miner)
+                    (funded || infected(id) && one_visit(t, **u, pad))
+                        && patient(t, **u).is_some_and(|s| s.naval == naval)
                         && care::free(t, tasks, **id)
                         && !self.cool.contains_key(id)
                         && !self.healing.contains_key(id)
@@ -194,7 +236,8 @@ impl Manager {
                 .map(|(&id, &u)| (u.pos.d(pad), id, u))
                 .collect::<Vec<_>>();
             queue.sort_by_key(|x| (!infected(&x.1), x.0, x.1));
-            for (_, id, u) in queue.into_iter().take((LINE + 1).saturating_sub(line)) {
+            let slots = if funded { LINE + 1 } else { 1 };
+            for (_, id, u) in queue.into_iter().take(slots.saturating_sub(line)) {
                 self.bay.insert(
                     id,
                     Job {
@@ -234,6 +277,10 @@ impl Manager {
                 if !m.admitted(now) {
                     out.push((239, Intent::Interact(u, "enter", *b)));
                 }
+            }
+            // A low balance may fund only one admission across all pads.
+            if !funded && !self.bay.is_empty() {
+                break;
             }
         }
     }

@@ -126,16 +126,12 @@ fn expected_walk(home: Cell, seat: Option<Cell>, leads: &[(Cell, u64)]) -> Optio
     Some((sum / all) as i32)
 }
 
-/// The same against a house that the engine runs. A second of walking gives
-/// a barracks full of conscripts the next defender, and two bunkers stand
-/// before the crowd has come farther than this.
+/// Short budget for walking into a rapidly growing infantry defence.
 const DRILLED: i32 = 40;
 
-/// The longest walk that still pays. Nothing limits it against the other
-/// houses of the engine: they need longer for a guard than the crowd for the
-/// longest way.
-fn reach(engine: bool, conscripts: bool, usual: Option<i32>) -> Option<i32> {
-    match (engine, conscripts) {
+/// A confirmed lightly held base can justify a longer walk.
+fn reach(inspected: bool, defended: bool, usual: Option<i32>) -> Option<i32> {
+    match (inspected, defended) {
         (true, true) => Some(DRILLED),
         (true, false) => None,
         (false, _) => usual,
@@ -159,14 +155,14 @@ fn distance(t: &Turn) -> Option<i32> {
 }
 
 /// An inspected base can justify a longer walk. Until then keep the usual
-/// scouting limit. The legacy matchup rules are only used for ablations.
+/// scouting limit. The ablation uses a fixed threshold without a forecast.
 fn guarded(t: &Turn, speed: i32, quota: usize) -> bool {
     let knobs = &t.policy.knobs;
     let usual = knobs.on("wave-reach").then_some(REACH);
     if !engine::adaptive(t) {
         return reach(
-            knobs.on("engine-storm") && engine::mechanical(t),
-            engine::conscripts(t),
+            knobs.on("engine-storm") && engine::inspected(t).is_some(),
+            !engine::inspected(t).is_some_and(engine::light),
             usual,
         )
         .zip(expected_walk(
@@ -210,7 +206,7 @@ pub(crate) fn wave_opposition(
         return Some(seen);
     }
     if !engine::adaptive(t) {
-        return (!(engine::conscripts(t) && guarded(t, speed, 0))).then_some(seen);
+        return (!guarded(t, speed, 0)).then_some(seen);
     }
     let watch = engine::inspected(t);
     if cells > REACH && t.policy.knobs.on("wave-reach") && !watch.is_some_and(engine::light) {
@@ -258,9 +254,9 @@ const TRAIN_UNTIL: u32 = 4_600;
 /// A blind opening must fund at least a launchable group. Scouting can
 /// finish after the barracks has stopped receiving opening money.
 fn wave_goal(t: &Turn) -> Option<WaveGoal> {
-    // The transport manifest and local guard already have buyers. An
-    // unreachable infantry column must not hold the factory or their cash.
-    if crate::campaign::island::crossing(t) {
+    // Do not re-open a withdrawn bid as a generic infantry wave. The
+    // transport manifest and local guard also have their own buyers.
+    if t.intel.directive.wave_closed || crate::campaign::island::crossing(t) {
         return None;
     }
     if let Some(v) = t.intel.directive.volley {
@@ -333,7 +329,10 @@ fn outnumbered(seen: usize, own: usize, sentries: usize) -> bool {
 /// Delays the first war factory while an infantry rush outnumbers the home
 /// guard. Its price buys twenty soldiers now, and its first tank would leave
 /// the gate after the battle. The delay ends with a safe margin or with the rush.
-pub(super) fn thrift(t: &Turn, gathering: usize) -> bool {
+pub(super) fn thrift(t: &Turn, market: &Investment, report: &Assessment, gathering: usize) -> bool {
+    if industry::rearm(t, market, report) {
+        return false;
+    }
     // The wave leaves first. A crowd without armor still beats an armor
     // force that is not there yet.
     if t.w.count(BASIC_INFANTRY_CODES) * 10 < gathering * 9 {
@@ -499,7 +498,7 @@ mod tests {
                             request(&sea, &Investment::default(), &Production::default(), goal)
                                 .is_none()
                         );
-                        assert!(!thrift(&sea, 0));
+                        assert!(!thrift(&sea, &Investment::default(), &idle.assessment, 0));
                     }
                 }
                 let order = request(&t, &Investment::default(), &Production::default(), goal);

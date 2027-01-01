@@ -324,6 +324,288 @@ fn crowd_and_field_counterexamples() {
 
 const RAD_RULES: &str = "[Radiation]\nRadLevelMax=500\nRadLevelDelay=90\nRadDurationMultiple=1\nRadLevelFactor=0.2\nRadApplicationDelay=16\nRadSiteWarhead=Site\n[Site]\nRadiation=yes\nVerses=100%,100%,100%,50%,10%,10%,0%,0%,0%,100%,100%\n[Field]\nRadiation=yes\nVerses=100%,100%,100%,20%,10%,10%,0%,0%,0%,100%,100%\n[DESO]\nImmuneToRadiation=yes\nDeployedCrushable=no";
 
+fn crowd(tick: u32, deployed: bool) -> Value {
+    let mut obs = v("DESO", tick, !deployed);
+    obs["units"][0]["deployed"] = json!(deployed);
+    // At home only the crowd controller will propose a toggle.
+    obs["buildings"] = json!([enemy("BASE", "building", 5)]);
+    obs["enemies"]
+        .as_array_mut()
+        .unwrap()
+        .push(enemy("I", "infantry", 15));
+    obs["actions"].as_array_mut().unwrap().push(json!({
+        "id":format!("beam{tick}"),"unit":format!("u{tick}"),"kind":"attack","target":"foe12"
+    }));
+    obs
+}
+
+impl Test {
+    fn contest(
+        &mut self,
+        fronts: &mut crate::fronts::Commander,
+        obs: Value,
+    ) -> (bool, Option<Issued>) {
+        let w = World::read(&obs).unwrap();
+        self.map.update(&w);
+        let ids = self.reg.advance(&w, &self.book);
+        let intel = Intel::read(&w, &self.book, Default::default());
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            book: &self.book,
+            map: &self.map,
+            policy: Default::default(),
+        };
+        let id = ids.id(w.units[0]);
+        let mut tasks = Activity::default();
+        let mut plan = Vec::new();
+        fronts.eruption(&t, &mut tasks, &mut plan);
+        self.state.plan(&t, &mut tasks, &mut plan);
+        let held = tasks.occupied.contains(&id);
+        let report = crate::combat::Combat::default().plan(&t, &mut tasks, &mut plan);
+        let orders = report.resolve(&w, plan);
+        let sent = crate::execute::dispatched(&t, &orders);
+        fronts.submitted(&t, &tasks, &sent);
+        self.state.submitted(&t, &sent);
+        (held, sent.get(&id).copied())
+    }
+}
+
+#[test]
+fn a_crowd_toggle_keeps_the_beam_out_of_the_animation_and_the_field() {
+    let mut s = Test {
+        book: book(RAD_RULES),
+        ..Default::default()
+    };
+    let mut fronts = crate::fronts::Commander::default();
+    assert_eq!(
+        s.contest(&mut fronts, crowd(0, false)),
+        (true, Some(Issued::Deploy))
+    );
+    for tick in 1..=7 {
+        let mut obs = crowd(tick, tick >= 3);
+        if tick == 2 {
+            // A short walk to the deployment cell is allowed.
+            obs["units"][0]["x"] = json!(11);
+        }
+        assert_eq!(s.contest(&mut fronts, obs), (true, None), "tick {tick}");
+    }
+    let mut clear = crowd(8, true);
+    clear["enemies"] = json!([]);
+    clear["actions"].as_array_mut().unwrap().truncate(1);
+    assert_eq!(s.contest(&mut fronts, clear), (true, Some(Issued::Deploy)));
+    let mut free = crowd(9, false);
+    free["enemies"].as_array_mut().unwrap().truncate(1);
+    assert_eq!(
+        s.contest(&mut fronts, free),
+        (true, None),
+        "release must also finish"
+    );
+    let mut fields = Vec::new();
+    s.state.mark_fields(160, &mut fields);
+    assert!(
+        fields
+            .iter()
+            .any(|h| h.center == Cell(10, 10) && h.age == 160)
+    );
+    fields.clear();
+    s.state.mark_fields(516, &mut fields);
+    assert!(fields.is_empty(), "release cannot start another field");
+}
+
+#[test]
+fn a_lost_or_stale_field_order_does_not_lock_the_next_actor() {
+    for case in ["no budget", "expired", "skipped", "replaced"] {
+        let mut s = Test {
+            book: book(RAD_RULES),
+            ..Default::default()
+        };
+        let mut fronts = crate::fronts::Commander::default();
+        let mut start = crowd(0, false);
+        if case == "no budget" {
+            start["maxOrdersPerStep"] = json!(0);
+        }
+        let receipt = s.contest(&mut fronts, start).1;
+        if case == "no budget" {
+            assert!(s.state.fields.is_empty());
+        }
+        assert_eq!(
+            receipt,
+            (case != "no budget").then_some(Issued::Deploy),
+            "{case}"
+        );
+        let tick = match case {
+            "expired" => {
+                for i in 1..6 {
+                    assert_eq!(
+                        s.contest(&mut fronts, crowd(i, false)),
+                        (true, None),
+                        "{case} {i}"
+                    );
+                }
+                6
+            }
+            "skipped" => 4,
+            _ => 1,
+        };
+        let mut now = crowd(tick, false);
+        if case == "replaced" {
+            now["units"][0]["x"] = json!(40);
+        }
+        let (held, sent) = s.contest(&mut fronts, now);
+        if case == "replaced" {
+            assert!(!held, "{case}");
+        } else {
+            assert!(held, "{case}");
+            assert_eq!(sent, Some(Issued::Deploy), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_new_field_interrupts_incoming_infantry_without_stranding_immune_units() {
+    let book = book(&format!("{RAD_RULES}\n[HARV]\nImmuneToRadiation=yes"));
+    let mut posture = Posture::default();
+    let mut fronts = crate::fronts::Commander::default();
+    let mut reg = Registry::default();
+    let mut map = Geography::default();
+    for (tick, blocked) in [(0, true), (1, true), (2, true), (32, false)] {
+        let mut obs = crowd(tick, false);
+        obs["maxOrdersPerStep"] = json!(12);
+        if tick > 0 {
+            obs["enemies"] = json!([]);
+            obs["actions"] = json!([]);
+        }
+        for (name, code, category, x) in [
+            ("line", "E1", "infantry", 24),
+            ("miner", "HARV", "vehicle", 25),
+            ("spare", "DESO", "infantry", 32),
+            ("wing", "E1", "infantry", 27),
+        ] {
+            obs["units"].as_array_mut().unwrap().push(json!({
+                "id":format!("{name}{tick}"),"type":code,"category":category,"x":x,"y":10,
+                "health":100,"mission":"Move","moving":name=="line","destinationX":6,"destinationY":10,
+                "capabilities":["march","stop","attack_move_target"]
+            }));
+        }
+        if tick == 0 {
+            let wing = &mut obs["units"][4];
+            wing["mission"] = json!("Attack");
+            wing["moving"] = json!(true);
+            wing["target"] = json!("foe12");
+            wing["targetInRange"] = json!(false);
+        }
+        let w = World::read(&obs).unwrap();
+        map.update(&w);
+        let ids = reg.advance(&w, &book);
+        let mut intel = Intel::read(&w, &book, Default::default());
+        if tick == 2 {
+            intel.knowledge.hazards.push(crate::memory::Hazard {
+                center: Cell(10, 10),
+                reach: 4,
+                age: 0,
+                visible: false,
+            });
+        }
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            book: &book,
+            map: &map,
+            policy: Default::default(),
+        };
+        let mut a = Activity::default();
+        posture.mark_fields(w.frame, &mut a.radiation);
+        let mut plan = Vec::new();
+        fronts.eruption(&t, &mut a, &mut plan);
+        let line = w.units[1];
+        a.daring.insert(ids.id(line));
+        for &u in &w.units[1..] {
+            plan.push((150, Intent::Route(u, Cell(6, 10), false)));
+        }
+        if tick == 0 {
+            plan.push((
+                171,
+                Intent::Interact(line, "attack_move_target", w.targets["foe12"]),
+            ));
+        }
+        crate::watch::screen(&t, &mut a, &mut plan);
+        let sent = crate::execute::dispatched(&t, &resolve(&w, plan));
+        let cmd = |i: usize| sent.get(&ids.id(w.units[i])).copied();
+        if tick == 0 {
+            assert_eq!(cmd(0), Some(Issued::Deploy));
+        }
+        let march = Some(Issued::March(Cell(6, 10), false));
+        assert_eq!(
+            cmd(1),
+            if blocked { Some(Issued::Stop) } else { march },
+            "line {tick}"
+        );
+        let wing = match tick {
+            0 => Some(Issued::Stop),
+            1 | 2 => None,
+            _ => march,
+        };
+        assert_eq!(cmd(4), wing, "wing {tick}");
+        for i in [2, 3] {
+            assert_eq!(
+                cmd(i),
+                if tick == 2 { None } else { march },
+                "immune {i} {tick}"
+            );
+        }
+        fronts.submitted(&t, &a, &sent);
+        posture.submitted(&t, &sent);
+    }
+}
+
+#[test]
+fn observed_field_position_allows_an_exit_or_a_shot_but_not_a_return() {
+    let book = book(RAD_RULES);
+    let mut obs = crowd(1, true);
+    obs["units"][0]["x"] = json!(12);
+    obs["units"].as_array_mut().unwrap().push(json!({
+        "id":"guard","type":"E1","category":"infantry","x":18,"y":10,"health":100,
+        "capabilities":["march","attack_move_target","stop"],"mission":"Move",
+        "moving":true,"destinationX":11,"destinationY":10
+    }));
+    let w = World::read(&obs).unwrap();
+    let mut map = Geography::default();
+    map.update(&w);
+    let ids = Registry::default().advance(&w, &book);
+    let intel = Intel::read(&w, &book, Default::default());
+    let t = Turn {
+        w: &w,
+        ids: &ids,
+        book: &book,
+        map: &map,
+        intel: &intel,
+        policy: Default::default(),
+    };
+    let mut a = Activity::default();
+    crate::fronts::Commander::default().eruption(&t, &mut a, &mut Vec::new());
+    assert!(a.radiation.iter().any(|h| h.center == Cell(12, 10)));
+    let u = w.units[1];
+    for (intent, expected) in [
+        (
+            Intent::Route(u, Cell(25, 10), false),
+            Issued::March(Cell(25, 10), false),
+        ),
+        (Intent::Route(u, Cell(0, 10), false), Issued::Stop),
+        (
+            Intent::Interact(u, "attack_move_target", w.targets["foe15"]),
+            Issued::Fire(Some(Cell(15, 10))),
+        ),
+    ] {
+        let mut plan = vec![(150, intent)];
+        crate::watch::screen(&t, &mut a, &mut plan);
+        let sent = crate::execute::dispatched(&t, &resolve(&w, plan));
+        assert_eq!(sent.get(&ids.id(u)), Some(&expected), "{expected:?}");
+    }
+}
+
 #[test]
 fn deployed_field_accounts_for_persistent_damage_friendly_immunity_and_rereading_the_rules() {
     for (case, change, active) in [
@@ -516,7 +798,9 @@ fn armor_clears_an_economic_radiation_field_before_deploy_and_can_cancel() {
         if case == "aborted" {
             after["enemies"] = json!([]);
         }
-        assert_eq!(s.play(after) == ["d1"], case != "aborted", "{case}");
+        let (orders, tasks) = s.step(after, false, true);
+        assert_eq!(orders == ["d1"], case != "aborted", "{case}");
+        assert_eq!(tasks.radiation.is_empty(), case == "aborted", "{case}");
         let mut hazards = vec![];
         s.state.mark_fields(32, &mut hazards);
         assert_eq!(

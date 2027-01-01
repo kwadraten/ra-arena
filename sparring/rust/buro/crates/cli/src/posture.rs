@@ -78,9 +78,14 @@ fn within(a: Cell, b: Cell, r: i32) -> bool {
     i64::from(a.d(b)) * 256 * 256 <= i64::from(r) * i64::from(r)
 }
 
+/// Include the fringe cell for both immediate evacuation and later routes.
+fn field_reach(s: &Stats) -> i32 {
+    s.deployed.radius / buro_search::SCALE + 1
+}
+
 fn clear_zone(t: &Turn, u: Object, s: Stats, field: bool, evacuate: bool) -> bool {
     let r = if field {
-        s.deployed.radius / 256 + 1
+        field_reach(&s)
     } else {
         ((s.deployed.radius.max(s.deployed.range) + 255) / 256).clamp(1, 32) + 3
     };
@@ -407,7 +412,7 @@ fn make_room<'a>(
     {
         return false;
     }
-    let r = s.deployed.radius / 256 + 1;
+    let r = field_reach(&s);
     let mut exits = Vec::new();
     for (&id, &ally) in &t.ids.units {
         if ally.id == u.id || ally.pos.d(u.pos) > r * r {
@@ -460,9 +465,27 @@ fn make_room<'a>(
     true
 }
 
+impl Activity {
+    /// Protect this step's approaches, including while a toggle competes
+    /// for an order slot. Only the final dispatch can start a lasting field.
+    pub(crate) fn guard_field(&mut self, center: Cell, s: &Stats) {
+        if s.deploys_radiation()
+            && self.radiation.len() < 64
+            && !self.radiation.iter().any(|h| h.center == center)
+        {
+            self.radiation.push(crate::memory::Hazard {
+                center,
+                reach: field_reach(s),
+                age: 0,
+                visible: false,
+            });
+        }
+    }
+}
+
 impl Posture {
     /// A submitted toggle is a potential hazard, not proof of radiation.
-    /// Reuse the existing avoidance map even after the actor is gone.
+    /// Keep screening ground routes even after the actor is gone.
     pub fn mark_fields(&mut self, now: u32, hazards: &mut Vec<crate::memory::Hazard>) {
         self.fields
             .retain(|_, (start, end, _)| *start <= now && now < *end);
@@ -572,6 +595,9 @@ impl Posture {
                         goal,
                     });
                     tasks.occupied.insert(id);
+                    if matches!(next, State::Setting { .. }) {
+                        tasks.guard_field(u.pos, &s);
+                    }
                     tasks.events.push(tag);
                     tasks.opportunities += 1;
                     let rank = match next {
@@ -741,32 +767,37 @@ impl Posture {
 
     pub fn submitted(&mut self, t: &Turn, orders: &Dispatch) {
         for r in self.requests.drain(..) {
-            if r.frame != t.w.frame {
+            if r.frame != t.w.frame || t.ids.get(r.actor).is_none() {
                 continue;
             }
-            let Some(u) = t.ids.get(r.actor) else {
-                continue;
-            };
             let expected = r.goal.map_or(Issued::Deploy, Issued::Move);
             if orders.get(&r.actor) == Some(&expected) {
-                if let State::Setting { at, pos, .. } = r.next
-                    && crate::knowledge::posture_unit(u.code)
-                        == Some(crate::knowledge::PostureUnit::Deso)
-                    && let Some(rad) = &t.book.radiation
-                {
-                    let slot = t.book.profile(u).deployed;
-                    if slot.radiates() && self.fields.len() < 32 {
-                        self.fields.insert(
-                            pos,
-                            (
-                                at,
-                                at.saturating_add(rad.persistence(slot)),
-                                slot.radius / 256 + 1,
-                            ),
-                        );
-                    }
-                }
                 self.states.insert(r.actor, r.next);
+            }
+        }
+        // The crowd controller can also order a field. All issued openings
+        // share this hazard ledger, including when combat micro is disabled.
+        let Some(rad) = &t.book.radiation else {
+            return;
+        };
+        for (&id, &issued) in orders {
+            if issued == Issued::Deploy
+                && let Some(u) = t.ids.get(id)
+                && u.category == "infantry"
+                && u.raw["deployed"] != true
+                && (self.fields.len() < 32 || self.fields.contains_key(&u.pos))
+            {
+                let s = t.book.profile(u);
+                if s.deploys_radiation() {
+                    self.fields.insert(
+                        u.pos,
+                        (
+                            t.w.frame,
+                            t.w.frame.saturating_add(rad.persistence(s.deployed)),
+                            field_reach(&s),
+                        ),
+                    );
+                }
             }
         }
     }

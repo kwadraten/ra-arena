@@ -142,7 +142,7 @@ impl Journey {
         if a.occupied.contains(&id)
             || a.site_defense.contains_key(&id)
             || a.breaking.contains(&id)
-            || a.riders.contains_key(&id)
+            || a.passenger_duty(id)
             || a.psychic.contains_key(&id)
         {
             return Some("preempted");
@@ -207,7 +207,7 @@ impl Commander {
     pub(crate) fn path_candidate(&self, a: &Activity, id: Actor, priority: u8) -> bool {
         !a.occupied.contains(&id)
             && !a.breaking.contains(&id)
-            && !a.riders.contains_key(&id)
+            && !a.passenger_duty(id)
             && !a.psychic.contains_key(&id)
             && !a.site_defense.contains_key(&id)
             && self.next.get(&id).is_some_and(|(job, _)| {

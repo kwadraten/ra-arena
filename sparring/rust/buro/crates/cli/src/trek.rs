@@ -67,10 +67,12 @@ fn leg(stood: u32) -> usize {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Step {
     /// Frames without any gain.
+    #[cfg(test)]
     pub stood: u32,
     /// The next cell, when an order is due.
     pub order: Option<Cell>,
     /// The place ahead was given up in this step.
+    #[cfg(test)]
     pub snag: bool,
 }
 
@@ -173,8 +175,10 @@ impl Trek {
         }
         let due = now % STRIDE < 16 || u.raw["moving"] != true && stood < 48;
         Step {
+            #[cfg(test)]
             stood,
             order: due.then_some(next),
+            #[cfg(test)]
             snag,
         }
     }

@@ -125,6 +125,11 @@ impl Commander {
         if !t.policy.knobs.on("eruption") {
             return;
         }
+        self.toggled.retain(|id, at| {
+            t.ids.previous.contains_key(id)
+                && (1..=48).contains(&t.ids.elapsed)
+                && t.w.frame.checked_sub(*at).is_some_and(|age| age < SWITCH)
+        });
         let units = t
             .ids
             .units
@@ -204,6 +209,20 @@ impl Commander {
             .then(|| column(&tanks, t.w.home))
             .flatten();
         for (i, (id, u, s)) in units.into_iter().enumerate() {
+            // A moving carrier can finish deploying beyond its order cell.
+            let deployed = u.raw["deployed"] == true;
+            if deployed {
+                a.guard_field(u.pos, &s);
+            }
+            if crate::posture::reserved(id, u, a, out)
+                || t.intel.directive.trade.force.contains(&id)
+            {
+                continue;
+            }
+            if self.toggled.contains_key(&id) {
+                a.occupied.insert(id);
+                continue;
+            }
             let r = field(&s);
             let near = soldiers
                 .iter()
@@ -225,22 +244,13 @@ impl Commander {
                     .filter(|(_, p)| !p.rad_immune())
                     .map(|(o, p)| value(&p, o.hp.unwrap_or(100)))
                     .sum::<i64>();
-            let deployed = u.raw["deployed"] == true;
             let toggle = || t.w.actions(u).find(|x| x["kind"] == "deploy");
-            let recent = self
-                .toggled
-                .get(&id)
-                .is_some_and(|f| t.w.frame.saturating_sub(*f) < SWITCH);
-            if recent {
-                a.occupied.insert(id);
-                continue;
-            }
             match step(deployed, crowd, nearest, gain, loss) {
                 Step::Deploy => {
-                    a.occupied.insert(id);
                     if let Some(x) = toggle() {
+                        a.guard_field(u.pos, &s);
+                        a.occupied.insert(id);
                         out.push((PRIORITY, Intent::Offered(x)));
-                        self.toggled.insert(id, t.w.frame);
                         a.events.push("eruption");
                     }
                 }
@@ -251,7 +261,6 @@ impl Commander {
                     a.occupied.insert(id);
                     if let Some(x) = toggle() {
                         out.push((PRIORITY, Intent::Offered(x)));
-                        self.toggled.insert(id, t.w.frame);
                         a.events.push("eruption_over");
                     }
                 }

@@ -46,6 +46,7 @@ mod wing;
 pub(crate) use airspace::Airspace;
 pub(crate) use beach::{incoming as incoming_landing, shore_guard};
 pub(crate) use cover::hazardous_air_route;
+pub(crate) use ferry::entry_beach;
 pub(crate) use wing::urgent;
 
 const DECK: &[&str] = crate::knowledge::DECK_CODES;
@@ -225,6 +226,94 @@ fn enemy_air(t: &Turn) -> bool {
     })
 }
 
+/// The slip has a better use than an empty lift. Only a short, funded
+/// wait may also reserve cash through the ordinary production scheduler.
+struct ScreenBudget {
+    saving: Option<&'static str>,
+}
+
+fn screen_budget(t: &Turn, oils: usize, cash: i32) -> Option<ScreenBudget> {
+    let w = t.w;
+    let guards = w.count(SCREEN);
+    let engineer = |code| t.book.has_role(code, crate::rules::Role::Engineer);
+    if oils == 0
+        || guards >= 2
+        || w.units.iter().any(|u| u.hp != Some(0) && engineer(u.code))
+        || crate::world::list(w.view, "production")
+            .iter()
+            .any(|q| q["category"] == "naval" || engineer(text(q, "type")))
+    {
+        return None;
+    }
+    // Both choices must be real alternatives at this dock. Leave a
+    // survey or recovery alone if the screen has no legal producer.
+    let offer = |&code: &&'static str| {
+        let s = t.book.get(code, "naval", 0, None);
+        (s.cost_known
+            && s.price > 0
+            && w.surplus.is_some_and(|p| p.saturating_add(s.power) >= 0)
+            && w.offers
+                .iter()
+                .any(|a| a["kind"] == "produce" && a["category"] == "naval" && a["type"] == code))
+        .then_some((code, s))
+    };
+    let (_, lift) = TRANSPORT
+        .iter()
+        .filter_map(offer)
+        .min_by_key(|(_, s)| s.price)?;
+    let (code, ship) = SCREEN.iter().find_map(offer)?;
+    if cash < lift.price || cash >= lift.price.saturating_add(ship.price) {
+        return None;
+    }
+    let cycle = t
+        .book
+        .duration(ship, 1)?
+        .clamp(1, crate::macro_budget::HORIZON as i32);
+    let near = |p: Cell| {
+        p.d(w.home) <= BARRAGE * BARRAGE
+            || w.bases
+                .iter()
+                .any(|b| PORT.contains(&b.code) && b.pos.d(p) <= BARRAGE * BARRAGE)
+    };
+    if (oils > 1 || guards != 0)
+        && !t.intel.targets.iter().any(|e| {
+            e.enemy && e.object.hp != Some(0) && FLEET.contains(&e.object.code) && near(e.center())
+        })
+        && !t.intel.knowledge.contacts.iter().any(|c| {
+            !c.fixed
+                && c.health > 0
+                && FLEET.contains(&c.code.as_str())
+                && w.frame.saturating_sub(c.seen) < cycle as u32
+                && near(c.cell)
+        })
+    {
+        return None;
+    }
+    if !t.map.atlas.islets.is_empty()
+        && crate::economy::harbour::calm(t)
+        && outing::target(t).is_some()
+    {
+        return None;
+    }
+    let mut income = 0_i64;
+    for &b in &w.bases {
+        if t.book.kind(b.code) == Kind::Oil
+            && b.hp != Some(0)
+            && b.raw["online"] != false
+            && b.raw["underConstruction"] != true
+        {
+            let s = t.book.profile(b);
+            if s.income > 0 && s.frequency > 0 {
+                income += i64::from(cycle / s.frequency) * i64::from(s.income);
+            }
+        }
+    }
+    let gap = ship.price - cash;
+    (income > 0).then_some(ScreenBudget {
+        saving: (gap > 0 && i64::from(gap) <= income).then_some(code),
+    })
+}
+
 pub(crate) fn needs(t: &Turn, space: &Airspace) -> Vec<(u8, &'static str)> {
     let w = t.w;
     let mut result = vec![];
@@ -372,11 +461,32 @@ pub(crate) fn needs(t: &Turn, space: &Airspace) -> Vec<(u8, &'static str)> {
         .values()
         .any(|e| !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil);
     let first_lift = outing::first_lift(t);
+    let generic = !crate::campaign::island::directs_fleet(t)
+        && (island || cut_off || sea || (mw && has_coast(t)));
+    let fleet_cap = if (island || cut_off) && t.policy.knobs.on("amphibious") {
+        10
+    } else {
+        6
+    };
+    let lift = generic
+        && t.policy.knobs.on("amphibious")
+        && (island || cut_off || mw)
+        && count(PORT) > 0
+        && count(FLEET) < fleet_cap
+        && count(TRANSPORT) < 2
+        && !first_lift
+        && count(WARSHIPS) + count(TRANSPORT) < fleet_cap;
+    let screen = if mw && lift && !neutral_oil {
+        screen_budget(t, own_oils, cash)
+    } else {
+        None
+    };
     if maritime
         && t.policy.knobs.on("amphibious")
         && (island || cut_off || mw)
         && (neutral_oil || (mw && own_oils < 4))
         && !first_lift
+        && screen.is_none()
         && count(AIR_TRANSPORT) < 1
         && AIR_TRANSPORT.iter().any(|c| offered(c))
     {
@@ -394,22 +504,11 @@ pub(crate) fn needs(t: &Turn, space: &Airspace) -> Vec<(u8, &'static str)> {
     {
         ask(238, eng_codes);
     }
-    let chained = crate::campaign::island::directs_fleet(t);
-    if !chained && (island || cut_off || sea || (mw && has_coast(t))) {
-        let fleet_cap = if (island || cut_off) && t.policy.knobs.on("amphibious") {
-            10
-        } else {
-            6
-        };
+    if generic {
         if count(PORT) == 0 && PORT.iter().any(|c| offered(c)) && has_coast(t) {
             ask(if sea { 231 } else { 225 }, PORT);
         } else if count(PORT) > 0 && count(FLEET) < fleet_cap {
-            if t.policy.knobs.on("amphibious")
-                && (island || cut_off || mw)
-                && count(TRANSPORT) < 2
-                && !first_lift
-                && count(WARSHIPS) + count(TRANSPORT) < fleet_cap
-            {
+            if lift && screen.is_none() {
                 let tr_prio = if maritime
                     && (mw || neutral_oil)
                     && count(TRANSPORT) == 0
@@ -451,6 +550,11 @@ pub(crate) fn needs(t: &Turn, space: &Airspace) -> Vec<(u8, &'static str)> {
                 }
             }
         }
+    }
+    if let Some(code) = screen.and_then(|s| s.saving) {
+        // A nomination does not authorize spending future income. The
+        // cash-only scheduler releases the order only at the full quote.
+        result.push((224, code));
     }
     // A plane is paid while it is built. Whoever waits for the whole price in
     // cash never gets one, because the tanks take the money first.
@@ -704,7 +808,12 @@ impl AirSea {
 
     /// A purchase needs a real boarding opportunity. The current owner
     /// and manifest can cancel last turn's request before the economy runs.
-    pub(crate) fn oil_lift(&self, t: &Turn, tasks: &Activity, out: &Plan) -> Option<Cell> {
+    pub(crate) fn oil_lift(
+        &self,
+        t: &Turn,
+        tasks: &Activity,
+        out: &Plan,
+    ) -> Option<outing::OilLift> {
         if !t.policy.maritime()
             || !t.policy.knobs.on("specials")
             || !(1..=64).contains(&t.ids.elapsed)
@@ -717,7 +826,9 @@ impl AirSea {
             if t.policy.megawealth() {
                 None
             } else {
-                self.ferry.oil_lift(t, tasks, out)
+                self.ferry
+                    .oil_lift(t, tasks, out)
+                    .map(outing::OilLift::single)
             }
         })
     }

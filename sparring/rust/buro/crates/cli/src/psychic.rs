@@ -12,6 +12,7 @@ use buro_search::SCALE;
 use buro_tasks::Actor;
 use std::collections::{BTreeMap, BTreeSet};
 mod position;
+mod pulse;
 #[cfg(test)]
 mod tests;
 
@@ -91,6 +92,7 @@ pub struct Command {
     candidates: Vec<Contact>,
     bonds: Vec<Bond>,
     last: BTreeMap<Host, u32>,
+    pulses: BTreeMap<Actor, u32>,
     before: BTreeMap<Host, (Cell, String)>,
 }
 fn in_range(s: Stats, u: Object, e: Target) -> bool {
@@ -180,6 +182,8 @@ impl Command {
             *self = Self::default();
         }
         self.frame = Some(now);
+        self.pulses
+            .retain(|&id, until| now < *until && t.ids.get(id).is_some());
         self.last
             .retain(|&id, at| id.find(t).is_some() && now.saturating_sub(*at) < 1024);
         self.bonds.retain_mut(|b| {
@@ -324,6 +328,19 @@ impl Command {
         {
             let holder = Host::owned(t, u);
             let stat = t.book.profile(u);
+            if let Host::Unit(id) = holder
+                && let Some(p) = stat.psychic_pulse()
+                && t.w
+                    .actions(u)
+                    .any(|a| a["kind"] == "deploy" && orders.iter().any(|x| x == text(a, "id")))
+            {
+                self.pulses.insert(
+                    id,
+                    t.w.frame
+                        .saturating_add(stat.reload(&p).clamp(16, 512) as u32),
+                );
+                continue;
+            }
             let issued =
                 t.w.actions(u)
                     .find(|a| {
@@ -383,6 +400,34 @@ impl Command {
             let cooling = self.last.get(&host).is_some_and(|f| {
                 t.w.frame.saturating_sub(*f) < s.primary.reload.clamp(16, 240) as u32
             });
+            if !pressure
+                && !self.pulses.contains_key(&id)
+                && let Some(choice) = pulse::offer(
+                    t,
+                    u,
+                    s,
+                    &mut reserved,
+                    n == 0 && !cooling && !links.reversible.contains(&id),
+                    tasks,
+                    &cells,
+                )
+            {
+                tasks.occupied.insert(id);
+                match choice {
+                    pulse::Choice::Fire(deploy) => {
+                        tasks.events.push("mind_pulse");
+                        out.push((241, Intent::Offered(deploy)));
+                    }
+                    pulse::Choice::Step(p, intent) => {
+                        tasks.events.push("mind_step");
+                        cells.insert(p);
+                        if let Some(i) = intent {
+                            out.push((181, i));
+                        }
+                    }
+                }
+                continue;
+            }
             let mut targets = vec![];
             // Infinite capture can overload automatically while moving.
             // Count even cheap, otherwise harmless decoys near the safe limit.

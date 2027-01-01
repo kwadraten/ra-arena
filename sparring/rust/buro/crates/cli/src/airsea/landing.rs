@@ -23,8 +23,11 @@ use buro_tasks::Actor;
 mod flank;
 mod foot;
 mod lesson;
+mod regroup;
 mod scout;
+pub(crate) use scout::early_look;
 mod search;
+mod unload;
 
 pub(super) const ROBOT: &str = "ROBO";
 const JET: &str = "JUMPJET";
@@ -136,6 +139,8 @@ pub(super) struct Landing {
     rally: Option<Cell>,
     search: search::Search,
     lesson: lesson::Lesson,
+    /// A reversible loss forecast. It must not count as a lost assault.
+    regroup: regroup::Regroup,
     /// Only a few houses are left over there.
     pub(super) last: bool,
     /// Landings that had been lost when that began.
@@ -830,7 +835,11 @@ impl Landing {
 
     /// Whether a group can take the other shore, by what was seen there.
     pub(super) fn open(&self) -> Option<bool> {
-        self.watch.open()
+        if self.regroup.active() {
+            Some(false)
+        } else {
+            self.watch.open()
+        }
     }
 
     /// Whether the last groups were lost on a shore that is too strong.
@@ -853,6 +862,7 @@ impl Landing {
     ) {
         if !t.policy.knobs.on("sea-landing") || !crate::campaign::island::active(t) {
             self.sailing = false;
+            self.regroup = Default::default();
             return;
         }
         escort(t, tasks, out, &mut self.patrol);
@@ -864,7 +874,7 @@ impl Landing {
         self.lesson.count(riflemen.count(), t.w.frame);
         let mut eye = self
             .watch
-            .update(t, self.sailing)
+            .update(t, self.sailing || self.regroup.active())
             .filter(|&id| !screen.held(id));
         let mut victims = Vec::new();
         if let Some(id) = eye
@@ -909,6 +919,7 @@ impl Landing {
         let robots = group.iter().filter(|x| x.1.code != JET).count();
         if robots == 0 {
             self.sailing = false;
+            self.regroup = Default::default();
             // The last one of them is gone, which is the plainest lesson.
             if self.lesson.follow(false, 0, 0, 0, t.w.frame) {
                 tasks.events.push("landing_lesson");
@@ -1012,7 +1023,14 @@ impl Landing {
                         storms(&crew, &nearby)
                     })
         };
-        self.sailing = target.is_some()
+        let regroup = self
+            .regroup
+            .update(t, &group, self.sailing, self.last, chase);
+        if regroup && self.sailing {
+            tasks.events.push("landing_regroup");
+        }
+        self.sailing = !regroup
+            && target.is_some()
             && !held
             && (committed
                 || storm
@@ -1192,6 +1210,7 @@ impl Landing {
             .filter(|_| tasks.assessment.crowd(t) < CROWD)
             .filter(|_| !self.sailing && t.policy.knobs.on("hover-muster"))
             .and_then(|p| muster(t, self.muster, p));
+        let mut kept = false;
         for (id, u, s) in group {
             let far = afar(u.pos, home, HOME);
             // The jets have work of their own until the group sails.
@@ -1202,6 +1221,22 @@ impl Landing {
                 shared.filter(|e| u.code == ROBOT && far && !afar(u.pos, e.center(), SIGHT));
             let hold = self.sailing && !self.assault && far && !chase;
             if u.code != JET && clear_blast(t, tasks, out, id, u, s) {
+                continue;
+            }
+            if !far && !kept && unload::holds(t, u, &s) {
+                kept = true;
+                tasks.occupied.insert(id);
+                tasks.events.push("landing_lock");
+                continue;
+            }
+            // A move with automatic fire would stop again on the first
+            // soldier. A local interception or a siege chase keeps priority.
+            if regroup && far && !chase && u.can("march") {
+                let to = berth(t, port, u.pos);
+                tasks.occupied.insert(id);
+                if !u.moving_to(to) {
+                    out.push((211, Intent::Route(u, to, false)));
+                }
                 continue;
             }
             // Eight shots kill a soldier, and so does one pass over them.

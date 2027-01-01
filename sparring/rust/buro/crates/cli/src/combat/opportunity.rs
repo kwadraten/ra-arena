@@ -210,6 +210,8 @@ impl Turn<'_, '_> {
         unit: Stats,
         goal: Cell,
         target: Target,
+        ready: i32,
+        exit: i32,
     ) -> bool {
         let hit = unit.hit(&target.stats);
         if unit.speed <= 0 || hit.damage <= 0 {
@@ -222,7 +224,7 @@ impl Turn<'_, '_> {
         let travel = (gap + unit.speed - 1) / unit.speed;
         Path { from, to, unit }.clear(
             self,
-            exposure(travel, 0, travel),
+            exposure(travel, ready, travel.max(exit)),
             target.miner.then_some(target.object.id),
         )
     }

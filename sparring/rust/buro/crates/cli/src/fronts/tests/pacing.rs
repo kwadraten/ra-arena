@@ -33,6 +33,69 @@ fn army(t: &Turn) -> (Commander, Activity) {
 }
 
 #[test]
+fn a_loaded_fortress_in_motion_keeps_an_escort_but_a_straggler_does_not() {
+    let book = compile(
+        "[VehicleTypes]\n4=BFRT\n[BFRT]\nSpeed=4\nStrength=600\nArmor=heavy\nOmniCrusher=yes\nOpenTopped=yes\nPassengers=5\nPrimary=Gun\n[APOC]\nSpeed=8",
+    );
+    for (case, expected) in [
+        ("near", 3),
+        ("waiting", 0),
+        ("damaged", 0),
+        ("no progress", 0),
+        ("empty", 0),
+        ("stuck", 0),
+        ("detour", 0),
+        ("separate", 0),
+        ("far", 0),
+        ("under fire", 2),
+    ] {
+        let mut v = formation_view(&[70, 69, 68, 58]);
+        v["units"][0]["targetInRange"] = json!(case == "under fire");
+        let car = &mut v["units"][3];
+        car["type"] = json!("BFRT");
+        car["moving"] = json!(case != "waiting");
+        car["occupants"] = json!(if case == "empty" { 0 } else { 3 });
+        if case == "damaged" {
+            car["health"] = json!(45);
+        }
+        if case == "far" {
+            car["y"] = json!(34);
+        }
+        let w = World::read(&v).unwrap();
+        let map = Geography::default();
+        let ids = Registry::default().advance(&w, &book);
+        let intel = Intel::read(&w, &book, Default::default());
+        let t = Turn {
+            w: &w,
+            map: &map,
+            ids: &ids,
+            book: &book,
+            intel: &intel,
+            policy: Default::default(),
+        };
+        let (mut c, mut a) = army(&t);
+        let id = t.ids.id(w.units[3]);
+        let r = c.routes.get_mut(&id).unwrap();
+        match case {
+            "no progress" => r.sent = r.progress,
+            "stuck" => r.progress = 4704,
+            "detour" => r.next = Some(Cell(50, 19)),
+            "separate" => a.assignments.get_mut(&id).unwrap().group = Some(2),
+            _ => (),
+        }
+        let mut plan = Vec::new();
+        c.march(&t, &a, &mut Default::default(), &mut plan);
+        let orders = resolve(t.w, plan);
+        assert_eq!(
+            orders.iter().filter(|s| s.contains(":stop:")).count(),
+            expected,
+            "{case} {orders:?}"
+        );
+        assert!(!orders.iter().any(|s| s.contains(":stop:u3")));
+    }
+}
+
+#[test]
 fn a_stalled_outlier_or_an_independent_wing_cannot_freeze_the_front() {
     for (case, positions, expected) in [
         ("one behind", [70, 69, 68, 46], 0),

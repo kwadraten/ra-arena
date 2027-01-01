@@ -32,6 +32,7 @@ mod mass;
 mod massing;
 mod origins;
 mod pasture;
+mod pressure;
 mod ranks;
 pub(crate) use origins::reinforcement_origin;
 mod rear;
@@ -47,7 +48,7 @@ mod tests;
 pub(crate) mod trample;
 mod trench;
 mod wave;
-pub(crate) use wave::probe_repulsed;
+pub(crate) use wave::{probe_repulsed, probe_screened};
 mod wings;
 mod withdraw;
 use buro_search::SCALE;
@@ -136,6 +137,11 @@ impl Assignment {
         let immediate = d <= range.max(3 * SCALE);
         let permitted = match self.role {
             Role::Withdraw => false,
+            Role::Blockade if self.lane == expedition::PRESSURE && focus && target.miner => {
+                // The miner may retreat inside a defended perimeter. The
+                // post confers focus fire, never permission to follow.
+                return (d <= range).then_some(4200);
+            }
             Role::Blockade => immediate || nearby && (target.danger > 0 || target.miner),
             Role::Patrol => nearby || in_sector && d <= range + 5 * SCALE,
             Role::Intercept => focus && !self.gather || immediate || nearby && target.danger > 0,
@@ -286,6 +292,7 @@ pub struct Commander {
     retreat: withdraw::Retreat,
     roster: squads::Roster,
     routes: BTreeMap<Actor, Route>,
+    pressure: Option<pressure::Receipt>,
     last_contact: Option<u32>,
     retry: BTreeMap<Cell, u32>,
     /// Seats that a scout reached or could not reach without any news.
@@ -515,7 +522,20 @@ enum Sortie {
 
 /// An armed harvester is part of the duel, not its own escort. Even a
 /// winning duel is a bad trade if a lone tank cannot disengage.
+fn wins_duel(m: &Member, enemy: Target) -> bool {
+    let back = enemy.stats.hit(&m.s);
+    back.damage <= 0
+        || back.range <= m.s.hit(&enemy.stats).range
+            && enemy.stats.speed < m.s.speed
+            && crate::valuation::output(enemy.stats, &m.s) * i64::from(enemy.stats.hp(enemy.object))
+                < crate::valuation::output(m.s, &enemy.stats) * i64::from(m.s.hp(m.u))
+}
+
 fn can_press(t: &Turn, m: &Member, enemy: Target, goal: Cell) -> bool {
+    wins_duel(m, enemy) && press_route(t, m, enemy, goal, 0, 0)
+}
+
+fn press_route(t: &Turn, m: &Member, enemy: Target, goal: Cell, ready: i32, exit: i32) -> bool {
     let op = &t.intel.directive.operation;
     let from = m.u.pos;
     let hit = m.s.hit(&enemy.stats);
@@ -530,17 +550,7 @@ fn can_press(t: &Turn, m: &Member, enemy: Target, goal: Cell) -> bool {
     {
         return false;
     }
-    let back = enemy.stats.hit(&m.s);
-    if back.damage > 0
-        && (back.range > hit.range
-            || enemy.stats.speed >= m.s.speed
-            || crate::valuation::output(enemy.stats, &m.s)
-                * i64::from(enemy.stats.hp(enemy.object))
-                >= crate::valuation::output(m.s, &enemy.stats) * i64::from(m.s.hp(m.u)))
-    {
-        return false;
-    }
-    t.pressure_path(from, m.s, goal, enemy)
+    t.pressure_path(from, m.s, goal, enemy, ready, exit)
 }
 
 // Select by time to inflict useful damage, then preserve an assignment if
@@ -551,11 +561,19 @@ fn send(
     orders: &mut BTreeMap<Actor, Assignment>,
     sortie: Sortie,
     enemy: Target,
-    count: usize,
-    previous: &BTreeMap<Actor, Route>,
+    budget: usize,
+    commander: &Commander,
 ) -> bool {
+    let previous = &commander.routes;
     let track = t.intel.knowledge.current_track(enemy, t.w.frame);
     let worker = sortie == Sortie::Pressure && enemy.miner;
+    // A damaged worker requests one gun. Only the last confirmed pair
+    // may finish it, and only after every solo approach was ruled out.
+    let count = if worker && enemy.stats.hp(enemy.object) <= pressure::REMAINDER {
+        budget.min(1)
+    } else {
+        budget
+    };
     let default_goal = track
         .filter(|_| !worker)
         .map_or(enemy.center(), |c| short_lead(t, enemy, c));
@@ -607,21 +625,35 @@ fn send(
     // Check at most eight ranked approaches at each of four sites. Use
     // the same 32-check budget as the short-range opportunity search.
     let checks = if sortie == Sortie::Pressure { 8 } else { count };
-    let mut sent = false;
-    for (column, (_, m, goal)) in available
-        .into_iter()
-        .take(checks)
-        .filter(|(_, m, goal)| sortie != Sortie::Pressure || can_press(t, m, enemy, *goal))
-        .take(count)
-        .enumerate()
-    {
+    let ranked = &available[..checks.min(available.len())];
+    let mut assign = |id, goal, column| {
         orders.insert(
-            m.id,
+            id,
             Assignment {
                 focus: Some(enemy.center()),
                 ..Assignment::new(role, goal, column, 0)
             },
         );
+    };
+    let mut sent = false;
+    for (column, (_, m, goal)) in ranked
+        .iter()
+        .copied()
+        .filter(|(_, m, goal)| sortie != Sortie::Pressure || can_press(t, m, enemy, *goal))
+        .take(count)
+        .enumerate()
+    {
+        assign(m.id, goal, column);
+        sent = true;
+    }
+    if !sent
+        && worker
+        && budget == 2
+        && let Some(pair) = pressure::pair(t, enemy, ranked, commander.pressure.as_ref())
+    {
+        for (column, (id, goal)) in pair.into_iter().enumerate() {
+            assign(id, goal, column);
+        }
         sent = true;
     }
     sent
@@ -1454,6 +1486,16 @@ impl Commander {
         self.trench.submitted(t.w.frame, a, orders);
         self.retreat.submitted(t, a, orders);
         for (&id, &issued) in orders {
+            // Whichever skill won the toggle, only a real dispatch starts
+            // the animation guard. A rejected proposal can retry next step.
+            if issued == Issued::Deploy
+                && t.policy.knobs.on("eruption")
+                && let Some(u) = t.ids.get(id)
+                && u.category == "infantry"
+                && t.book.profile(u).deploys_radiation()
+            {
+                self.toggled.insert(id, t.w.frame);
+            }
             if matches!(issued, Issued::Guard | Issued::Stop) {
                 self.routes.remove(&id);
                 self.launched.remove(&id);
@@ -1497,6 +1539,7 @@ impl Commander {
             );
             self.stats.sent += 1;
         }
+        self.pressure = pressure::accepted(t, a, orders, &self.routes, self.pressure.take());
         // A short assembly can interrupt a valid march. Keep provenance
         // only for the actual accepted members of this operation. Rallying
         // alone must never start or extend the lease.

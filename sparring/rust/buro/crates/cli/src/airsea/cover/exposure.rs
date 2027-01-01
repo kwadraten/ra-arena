@@ -53,6 +53,33 @@ impl Leg {
         (length - outside(projection) - outside(sq - projection)).max(0) as i32
     }
 
+    /// A fast rotating gun can keep a burst on a slow target as it turns.
+    /// Allow two order intervals of lateral movement after acquisition,
+    /// bounded by sight and the duration of a central pass. No extra range
+    /// to acquire a target outside the real firing circle.
+    fn tracked(
+        &self,
+        at: Cell,
+        guard: &Stats,
+        flyer: &Stats,
+        reach: i32,
+        speed: i32,
+    ) -> (i32, i32) {
+        let direct = self.inside(at, reach);
+        if reach <= 0
+            || guard.building
+            || !guard.gattling()
+            || guard.speed * 2 < speed
+            || guard.sight * SCALE <= reach
+            || !guard.selected(flyer).is_some_and(|s| guard.mobile(s, true))
+            || direct == 0 && !distance_to_path(at, self.from, self.to, reach / SCALE)
+        {
+            return (direct, direct);
+        }
+        let band = (reach + 32 * guard.speed).min(guard.sight * SCALE);
+        (direct, self.inside(at, band).min(2 * reach).max(direct))
+    }
+
     pub(super) fn round_trip(
         &self,
         book: &Book,
@@ -70,27 +97,36 @@ impl Leg {
         if salvo.damage == 0 || salvo.reload == 0 {
             return 0;
         }
-        let cruise = flyer.cruise();
-        let (distance, speed) = if let Some(speed) = cruise {
-            (self.inside(at, hit.range), speed)
-        } else {
+        let cold =
+            |frames: u32| 2 * i64::from(frames.div_ceil(salvo.reload)) * i64::from(salvo.damage);
+        let Some(speed) = flyer.cruise() else {
             // A missing flight profile cannot establish a safe tangent.
-            (self.length.min(2 * radius * SCALE), flyer.speed)
+            let distance = self.length.min(2 * radius * SCALE);
+            return cold(approach_delay(distance, flyer.speed).max(1) as u32);
         };
-        let frames = approach_delay(distance, speed).max(1) as u32;
-        let rounds = frames.div_ceil(salvo.reload);
-        let cold = 2 * i64::from(rounds) * i64::from(salvo.damage);
-        if cruise.is_none() {
-            return cold;
-        }
-        let loss = if guard.gattling()
-            && let Some(heated) = heated_loss(book, code, guard, flyer, hit, frames)
-        {
-            heated
+        let price = |distance| {
+            let frames = approach_delay(distance, speed).max(1) as u32;
+            if guard.gattling()
+                && let Some(heated) = heated_loss(book, code, guard, flyer, hit, frames)
+            {
+                heated
+            } else {
+                cold(frames) * weight(guard, flyer, hit)
+            }
+        };
+        // Price each shot clock first. A fast escort can stay with the
+        // column or follow the flight. A slower one may cut the turn
+        // for part of the pass, without taking away a stationary shot.
+        // Weight is expressed in fifths of the final loss.
+        let (fixed, follow) = self.tracked(at, guard, flyer, hit.range, speed);
+        let base = price(fixed);
+        if follow == fixed {
+            (base + 4) / 5
+        } else if guard.speed < 2 * speed {
+            ((base + 4) / 5).max((2 * price(follow) + 14) / 15)
         } else {
-            cold * weight(guard, flyer, hit)
-        };
-        (loss + 4) / 5
+            (base + price(follow) + 9) / 10
+        }
     }
 }
 
@@ -172,8 +208,14 @@ mod tests {
         assert_eq!(hit("HTK", 0, &blimp), 1722);
         assert_eq!(hit("HTK", 9, &disk), 252);
         assert_eq!(hit("YTNK", 9, &disk), 48);
-        assert_eq!(hit("YTNK", 7, &disk), 336);
+        assert_eq!(hit("YTNK", 8, &disk), 320);
+        assert_eq!(hit("YTNK", 7, &disk), 400);
+        assert_eq!(hit("YTNK", 6, &disk), 520);
         assert_eq!(hit("YTNK", 0, &blimp), 3388);
+        assert_eq!(hit("YTNK", 6, &blimp), 2524);
+        assert_eq!(hit("YTNK", 7, &blimp), 1828);
+        assert_eq!(hit("YTNK", 8, &blimp), 1036);
+        assert_eq!(hit("YTNK", 9, &blimp), 28);
         for (flyer, damage) in [(&disk, [24, 30, 40]), (&blimp, [14, 18, 24])] {
             for (i, reload) in [20, 12, 8].into_iter().enumerate() {
                 let gun = b.stage("YTNK", get("YTNK"), i as u8);
@@ -316,6 +358,35 @@ mod tests {
         for (threshold, expected) in [(48, 140), (49, 120)] {
             let b = rotary(&format!("[ROTOR]\nStage1={threshold}"));
             assert_eq!(pass(&b, 2, 0, "AIR"), expected, "threshold={threshold}");
+        }
+    }
+
+    #[test]
+    fn tracking_requires_a_live_firing_band_speed_sight_and_a_mobile_weapon() {
+        let leg = Leg::new(Cell(0, 2), Cell(30, 2));
+        let gun = Cell(15, 12);
+        let hit = |change: &str, at: Cell| {
+            let b = rotary(change);
+            let g = b.get("ROTOR", "vehicle", 0, None);
+            let f = b.get("AIR", "vehicle", 0, None);
+            leg.round_trip(&b, "ROTOR", at, &g, &f)
+        };
+        let fast = "[ROTOR]\nSpeed=14\nSight=12";
+        let tracked = hit(fast, gun);
+        assert!(tracked > 40);
+        let steady = "[ROTOR]\nSpeed=11\nSight=12";
+        assert!(hit(steady, gun) > 40);
+        assert_eq!(hit(steady, Cell(15, 13)), 40, "must first acquire");
+        assert_eq!(hit(steady, Cell(15, 2)), hit("", Cell(15, 2)));
+        assert_eq!(hit(fast, Cell(15, 13)), 40, "out of reach");
+        assert_eq!(hit(fast, Cell(15, 2)), hit("", Cell(15, 2)), "central pass");
+        for change in [
+            "[ROTOR]\nSpeed=14\nSight=10",
+            "[ROTOR]\nSpeed=3\nSight=12",
+            "[ROTOR]\nSpeed=14\nSight=12\nMobileFire=no",
+            "[ROTOR]\nSpeed=14\nSight=12\n[Cold]\nFireWhileMoving=no",
+        ] {
+            assert_eq!(hit(change, gun), 40, "{change}");
         }
     }
 

@@ -75,6 +75,13 @@ pub(super) fn is_choice(t: &Turn, code: &str) -> bool {
     choice(t.intel.directive.country).is_some_and(|x| x.unit == code)
 }
 
+pub(super) fn first_answer(t: &Turn, code: &str) -> bool {
+    is_choice(t, code)
+        && t.w.count(&[code]) == 0
+        && riding(t, code) == 0
+        && need(t).is_some_and(|n| !n.radar)
+}
+
 /// `insured` is a bet on what no scout has seen. A crowd in the fog arrives
 /// before the radar does, and one specialist is cheap against forty soldiers.
 fn wanted(crowd: usize, answer: Answer, insured: bool) -> usize {

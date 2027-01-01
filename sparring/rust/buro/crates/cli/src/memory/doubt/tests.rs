@@ -60,6 +60,71 @@ fn under(
 const SAME: fn(&mut Value) = |_| {};
 
 #[test]
+fn a_submerged_launcher_can_outlast_a_clear_view_of_the_water() {
+    let clear: fn(&mut Value) = |v| {
+        v["exploredTerrain"] = json!(
+            (38..43)
+                .map(|y| json!({"x":48,"y":y,"cells":"iiiii"}))
+                .collect::<Vec<_>>()
+        );
+        if let Some(ship) = v["enemies"].get_mut(0) {
+            ship["category"] = json!("naval");
+        }
+    };
+    let count = |code, end| watch("YuriCountry", code, (16, 32), end, clear).sieges;
+    assert_eq!(count("BSUB", 32), 1);
+    assert_eq!(count("SUB", 32), 0);
+    assert_eq!(count("DRED", 16), 1);
+    assert_eq!(count("DRED", 32), 0);
+    assert_eq!(count("BSUB", 6_400), 0);
+}
+
+#[test]
+fn a_volley_proves_one_launcher_and_does_not_add_to_seen_hulls() {
+    let count = |code, edit| watch("YuriCountry", code, (16, 32), 16, edit).sieges;
+    for code in ["CMISL", "DMISL", "HORNET"] {
+        assert_eq!(count(code, SAME), 1, "{code}");
+    }
+    for code in ["V3ROCKET", "ASW", "SUB"] {
+        assert_eq!(count(code, SAME), 0, "{code}");
+    }
+    assert_eq!(count("CMISL", |v| v["allies"] = json!([{"owner":"P2"}])), 0);
+    assert_eq!(
+        count("CMISL", |v| {
+            if let Some(missile) = v["enemies"].get_mut(0) {
+                missile["health"] = json!(0);
+            }
+        }),
+        0
+    );
+    let salvo: fn(&mut Value) = |v| {
+        if v["frame"] == 16 {
+            v["enemies"].as_array_mut().unwrap().extend((0..2).map(|i| {
+                json!({"id":format!("m{i}"),"type":"CMISL","category":"aircraft",
+                    "owner":"P2","x":41+i,"y":40,"health":100})
+            }));
+        }
+    };
+    assert_eq!(count("SUB", salvo), 1);
+    assert_eq!(count("BSUB", salvo), 1);
+}
+
+#[test]
+fn launcher_rules_can_rename_the_payload() {
+    let b = crate::rules::tests::compile(
+        "[VehicleTypes]\n1=BSUB\n[BSUB]\nNaval=yes\nUnderwater=yes\nSpawns=TEST\nSpawnsNumber=2\nSpawnRegenRate=90\n[AircraftTypes]\n1=TEST\n[TEST]\nSpawned=yes\nMissileSpawn=yes",
+    );
+    let mut v = json!({"tick":1,"frame":16,"rally":[8,8],"units":[],"buildings":[],
+        "enemies":[{"id":"e","type":"TEST","owner":"foe","category":"aircraft","x":15,"y":8}],
+        "neutralBuildings":[],"actions":[],"production":[],"terrain":[]});
+    let seen = |v: &Value, owner| volley(&World::read(v).unwrap(), &b, owner);
+    assert!(seen(&v, "foe"));
+    assert!(!seen(&v, "other"));
+    v["enemies"][0]["type"] = json!("CMISL");
+    assert!(!seen(&v, "foe"));
+}
+
+#[test]
 fn a_tank_that_drove_away_is_not_forgotten() {
     // As in the match: one heavy tank for a moment, and nothing afterwards.
     let d = watch("French", "HTNK", (6_144, 6_400), 10_240, SAME);

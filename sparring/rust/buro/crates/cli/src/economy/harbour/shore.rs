@@ -2,6 +2,7 @@
 //! the budget. Contact at a distant oil well need not be a landing here.
 use super::*;
 use buro_tasks::Actor;
+mod reinforcement;
 #[cfg(test)]
 mod tests;
 
@@ -11,25 +12,41 @@ mod tests;
 pub(super) struct Watch {
     pub code: &'static str,
     pub queued: bool,
+    /// A live group and a means of crossing, or a group already inside.
+    massed: bool,
 }
 
 const WATCH: u8 = 244;
 const RANK: i32 = 9;
 
 impl Watch {
+    fn ordinary(code: &'static str, queued: bool) -> Self {
+        Self {
+            code,
+            queued,
+            massed: false,
+        }
+    }
+
+    // A specialist can be twice the price of a sentry gun. In a crowd
+    // it must still finish ahead of another patrol or a spare controller.
+    fn weight(self) -> i32 {
+        if self.massed { 2 * RANK + 1 } else { RANK }
+    }
+
     pub(super) fn bid(self) -> Option<(u8, &'static str)> {
-        (!self.queued).then_some((WATCH, self.code))
+        (!self.queued).then_some((if self.massed { 249 } else { WATCH }, self.code))
     }
 
     pub(super) fn rank(self, code: &str) -> Option<i32> {
-        (code == self.code).then_some(RANK)
+        (code == self.code).then_some(self.weight())
     }
 
     pub(super) fn nominate(self, bids: &mut nominations::Procurement) {
         if let Some((priority, code)) = self.bid() {
-            bids.ask(code, priority, RANK);
+            bids.ask(code, priority, self.weight());
         } else {
-            bids.admit(self.code, RANK);
+            bids.admit(self.code, self.weight());
         }
     }
 }
@@ -43,6 +60,7 @@ pub(in crate::economy) struct Shore {
     pub(super) near_infantry: bool,
     pub(super) watch: Option<Watch>,
     cover: ShoreCover,
+    staging: usize,
 }
 
 impl Assessment {
@@ -50,8 +68,23 @@ impl Assessment {
         *self.shore.get_or_init(|| Shore::observe(t))
     }
 
+    pub(in crate::economy) fn landing_alert(&self, t: &Turn) -> bool {
+        let shore = self.shore(t);
+        shore.landed || shore.staging > 0 || shore.cover.boats > 0
+    }
+
     pub(crate) fn shore_cover(&self, t: &Turn) -> ShoreCover {
         self.shore(t).cover
+    }
+
+    pub(in crate::economy) fn exposed_beach(&self, t: &Turn) -> Option<Cell> {
+        self.shore(t).cover.gap
+    }
+
+    /// Home guards can wait for a possible landing. This does
+    /// not supply a firing target, a route, or an enemy passenger count.
+    pub(crate) fn landing_reserve(&self, t: &Turn) -> usize {
+        self.shore(t).staging
     }
 
     /// A patrol or an oil claim normally takes precedence over more guards.
@@ -144,14 +177,25 @@ impl Shore {
         shore.overrun = hunters(defended_by_foot, t.w.count(&[HUNTER])) > 0
             && count_kind(t.w, t.book, Kind::Barracks) > 0
             && offered(t, HUNTER);
-        if crate::airsea::shore_guard(t)
-            && t.w.surplus.is_some_and(|n| n >= 0)
-            && let Some((at, boats)) = crate::airsea::incoming_landing(t)
-        {
-            let (covered, cover) = ShoreCover::assess(t, boats, None);
-            shore.cover = cover;
-            if !covered && !shore.near_infantry && !shore.near_vehicle {
-                shore.watch = watch(t, at);
+        if crate::airsea::shore_guard(t) && t.w.surplus.is_some_and(|n| n >= 0) {
+            if let Some((at, other)) = crate::airsea::incoming_landing(t) {
+                let boats = 1 + usize::from(other.is_some());
+                let beaches =
+                    [Some(at), other].map(|p| p.and_then(|s| crate::airsea::entry_beach(t, s)));
+                let (covered, cover) = ShoreCover::assess(t, boats, beaches, None);
+                shore.cover = cover;
+                if !covered && !shore.near_infantry && !shore.near_vehicle {
+                    shore.watch = watch(t, at);
+                }
+            }
+            if !shore.near_vehicle
+                && let Some(wave) = reinforcement::wave(t, shore.near_infantry)
+            {
+                let (reserve, bid) = wave.response(t);
+                shore.staging = reserve;
+                if let Some(order) = bid {
+                    shore.watch = Some(order);
+                }
             }
         }
         shore
@@ -171,7 +215,28 @@ fn local(t: &Turn, b: &Object) -> bool {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ShoreCover {
     boats: usize,
+    beaches: [Option<Cell>; 2],
+    gap: Option<Cell>,
     guards: [Option<Actor>; 2],
+}
+
+/// One fixed post cannot stand in for two approaches. Assign guns
+/// reaching a single beach first, independent of observation order.
+fn fixed_cover(boats: usize, shots: impl Iterator<Item = [bool; 2]>) -> [bool; 2] {
+    let mut held = [false; 2];
+    let mut shared = 0;
+    for shot in shots {
+        match shot {
+            [true, true] => shared += 1,
+            [true, false] => held[0] = true,
+            [false, true] => held[1] = true,
+            _ => {}
+        }
+    }
+    for b in held.iter_mut().take(boats).filter(|x| !**x).take(shared) {
+        *b = true;
+    }
+    held
 }
 
 impl ShoreCover {
@@ -181,14 +246,19 @@ impl ShoreCover {
 
     pub(crate) fn in_fog(self, t: &Turn) -> Self {
         if self.guards.iter().any(Option::is_some) {
-            Self::assess(t, self.boats, Some(self)).1
+            Self::assess(t, self.boats, self.beaches, Some(self)).1
         } else {
             Self::default()
         }
     }
 
-    fn assess(t: &Turn, boats: usize, prior: Option<Self>) -> (bool, Self) {
-        use crate::{knowledge, outpost::fortify::ground_gun};
+    fn assess(
+        t: &Turn,
+        boats: usize,
+        beaches: [Option<Cell>; 2],
+        prior: Option<Self>,
+    ) -> (bool, Self) {
+        use crate::{ballistics, knowledge, shelters};
         let w = t.w;
         let ready = |u: &Object| {
             local(t, u)
@@ -198,16 +268,28 @@ impl ShoreCover {
                 && t.book.profile(*u).guns(false).next().is_some()
         };
         // Existing guns and dedicated specialists cover the first approaches.
-        let posts = w
-            .bases
-            .iter()
-            .filter(|b| local(t, b) && ground_gun(t, b.code));
+        let posts = w.bases.iter().filter(|b| local(t, b)).filter_map(|&b| {
+            let gun = shelters::armed(t, b)?;
+            gun.guns(false).next()?;
+            Some(std::array::from_fn(|i| {
+                i < boats
+                    && beaches[i].is_none_or(|cell| {
+                        let d = ballistics::structure_center_distance(cell, b.pos, gun.footprint);
+                        gun.guns(false)
+                            .any(|slot| (slot.min..=slot.range).contains(&d))
+                    })
+            }))
+        });
+        let fixed = fixed_cover(boats, posts);
         let specialists = w.units.iter().filter(|u| {
             (crate::airsea::landing::COMMANDOS.contains(&u.code) || u.code == "VIRUS") && ready(u)
         });
-        let mut n = posts.chain(specialists).take(boats).count();
+        let mut n = fixed.into_iter().filter(|b| *b).count();
+        n += specialists.take(boats - n).count();
         let mut cover = Self {
             boats,
+            beaches,
+            gap: (0..boats).filter(|&i| !fixed[i]).find_map(|i| beaches[i]),
             ..Default::default()
         };
         let guards = w
@@ -238,7 +320,7 @@ fn watch(t: &Turn, at: Cell) -> Option<Watch> {
             .chain(knowledge::BASIC_INFANTRY_CODES.iter().copied())
             .find(|&c| c == code);
         if let Some(code) = guard {
-            return Some(Watch { code, queued: true });
+            return Some(Watch::ordinary(code, true));
         }
     }
     // Passage to the core is a deadline for a useful reinforcement.
@@ -278,10 +360,7 @@ fn watch(t: &Turn, at: Cell) -> Option<Watch> {
                     .duration(s, 1)
                     .is_some_and(|n| n.saturating_add(t.book.builds) <= due)
             {
-                return Some(Watch {
-                    code,
-                    queued: false,
-                });
+                return Some(Watch::ordinary(code, false));
             }
         }
     }
@@ -309,10 +388,7 @@ fn watch(t: &Turn, at: Cell) -> Option<Watch> {
                 })
             })
         {
-            return Some(Watch {
-                code,
-                queued: false,
-            });
+            return Some(Watch::ordinary(code, false));
         }
     }
     None

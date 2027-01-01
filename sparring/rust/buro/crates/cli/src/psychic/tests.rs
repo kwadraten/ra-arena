@@ -1,4 +1,5 @@
 use super::*;
+mod pulse;
 use crate::{
     evasion::Evasion, execute::resolve, geography::Geography, rules::tests::compile,
     strategic::Intel, tracking::Registry,

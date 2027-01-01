@@ -18,6 +18,69 @@ fn numbered_modes_never_fall_back_to_a_convenient_weapon() {
 }
 
 #[test]
+fn a_fortress_keeps_its_hull_when_different_passengers_take_the_shot() {
+    let book = compile(
+        r#"
+[CombatDamage]
+OpenToppedDamageMultiplier=1.2
+OpenToppedRangeBonus=2
+[VehicleTypes]
+4=CARRIER
+[CARRIER]
+Armor=heavy
+Speed=4
+Cost=2000
+Passengers=5
+SizeLimit=2
+OpenTopped=yes
+OmniCrusher=yes
+Strength=600
+VeteranAbilities=ROF,FIREPOWER
+[InfantryTypes]
+3=AAI
+[AAI]
+Primary=Flak
+Size=1
+[I]
+Primary=Gun
+VeteranAbilities=ROF,FIREPOWER
+ElitePrimary=Elite
+"#,
+    );
+    let hull = book.get("CARRIER", "vehicle", 3, None);
+    let armor = book.get("APOC", "vehicle", 0, None);
+    let plane = book.get("A", "aircraft", 0, None);
+    for crew in [
+        vec!["I".to_owned(), "AAI".to_owned()],
+        vec!["AAI".to_owned(), "I".to_owned(), "I".to_owned()],
+    ] {
+        for (foe, code, dmg, rate, reach) in [(armor, "I", 48, 40, 8), (plane, "AAI", 84, 60, 10)] {
+            let active = book.fortress_rider(hull, &crew, Some((foe, 5 * SCALE)));
+            assert_eq!(active, Some(code), "{crew:?}");
+            let armed = book.get("CARRIER", "vehicle", 3, active);
+            let hit = armed.hit(&foe);
+            assert_eq!(
+                (hit.damage, hit.reload, hit.range),
+                (dmg, rate, reach * SCALE),
+                "{crew:?} {code}"
+            );
+            assert_eq!(
+                (armed.full, armed.price, armed.speed, armed.armor),
+                (600, 2000, hull.speed, hull.armor)
+            );
+            assert!(armed.fortress());
+        }
+    }
+    for crew in [vec![], vec!["AAI".to_string()], vec!["UNKNOWN".to_string()]] {
+        assert_eq!(book.fortress_rider(hull, &crew, Some((armor, SCALE))), None);
+    }
+    assert_eq!(
+        book.fortress_rider(book.get("FV", "vehicle", 0, None), &["I".into()], None),
+        None
+    );
+}
+
+#[test]
 fn passenger_and_immunity_are_independent_of_range() {
     let b = compile(
         "[HARV]\nOpenTopped=yes\nPassengers=3\nParasiteable=no\n[CombatDamage]\nOpenToppedRangeBonus=2\nOpenToppedDamageMultiplier=1.2\n[I]\nDeployer=yes\nDeployFire=yes\nPrimary=Gun\nSecondary=Flak\nOpenTransportWeapon=1\n",

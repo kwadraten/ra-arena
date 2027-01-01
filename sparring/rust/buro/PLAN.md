@@ -49,6 +49,97 @@ cargo test --locked --offline -p buro-bot --bin buro-bot -- airsea::landing airs
 - 海岛对照记录首船、搭载、卸载、占井和新增收入。岸防对照包含两艘接近海岸的空载外观运输船、横向通过及转向离开，全程不使用敌方载员信息。防空对照改变机型、阵营、航线偏移与可见防空数量。
 - 预测任务只用观察时已知的轨迹，离线用后续可见位置验算。分别报告可核对比例、位置误差、进入射程和采矿中断。真实对局另报胜负、帧上限、双方超时和复演检查，不把近似复原当成胜负证据。
 
+### 步兵冲击与工事落点
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- outpost::fortify economy::harbour::shore economy::flak posture::tests fronts::mass
+cargo test --locked --offline -p buro-search --lib -- planning::simulation
+```
+
+1. 固定重工、来袭规模、目标优先级和种子，将守军放在正面、侧面或背面。分别记录入驻人数、首伤帧、工厂生命和攻击方幸存人数。预置阵地实验与从开局运行的对局分列。
+2. 逐步复查本方可见的来袭位置、落位报价、实际建成、通电、入驻和锁定目标。后续轨迹仅供离线评估。无法在报价中复核的落点单列。
+3. 岸防覆盖同岸双船、分向来船、空船、撤退、缺电和断矿。核对同一座炮是否被重复计数，预留工事是否卡住队列，防空是否撤掉正在建设的紧急火力点。
+4. 辐射场分别覆盖提案落选、实际发出、免疫、撤离、行军续行和追击。对搜索剪枝，用固定本方输入核对动作、决策耗时和超限次数。
+
+### 海岛运输与收入
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- airsea::outing::tests::wealth economy::schedule::tests economy::flak::tests
+```
+
+1. 在相同船位和兵营位置复查直接登船和先出门的区别。记录出生、首次离开占地、登船回执、舱单变化和首次占领。覆盖三阵营，并检查出口封闭与已在船边的反例。
+2. 分别验证中立油井优先、失去视野、附近守军、单工程师设置、未知设置、没有现成收入及紧急回防。需要明确区分可尝试的任务和合法占领动作。
+3. 比较有无首座防空、已知攻城舰、现金缺口、来弹、断电与断油，确认暂缓只影响指定地面生产，首项紧急反登陆和油井先遣仍然可用。
+
+### 火力、恢复生产和运输阻塞
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- investment::raids economy::industry outpost::fortify airsea::cover::exposure airsea::outing::tests::wealth takeover::tests
+```
+
+1. 同时检查工事在线、对准来路、进入射程、锁定目标四种状态。对同一批可见输入比较原始与新落点。仅用后续轨迹离线检查几何覆盖。
+2. 让大股部队进入、退出再返回，覆盖断矿、断电、预警未解除和防线不足的负例。核对第一座重工从可选、启动、暂停到落地的时钟。
+3. 登船测试对照一次和多次命令额度。分别验证单兵先出门、船只换位、双人接应和记录缺失。空中风险用保留航线量化漏判与误报。
+
+### 渗透路线和收益
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- raiders:: relay:: infiltration:: takeover::
+```
+
+1. 只切换玩家控制字段，检查战术是否一致。再只更换守军、己方接战方向和同路车辆，比较路段、暂停、复行与返航。覆盖旧观察失效和堵塞后改道。
+2. 依次检查指令获准、实际乘员、停车和卸载、乘员再出现、当前进楼指令与归属变化。模拟命令预算丢失、同名乘员、舱单矛盾、目标消失及突然出现的警犬。
+3. 用相同地图、座位与种子配对检查渗透前后金额、新出厂等级和新增生产项。记录车位、实际下车格与入楼帧数。受控试验、历史观测重算和裁判实战分别报告。
+
+### 战斗要塞的编队与碾压
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- combat::fortress skills::tests::bfrt fronts::tests::armed_fortresses relay::tests
+```
+
+1. 对照普通坦克和战斗要塞，逐项切换空载、满载、目标免疫、逃离、重火力、地形和损伤。检查行军速度、集结方向、指令回执、重叠后的等待和失败恢复。
+2. 受控对局记录接令、进入相邻格、同格、目标最后存活、己方损失与经验变化。比较直接攻击、追压和无指令。另以本席历史观测重算编队去向，不能用重算代替真实对局。
+
+### 特殊单位的采购回归
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- tests::procurement::stolen infiltration::tests
+```
+
+验证缺少报价、技术重复、目标改变、预备资金不足、生产暂停和恢复。对没有可执行武器的单位保持拒绝，心灵控制必须同时具备受控目标和有效的控制器。
+
+### 行军与碾压回归
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- combat::fortress fronts::tests::pacing airsea::tests::a_funded_screen airsea::outing::tests::wealth
+```
+
+额外的原版规则测试读取本机 `BURO_RULES_INI`，加 `--include-ignored` 执行。检查步兵上车回执、同路段进度、满载风险、重装目标与侧翼掩护。仅有移动命令、同格或本方视野内目标消失，均不能计为碾压击杀。
+
+### 岸防与载员回归
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- economy::schedule::tests skills::crew::tests psychic::tests tests::relay
+```
+
+验证前哨停电和电力恰好足够、重复侦察提名、登陆密度、目标免疫、合并指令时的乘客确认。对原版规则另设置本机 `BURO_RULES_INI`，加 `--include-ignored` 复核。对局由本席观察确认载员和电力，演练结果与正式计时胜率分列。
+
+### 登陆窗口回归
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- economy::counter:: skills::reactor:: psychic::tests::pulse
+```
+
+固定登陆方向和人数，分别记录炮塔供电、命令接纳、首次与第二次技能的实际生效帧、施法者存活和被守建筑剩余生命。要区分预置单位试验与完整开局中的可用资金和抵达时间。
+
+### 压制、换防和维修的回归测试
+
+```sh
+cargo test --locked --offline -p buro-bot --bin buro-bot -- fronts::tests::pressure psychic::tests::pulse economy::clinic skills::tests::repair skills::crew::tests economy::flak::tests a_ready_fortress_stays_with_its_column tests::missions:: tests::spy_disguises_before_attempt
+```
+
+复验时分别记录矿车撤离和受击、要塞同向队友与两处防空覆盖、维修厂实际接诊与生命变化。将计划、命令和实际结果分列，保留超时场次的原始裁定。
+
 ## 核心开发方法（以消融为准入核心）
 
 Buro 以后续**实战消融（Ablation）**作为核心开发与版本准入方法；离线学习（SPSA、value / offpolicy 拟合等）仅保留为辅助研究工具，**不作为主要开发方法**。

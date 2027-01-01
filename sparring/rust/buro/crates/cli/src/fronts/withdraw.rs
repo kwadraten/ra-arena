@@ -362,7 +362,7 @@ impl Retreat {
             if o.role != Role::Withdraw
                 || self.returning(id)
                 || a.occupied.contains(&id)
-                || a.riders.contains_key(&id)
+                || a.passenger_duty(id)
                 || a.psychic.contains_key(&id)
                 || t.intel.directive.trade.force.contains(&id)
                 || t.w.bases.iter().any(|b| b.pos.d(u.pos) <= 144)
@@ -465,7 +465,7 @@ impl Retreat {
                     || !u.can("march")
                     || text(u.raw, "mode") == "repair"
                     || a.psychic.contains_key(&id)
-                    || a.riders.contains_key(&id)
+                    || a.passenger_duty(id)
                     || t.intel.directive.trade.force.contains(&id)
                     || !(f.interrupted.contains_key(&id) || a.events.contains(&"preserve_claim"))
                 {

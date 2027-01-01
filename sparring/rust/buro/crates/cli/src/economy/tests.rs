@@ -2,6 +2,126 @@ use super::*;
 use crate::{options::Overrides, params::P};
 
 #[test]
+fn a_firing_post_tracks_the_visible_assault_even_when_the_base_is_elsewhere() {
+    use crate::{
+        geography::Geography, rules::tests::compile, strategic::Intel, tracking::Registry,
+    };
+    use serde_json::json;
+
+    let book = compile(
+        r#"
+[BuildingTypes]
+1=YARD
+2=GUN
+3=HOUSE
+4=LAB
+5=SKY
+[InfantryTypes]
+1=E2
+[YARD]
+ConstructionYard=yes
+Strength=1000
+[GUN]
+Primary=Rifle
+Strength=400
+Cost=500
+[SKY]
+Primary=Air
+Strength=400
+Cost=500
+[Air]
+Projectile=AA
+Damage=55
+Range=10
+ROF=12
+[AA]
+AA=yes
+AG=no
+[HOUSE]
+CanBeOccupied=yes
+CanOccupyFire=yes
+MaxNumberOccupants=5
+Cost=500
+Strength=600
+[LAB]
+Strength=500
+[E2]
+Cost=100
+Strength=125
+Primary=Rifle
+Occupier=yes
+Speed=4
+[Rifle]
+Damage=22
+Range=5
+ROF=20
+Warhead=WH
+[WH]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+"#,
+    );
+    let mut ids = Registry::default();
+    for (step, (code, x, y, attackers, ahead)) in [
+        ("GUN", 1, 0, 16, true),
+        ("GUN", -1, 0, 16, true),
+        ("HOUSE", 0, 1, 28, true),
+        ("HOUSE", 0, -1, 28, true),
+        ("SKY", 1, 0, 28, false),
+        ("LAB", 1, 0, 28, false),
+        ("GUN", 0, -1, 16, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // The visible attack is nine cells away. The two plots are at
+        // +/- six. The old map prior points exactly the wrong way.
+        let foes = (0..attackers)
+            .map(|i| {
+                json!({"id":format!("f{i}"),"category":"infantry",
+            "type":"E2","x":25+9*x + y*(i%3-1),"y":25+9*y + x*(i%3-1),"health":100})
+            })
+            .collect::<Vec<_>>();
+        let offer = |id: &str, d: i32| {
+            json!({"id":id,"category":if code=="LAB" {"building"} else {"defense"},
+            "kind":"place","type":code,"x":25+d*x,"y":25+d*y})
+        };
+        let v = json!({"tick":300+step,"frame":4800+16*step,"rally":[25-20*x,25-20*y],"maxOrdersPerStep":4,
+            "buildings":[{"id":"yard","category":"building","type":"YARD","x":25,"y":25}],
+            "actions":[offer("back",-6),offer("front",6)],"units":[],"production":[],"terrain":[],
+            "enemies":foes,"neutralBuildings":[],"economy":{"credits":3500,"powerOutput":200,"powerDrain":30}});
+        let w = World::read(&v).unwrap();
+        let mut map = Geography::default();
+        map.atlas.opposite = Some(w.rally);
+        let tracks = ids.advance(&w, &book);
+        let intel = Intel::read(&w, &book, Default::default());
+        let turn = Turn {
+            w: &w,
+            map: &map,
+            ids: &tracks,
+            book: &book,
+            intel: &intel,
+            policy: Default::default(),
+        };
+        let mut proposals = Vec::new();
+        plan(
+            &turn,
+            &Default::default(),
+            &Default::default(),
+            Default::default(),
+            &Default::default(),
+            &mut Default::default(),
+            &mut proposals,
+        );
+        let sent = crate::execute::resolve(&w, proposals);
+        assert_eq!(
+            sent,
+            [if ahead { "front" } else { "back" }],
+            "{step} {code} from ({x},{y})"
+        );
+    }
+}
+
+#[test]
 fn a_held_gun_needs_no_site_search_while_the_other_lane_remains_independent() {
     use crate::{
         combat::Activity, geography::Geography, rules::tests::compile, strategic::Intel,

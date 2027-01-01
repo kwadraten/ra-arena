@@ -136,11 +136,18 @@ struct Contact {
 
 impl Contact {
     fn read(t: &Turn, heart: Cell, sample: &Stats) -> Self {
+        Self::around(&t.intel.targets, heart, sample, |_| true)
+    }
+
+    fn around<'a>(
+        targets: &[Target<'a>],
+        heart: Cell,
+        sample: &Stats,
+        mut eligible: impl FnMut(&Target<'a>) -> bool,
+    ) -> Self {
         let mut positions = Vec::new();
         let mut strength = 0;
-        for e in t
-            .intel
-            .targets
+        for e in targets
             .iter()
             .filter(|e| {
                 e.enemy
@@ -148,6 +155,7 @@ impl Contact {
                     && !e.stats.air
                     && !e.stats.naval
                     && e.center().d(heart) <= 12 * 12
+                    && eligible(e)
             })
             .take(96)
         {
@@ -163,6 +171,59 @@ impl Contact {
     fn repels(&self, count: usize, own: i64) -> bool {
         count >= 4 && self.positions.len() > 2 && breaks(own, self.strength)
     }
+}
+
+/// A distant look may end the opening once. Give the entire funded
+/// column the best healthy shot in its ranks, including deployment.
+/// At close quarters only the regular contact and firing rules apply.
+pub(crate) fn probe_screened(
+    targets: &[Target],
+    seat: Cell,
+    own: &[(Object, Stats)],
+    planned: usize,
+    guarding: impl Fn(&Target) -> bool,
+) -> bool {
+    let party = own
+        .iter()
+        .filter(|(u, _)| knowledge::BASIC_INFANTRY_CODES.contains(&u.code));
+    let Some(&(_, sample)) = party.clone().next() else {
+        return false;
+    };
+    for (u, s) in party.clone() {
+        if !s.body_known
+            || s.armor != sample.armor
+            || u.pos.d(seat) <= APART * APART
+            || u.raw["targetInRange"] == true
+        {
+            return false;
+        }
+    }
+    // The opponent's armor need not match the attackers'. Price each
+    // incoming gun against our common armor, and give the entire planned
+    // wave its best possible shot at any of the visible defenders. This
+    // deliberately favors the attack before a one-way cancellation.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut best = 0;
+    let contact = Contact::around(targets, seat, &sample, |e| {
+        if e.object.category != "infantry"
+            || !e.stats.body_known
+            || e.object.hp.is_none_or(|hp| hp <= 0)
+            || !guarding(e)
+        {
+            return false;
+        }
+        if seen.insert((e.object.code, e.stats.armor)) {
+            for &(_, mut s) in party.clone() {
+                best = best.max(power(s, 100, &e.stats));
+                if s.deployed.base > 0 {
+                    s.primary = s.deployed;
+                    best = best.max(power(s, 100, &e.stats));
+                }
+            }
+        }
+        true
+    });
+    best > 0 && contact.repels(planned, best * planned as i64)
 }
 
 /// The duel probe borrows the same contact test before claiming the
@@ -196,9 +257,10 @@ impl Commander {
             .filter(|m| basic(m) && a.free_for_front(m.id))
             .copied()
             .collect::<Vec<_>>();
-        let cleared = self.stats.objective.is_some_and(|goal| {
-            self.cleared(t, goal, a.rear_alarm.is_some() || self.stats.threats > 0)
-        });
+        let cleared = t.intel.directive.wave_closed
+            || self.stats.objective.is_some_and(|goal| {
+                self.cleared(t, goal, a.rear_alarm.is_some() || self.stats.threats > 0)
+            });
         if t.w.frame > LATE && self.wave == Wave::Gather || body.is_empty() || cleared {
             if self.wave == Wave::March || t.w.frame > LATE || cleared {
                 self.wave = Wave::Over;

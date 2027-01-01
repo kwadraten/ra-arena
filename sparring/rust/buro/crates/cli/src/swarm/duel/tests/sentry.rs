@@ -373,3 +373,165 @@ fn ending_a_probe_preserves_authorized_sentry_fire_and_full_waves() {
         }
     }
 }
+
+fn screen(frame: u32, men: usize, guards: usize) -> Value {
+    let mut v = scenario(frame, men);
+    v["players"][1]["name"] = json!("red");
+    v["enemies"] = json!(
+        (0..guards)
+            .map(|j| json!({
+                "id":format!("e{j}"), "owner":"red", "type":"E2", "category":"infantry",
+                "x":77+j%7, "y":28+j/7, "health":100
+            }))
+            .collect::<Vec<_>>()
+    );
+    v
+}
+
+#[test]
+fn a_scout_can_release_the_whole_opening_before_the_column_arrives() {
+    let b = rules();
+    let g = board(60);
+    let p = policy();
+    let mut director = Director::default();
+    let mut swarm = Swarm::default();
+    let mut fronts = crate::fronts::Commander::default();
+    let mut registry = Registry::default();
+    for (frame, men, guards, released) in [
+        (1248, 8, 21, false), // funding for fourteen, not just the eight in sight
+        (1264, 8, 22, true),
+        (1280, 8, 0, true),
+        (2496, 32, 0, true), // sufficient for the fallback ordinary wave
+        (2512, 32, 34, true),
+        (1248, 8, 0, false), // a fresh match
+    ] {
+        let v = screen(frame, men, guards);
+        let w = World::read(&v).unwrap();
+        let ids = registry.advance(&w, &b);
+        let mut intel = Intel::read(&w, &b, p);
+        intel.directive = director.decide(&w, &g, &b, &intel, p);
+        assert_eq!(intel.directive.volley.is_none(), released, "bid at {frame}");
+        director.commit(
+            frame,
+            &mut intel.directive,
+            Default::default(),
+            Decision {
+                goal: Some(Goal::Attack),
+                ..Default::default()
+            },
+        );
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            map: &g,
+            book: &b,
+            intel: &intel,
+            policy: p,
+        };
+        let mut a = Activity::default();
+        let mut out = vec![];
+        let escort = ids.id(w.units[0]);
+        a.occupied.insert(escort);
+        assert!(!swarm.plan(&t, &mut a, &mut out));
+        assert_eq!(a.wave_goal(&t).is_none(), released, "fallback at {frame}");
+        assert_eq!(a.daring.is_empty(), released, "march at {frame}");
+        if released {
+            assert!(out.is_empty() && swarm.stormed.is_none());
+            assert!(!active(&t) && requests(&t).is_empty());
+            assert_eq!(a.gathering(&t), 0);
+            assert_eq!(a.occupied.len(), 1);
+            assert!(
+                intel.directive.permits_detachments(),
+                "ordinary campaign at {frame}"
+            );
+            fronts.plan(&t, &mut a);
+            assert!(!a.events.contains(&"first_wave"));
+            assert!(!a.assignments.contains_key(&escort));
+        }
+    }
+}
+
+#[test]
+fn a_scout_prices_mixed_armor_and_does_not_abandon_a_favorable_exchange() {
+    let board = board(60);
+    // Half the incoming infantry wear a different armor. Self damage
+    // cannot establish the outcome when the warhead favors one class.
+    for (verses, mixed, cancel) in [
+        (100, true, true),
+        (100, false, true),
+        (400, true, false),
+        (400, false, false),
+        (25, false, true),
+    ] {
+        let b = compile(&format!(
+            "[BuildingTypes]\n1=NACNST\n2=NAHAND\n3=NAREFN\n4=NAPOWR\n\
+             [NACNST]\nConstructionYard=yes\n[NAHAND]\nFactory=InfantryType\n[NAREFN]\nRefinery=yes\n[NAPOWR]\nPower=150\n\
+             [InfantryTypes]\n1=E2\n2=E1\n[E2]\nArmor=none\nStrength=125\nSpeed=4\nCost=100\nPrimary=Rifle\n\
+             [E1]\nArmor=flak\nStrength=125\nSpeed=4\nCost=200\nPrimary=Rifle\n\
+             [Rifle]\nDamage=20\nROF=30\nRange=4\nWarhead=Bullet\n\
+             [Bullet]\nVerses=100%,{verses}%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n"
+        ));
+        let mut v = screen(2496, 16, 26);
+        for (i, e) in v["enemies"].as_array_mut().unwrap().iter_mut().enumerate() {
+            if !mixed || i % 2 == 0 {
+                e["type"] = json!("E1");
+            }
+        }
+        let w = World::read(&v).unwrap();
+        let i = Intel::read(&w, &b, policy());
+        let d = Director::default().decide(&w, &board, &b, &i, policy());
+        assert_eq!(d.volley.is_none(), cancel, "{verses}% mixed={mixed}");
+    }
+}
+
+#[test]
+fn a_distant_veto_needs_a_coherent_guard_and_an_uncommitted_approach() {
+    let b = rules();
+    let mut g = board(60);
+    for (case, cancel) in [
+        ("paid", true),
+        ("full wave", true),
+        ("split", false),
+        ("flank", false),
+        ("unsettled", false),
+        ("wounded", false),
+        ("already inside", false),
+        ("engaged", false),
+        ("reinforcements", false),
+        ("another owner", false),
+        ("not soldiers", false),
+    ] {
+        let mut v = screen(2496, 16, if case == "full wave" { 37 } else { 25 });
+        g.atlas.unsettled = case == "unsettled";
+        match case {
+            "full wave" => {
+                v["players"][0]["country"] = json!("YuriCountry");
+                v["actions"][0]["type"] = json!("INIT");
+                for u in v["units"].as_array_mut().unwrap() {
+                    u["type"] = json!("INIT");
+                }
+            }
+            "split" => v["enemies"][0]["y"] = json!(52),
+            "already inside" => v["units"][0]["x"] = json!(78),
+            "engaged" => v["units"][0]["targetInRange"] = json!(true),
+            "reinforcements" => {
+                v["production"] = json!(
+                [{"type":"E2","category":"infantry","state":"building"}])
+            }
+            _ => {}
+        }
+        for e in v["enemies"].as_array_mut().unwrap() {
+            match case {
+                "flank" => e["y"] = json!(52),
+                "wounded" => e["health"] = json!(25),
+                "another owner" => e["owner"] = json!("blue"),
+                "not soldiers" => e["category"] = json!("vehicle"),
+                _ => {}
+            }
+        }
+        let w = World::read(&v).unwrap();
+        let intel = Intel::read(&w, &b, policy());
+        let d = Director::default().decide(&w, &g, &b, &intel, policy());
+        assert_eq!(d.volley.is_none(), cancel, "{case}");
+    }
+}

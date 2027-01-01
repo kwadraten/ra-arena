@@ -101,10 +101,17 @@ fn is_transport(t: &Turn, u: Object, s: Stats) -> bool {
 /// The first rider may be on his way with no target alias in the view.
 /// A missing manifest is not an empty boat.
 pub(super) fn empty(t: &Turn, boat: Object) -> bool {
+    free_except(t, boat, None)
+}
+
+/// A pilot may continue to help its own confirmed rider, but may
+/// never pull the ship out from under a different boarding party.
+pub(super) fn free_except(t: &Turn, boat: Object, rider: Option<&str>) -> bool {
     boat.occupants() == Some(0)
         && !t.w.loaded(boat)
         && !t.w.units.iter().any(|r| {
-            text(r.raw, "mission") == "Enter"
+            Some(r.id) != rider
+                && text(r.raw, "mission") == "Enter"
                 && (text(r.raw, "target") == boat.id || r.pos.d(boat.pos) <= 8 * 8)
         })
 }
@@ -207,6 +214,38 @@ fn adjacent_water(t: &Turn, land: Cell) -> Option<Cell> {
         }
     }
     None
+}
+
+/// A surveyed stretch of the home shore on the line of an approaching
+/// transport. Unlike a rendezvous it need not be safe from the enemy.
+/// Missing coastline data leaves the ordinary defence plan in charge.
+pub(crate) fn entry_beach(t: &Turn, boat: Cell) -> Option<Cell> {
+    let home = t.w.home;
+    let (dx, dy) = (boat.0 - home.0, boat.1 - home.1);
+    let span = dx.abs().max(dy.abs());
+    let mut best = None;
+    for i in 1..=span.min(14) {
+        let x = home.0 + dx * i / span;
+        let y = home.1 + dy * i / span;
+        for side in -3_i32..=3 {
+            let cell = if dx.abs() >= dy.abs() {
+                Cell(x, y + side)
+            } else {
+                Cell(x + side, y)
+            };
+            if cell.d(boat) >= home.d(boat)
+                || !dry_beach(t, cell)
+                || !t.map.land_reachable(cell)
+                || t.map.obstruction(cell)
+                || adjacent_water(t, cell).is_none()
+            {
+                continue;
+            }
+            let key = (side.abs(), cell.d(boat), cell);
+            best = Some(best.map_or(key, |old| key.min(old)));
+        }
+    }
+    best.map(|(_, _, cell)| cell)
 }
 
 pub(super) fn find_home_shore(t: &Turn, near: Cell) -> Option<Cell> {

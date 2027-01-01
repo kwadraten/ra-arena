@@ -337,7 +337,7 @@ pub(super) fn divide<'a>(
     wings
 }
 
-fn pressure_tank(t: &Turn, a: &Activity, m: &Member) -> bool {
+pub(super) fn pressure_tank(t: &Turn, a: &Activity, m: &Member) -> bool {
     a.free_for_front(m.id)
         && m.u.category == "vehicle"
         && m.u.hp.is_some_and(|p| p >= 60)
@@ -454,11 +454,7 @@ impl Commander {
         {
             // A demonstrable, quick production or tech kill can outrank
             // disruption. It cannot spend the worker-only allowance.
-            let count = if e.miner {
-                if e.stats.hp(e.object) > 350 { 2 } else { 1 }
-            } else {
-                1
-            };
+            let count = if e.miner { 2 } else { 1 };
             if send(
                 t,
                 &tanks,
@@ -466,7 +462,7 @@ impl Commander {
                 Sortie::Pressure,
                 e,
                 count.min(budget),
-                &self.routes,
+                self,
             ) {
                 free.retain(|m| !a.assignments.contains_key(&m.id));
                 a.events.push(if e.miner {
@@ -599,7 +595,7 @@ impl Commander {
                 sortie,
                 e,
                 count.min(raiders),
-                &self.routes,
+                self,
             );
             free.retain(|m| !a.assignments.contains_key(&m.id))
         }

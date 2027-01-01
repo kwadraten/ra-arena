@@ -44,6 +44,9 @@ struct Incident {
     screen: bool,
 }
 fn arm(m: Member) -> &'static str {
+    if m.s.fortress() {
+        return "armor";
+    }
     if m.s.primary.effect == crate::rules::Effect::Control {
         return "control";
     }
@@ -585,7 +588,7 @@ impl Roster {
                 && post
                     .defenders
                     .iter()
-                    .all(|&id| a.free_for_front(id) && !a.riders.contains_key(&id))
+                    .all(|&id| a.free_for_front(id) && !a.passenger_duty(id))
                 && self.covered(t, post, &nearby, &mut local)
             {
                 a.events.push("squad_post_covers");

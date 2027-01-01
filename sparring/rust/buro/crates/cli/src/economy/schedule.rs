@@ -61,6 +61,48 @@ impl<'a, 'p> Offers<'a, 'p> {
     }
 }
 
+fn oil_income(t: &Turn) -> bool {
+    t.w.bases.iter().any(|&b| {
+        if b.hp == Some(0) || t.book.kind(b.code) != Kind::Oil {
+            return false;
+        }
+        let s = t.book.profile(b);
+        s.frequency > 0 && s.income > 0
+    })
+}
+
+/// Defer only the scouting nomination, before requests for the same soldier
+/// merge. A proposed port cannot prove that the coast has been found.
+pub(super) fn defer_scout(t: &Turn, a: &Activity, p: &Production, code: &str) -> bool {
+    let dock = |q: &Value| {
+        let port = text(q, "type");
+        q["category"] == "building"
+            && t.book.kind(port) == Kind::Dock
+            && match text(q, "state") {
+                "building" => {
+                    num(q, "progress").is_some_and(|n| (1..100).contains(&n))
+                        && p.ready_in(t, port, "building").is_some_and(|left| left > 0)
+                }
+                "ready" => {
+                    t.w.offers
+                        .iter()
+                        .any(|o| o["kind"] == "place" && o["type"] == port)
+                }
+                _ => false,
+            }
+    };
+    t.policy.megawealth()
+        && !oil_income(t)
+        && (t
+            .w
+            .bases
+            .iter()
+            .any(|b| b.hp != Some(0) && t.book.kind(b.code) == Kind::Dock)
+            || list(t.w.view, "production").iter().any(dock))
+        && crate::airsea::outing::opening_survey(t, a)
+        && a.covers_hunt(t, code)
+}
+
 /// Megawealth constrains the same scheduler as the other modes. It can
 /// reserve an engineer's wage but never picks or charges a queue itself.
 struct Wealth {
@@ -92,13 +134,7 @@ fn wealth(
             .is_some_and(|c| t.book.has_role(c, Role::Engineer));
     let w = t.w;
     let book = t.book;
-    let income = w.bases.iter().any(|&b| {
-        if b.hp == Some(0) || book.kind(b.code) != Kind::Oil {
-            return false;
-        }
-        let s = book.profile(b);
-        s.frequency > 0 && s.income > 0
-    });
+    let income = oil_income(t);
     let engineer = |code: &str| book.has_role(code, Role::Engineer);
     let staff = w
         .units
@@ -223,6 +259,22 @@ impl<'a, 'p> Offers<'a, 'p> {
                         .quote(t, code, "building")
                         .is_some_and(|cost| cost > 0 && cost.saturating_add(wage) <= cash)
             })
+    }
+
+    fn supply_for(&self, t: &Turn, funds: Option<&Wealth>, code: &str) -> Option<Request> {
+        if self.get(code)?["category"] != "building" || self.production.requested(code) {
+            return None;
+        }
+        let quote = |c: &str| self.production.quote(t, c, "building").filter(|n| *n > 0);
+        let cost = quote(code)?;
+        let power = grid::plant(t)?;
+        let price = quote(power)?;
+        (self.get(power)?["category"] == "building"
+            && t.book.get(power, "building", 0, None).power > 0
+            && funds.is_none_or(|f| {
+                f.income || price.saturating_add(cost) <= f.cash.saturating_sub(f.held)
+            }))
+        .then(|| Request::from_pair((246, power)))
     }
 
     /// Inspect the admitted, priced choices. A speculative dock cannot
@@ -493,6 +545,19 @@ impl<'a, 'p> Offers<'a, 'p> {
         let mut blocked = [false; LANES];
         let mut choices = Vec::<(u8, &Value)>::new();
         let mut items = Vec::new();
+        let mut waiting_for_pair = false;
+        let spare = grid::guarded_slack(t);
+        // Keep the prerequisite in the same lane and admission path. The
+        // completed plant must be observed before a radar can follow it.
+        if spare.is_some() && !m.selling && m.recovering().is_none() {
+            for r in requests.iter_mut() {
+                if grid::disconnects(t, spare, &r.code)
+                    && let Some(plant) = self.supply_for(t, funds.as_ref(), &r.code)
+                {
+                    *r = plant;
+                }
+            }
+        }
         requests.sort_by_key(|r| Reverse(r.priority));
         for r in requests.iter() {
             let code = r.code.as_str();
@@ -501,20 +566,25 @@ impl<'a, 'p> Offers<'a, 'p> {
             if p.requested(code) {
                 continue;
             }
-            let reject = if mobile_mines.is_some_and(|needs| !needs.keeps(code)) {
+            // Share the very same emergency test with the buyer and the
+            // hold/resume allocator. Economy savings cannot veto its own
+            // response to the first wave. All lane and cost checks remain.
+            let guard = a.assessment.pickets(t).urgent(t, code);
+            let reject = if grid::disconnects(t, spare, code) {
+                "power"
+            } else if !guard && mobile_mines.is_some_and(|needs| !needs.keeps(code)) {
                 "yuri"
-            } else if armor::premature(t, &a.assessment, code)
-                || a.assessment.escort(t).premature(t, m.active, code)
-                || frugal::defers(t, m, r)
+            } else if !guard
+                && (armor::premature(t, &a.assessment, code)
+                    || a.assessment.escort(t).premature(t, m.active, code)
+                    || frugal::defers(t, m, r))
             {
                 "opening"
             } else if !colony && harbour && !harbour::keeps(t, m, &a.assessment, code) {
                 "harbour"
             } else if !colony && liquidating && !liquidate::keeps(t, code) {
                 "liquidate"
-            } else if crate::raiders::defers(t, code)
-                || r.scout != crate::fronts::ScoutBid::Advance && crate::swarm::defers(t, code)
-            {
+            } else if r.scout != crate::fronts::ScoutBid::Advance && crate::swarm::defers(t, code) {
                 "raid"
             } else if t.policy.knobs.on("no-airstrike") && calls_planes(book, code) {
                 "airstrike"
@@ -564,8 +634,28 @@ impl<'a, 'p> Offers<'a, 'p> {
             };
             if let Some(f) = &mut funds {
                 let hire = f.claim && book.has_role(code, Role::Engineer);
+                // A submarine at the dock can sound the general alarm.
+                // Recheck landings before setting aside any shore funds.
+                let saving = if cat == "defense"
+                    && counts[lane] == 0
+                    && f.income
+                    && !f.claim
+                    && !f.ferry
+                    && !m.selling
+                    && m.recovering().is_none()
+                    && !a.assessment.landing_alert(t)
+                {
+                    flak::save_for_site(t, code, item.cost - f.cash, p, a.outlook.oils)
+                } else {
+                    None
+                };
+                waiting_for_pair |= matches!(saving, Some(flak::Saving::Pair));
+                let site = matches!(saving, Some(flak::Saving::Site));
+                if site {
+                    f.held = f.held.max(item.cost.min(f.cash));
+                }
                 if item.cost
-                    > if hire {
+                    > if hire || site {
                         f.cash
                     } else {
                         f.cash.saturating_sub(f.held)
@@ -583,7 +673,13 @@ impl<'a, 'p> Offers<'a, 'p> {
                     }
                     continue;
                 }
-                item.release = if hire { f.held } else { 0 };
+                item.release = if hire {
+                    f.held
+                } else if site {
+                    item.cost
+                } else {
+                    0
+                };
             }
             // An urgent defensive response must not push a higher-priority
             // mandatory recovery out of its queue.
@@ -595,6 +691,17 @@ impl<'a, 'p> Offers<'a, 'p> {
             choices.push((r.priority, action));
         }
         if let Some(f) = &mut funds {
+            // A priority tie must not let a tank consume the next tower.
+            // Remove only the competing land bid, in either nomination order.
+            if waiting_for_pair {
+                for i in (0..choices.len()).rev() {
+                    let code = text(choices[i].1, "type");
+                    if TANK.contains(&code) && !book.facts(code).is_aa {
+                        choices.remove(i);
+                        items.remove(i);
+                    }
+                }
+            }
             self.first_crossing(t, a, out, f, &mut choices, &mut items);
         }
         // Preserve expansion policy tracing even when every bid was filtered.

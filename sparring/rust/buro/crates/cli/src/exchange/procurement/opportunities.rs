@@ -328,6 +328,30 @@ fn siege_break(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Revie
 }
 
 pub(super) fn assess(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
+    if crate::knowledge::LEDGER_UNLOCK_CODES.contains(&code) {
+        if !s.infantry() || s.speed <= 0 || !crate::combat::combatant(t.book, code) {
+            return;
+        }
+        // A live offer establishes access, not the value of infiltration.
+        // Price only attacks our field controller can deliver on this front.
+        let local = enemies
+            .iter()
+            .copied()
+            .filter(|e| {
+                !e.stats.air
+                    && !e.stats.naval
+                    && e.acceptable_blast()
+                    && t.intel.directive.operation.connected(t.w.home, e.center())
+            })
+            .collect::<Vec<_>>();
+        if s.primary.effect == Effect::Control && t.policy.knobs.on("mind") {
+            control(t, s, &local, r);
+        } else if s.guns(false).next().is_some() {
+            // A timed charge is not a gun. Never count its nominal damage.
+            conventional(t, code, &s, &local, r);
+        }
+        return;
+    }
     if s.primary.spawner || s.secondary.spawner {
         rack(t, code, s, enemies, r);
     }

@@ -1,12 +1,9 @@
-//! A rush of riflemen against the engine's own player. He opens with factories
-//! or guns and has about six men and no tank at home until frame 5,000. Three
-//! barracks train thirty riflemen until frame 3,500. Dug in, one of them is
-//! worth almost three conscripts, and thirty burn a house down in seconds.
+//! One infantry column. Training, departure and contact share the wave
+//! authorized by the campaign. A strategic veto also stops recruitment.
 mod duel;
 use crate::{
     combat::{Activity, Turn},
     duck::gap,
-    economy::mechanical,
     execute::{Dispatch, Intent, Plan},
     knowledge::BASIC_INFANTRY_CODES,
     posture::TURN,
@@ -28,8 +25,7 @@ const START: u32 = 900;
 const HALLS: usize = 3;
 /// Riflemen of the first wave.
 const WAVE: usize = 28;
-/// The engine's player puts walls around his construction yard. No bullet flies
-/// over them and no engineer gets through. The missiles of these men break them.
+/// The missiles of these soldiers can breach walls around the construction yard.
 const BREAKER: &str = "GGI";
 /// So many of them follow once the wave stands in his base. In advance they
 /// cost six riflemen, and the smaller wave lost every fight.
@@ -82,10 +78,7 @@ const BASE: i32 = 34;
 
 /// Whether riflemen on foot get there before his first tanks.
 pub(crate) fn suits(t: &Turn) -> bool {
-    t.policy.knobs.on("rifle-rush")
-        && !t.policy.maritime()
-        && (t.intel.directive.volley.is_some()
-            || mechanical(t) && seat(t).is_some_and(|at| near(at, t.w.home, SHORT)))
+    t.policy.knobs.on("rifle-rush") && !t.policy.maritime() && t.intel.directive.volley.is_some()
 }
 
 /// Whether everything goes into riflemen now.

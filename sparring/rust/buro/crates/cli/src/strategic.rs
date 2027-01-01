@@ -57,7 +57,16 @@ fn owner(o: Object<'_>) -> &str {
 /// who is inside. An empty one has no gun in the rules and would count as a
 /// harmless building, so it is read as full of the cheapest fitting soldiers.
 pub fn garrisoned(book: &Book, site: Stats) -> Stats {
-    if !site.building || !site.can_occupy || !site.occupy_fire || site.capacity <= 0 {
+    crew_estimate(book, site, site.capacity)
+}
+
+/// When uniforms are hidden, apply the known number of occupants once.
+pub(crate) fn crew_estimate(book: &Book, site: Stats, people: i32) -> Stats {
+    if !site.building
+        || !site.can_occupy
+        || !site.occupy_fire
+        || !(1..=site.capacity).contains(&people)
+    {
         return site;
     }
     crate::knowledge::BASIC_INFANTRY_CODES
@@ -65,7 +74,7 @@ pub fn garrisoned(book: &Book, site: Stats) -> Stats {
         .map(|c| book.get(c, "infantry", 0, None))
         .filter(|s| s.occupier && s.cost_known)
         .min_by_key(|s| s.price)
-        .map_or(site, |crew| book.shelter.manned(site, crew, site.capacity))
+        .map_or(site, |crew| book.shelter.manned(site, crew, people))
 }
 
 #[derive(Clone, Copy)]

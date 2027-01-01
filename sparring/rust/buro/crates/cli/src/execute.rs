@@ -47,6 +47,76 @@ fn withheld_entry_keeps_the_disguise_and_other_jobs() {
 
 type Channel<'a> = (&'static str, &'a str);
 
+fn board_unit<'a>(w: &World<'a>, u: Object) -> Option<Object<'a>> {
+    w.units
+        .iter()
+        .copied()
+        .find(|o| o.id == u.id && std::ptr::eq(o.raw, u.raw))
+}
+
+// passengerSizeUsed is omitted when it equals the passenger count.
+fn board_load(car: Object) -> Option<(i32, i32)> {
+    let n = car.occupants()?;
+    let capacity = num(car.raw, "capacity")?;
+    let used = match car.raw.get("passengerSizeUsed") {
+        None => n,
+        Some(_) => num(car.raw, "passengerSizeUsed")?,
+    };
+    (used >= n && used < capacity && (n > 0 || used == 0)).then_some((capacity, used))
+}
+
+// Board and repair share a limited offer list. The current passenger's
+// board capability also authorizes a direct order to an own transport.
+fn boarding<'a>(
+    t: &crate::combat::Turn<'_, 'a>,
+    rider: Object,
+    car: Object,
+    sent: Option<&[String]>,
+) -> Option<Intent<'a>> {
+    let rider = board_unit(t.w, rider)?;
+    let car = board_unit(t.w, car)?;
+    if rider.id == car.id {
+        return None;
+    }
+    let selected = |id: &str| sent.is_none_or(|orders| orders.iter().any(|s| s == id));
+    if let Some(a) =
+        t.w.actions(rider)
+            .find(|o| o["kind"] == "board" && o["target"] == car.id && selected(text(o, "id")))
+    {
+        return Some(Intent::Offered(a));
+    }
+    if !rider.can("board") {
+        return None;
+    }
+    let (capacity, used) = board_load(car)?;
+    let v = t.book.profile(car);
+    let p = t.book.profile(rider);
+    if !v.may_board(&p) || p.size > capacity.min(v.seats) - used {
+        return None;
+    }
+    let intent = Intent::Interact(rider, "board", car);
+    let (_, token) = encode(t.w, intent)?;
+    selected(&token).then_some(intent)
+}
+
+pub(crate) fn board<'a>(
+    t: &crate::combat::Turn<'_, 'a>,
+    rider: Object,
+    car: Object,
+) -> Option<Intent<'a>> {
+    boarding(t, rider, car, None)
+}
+
+/// Issuance only. A later own-cargo observation confirms boarding.
+pub(crate) fn board_sent(
+    t: &crate::combat::Turn,
+    rider: Object,
+    car: Object,
+    orders: &[String],
+) -> bool {
+    boarding(t, rider, car, Some(orders)).is_some()
+}
+
 // Navigation and final dispatch must agree on which orders can actually
 // consume an actor. An unsupported stance is not a reason to skip a route.
 fn encode<'a>(w: &World, i: Intent<'a>) -> Option<(Channel<'a>, String)> {
@@ -116,6 +186,9 @@ fn encode<'a>(w: &World, i: Intent<'a>) -> Option<(Channel<'a>, String)> {
             let visible = w.targets.get(t.id);
             let allowed = match k {
                 "enter" | "recycle" => own,
+                "board" => {
+                    board_unit(w, u).is_some() && board_unit(w, t).and_then(board_load).is_some()
+                }
                 "guard_target" => ours,
                 "move_target" => ours || visible.is_some(),
                 "garrison" => {

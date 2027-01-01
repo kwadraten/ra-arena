@@ -1062,6 +1062,7 @@ fn a_guard_stop_or_emergency_route_cannot_acknowledge_an_unrelated_crossing() {
         let mut r = Report::default();
         r.claims.push(id);
         let pass = Pass {
+            overlap: None,
             at: 0,
             code: "I".into(),
             owner: "house".into(),

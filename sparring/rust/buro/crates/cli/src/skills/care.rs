@@ -102,7 +102,7 @@ impl Treatment {
 pub(super) struct Service {
     treatment: Treatment,
     until: u32,
-    medic: Option<Actor>,
+    pub(super) medic: Option<Actor>,
     station: Option<Cell>,
 }
 

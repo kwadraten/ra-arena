@@ -493,43 +493,79 @@ impl Plan {
         let ring = ring(at, size);
         let free: Vec<bool> = ring.iter().map(|p| self.open(turn, *p)).collect();
         let n = ring.len();
-        let mouths: Vec<Cell> = (0..n)
+        let mut mouths: Vec<Option<Cell>> = (0..n)
             .filter(|&i| free[i] && !free[(i + n - 1) % n])
-            .map(|i| ring[i])
+            .map(|i| Some(ring[i]))
             .collect();
         if mouths.len() < 2 {
             return 0;
         }
-        let own: BTreeSet<Cell> = cells(at, size).collect();
         let (mut price, mut rooms) = (0, 0);
-        let mut seen = BTreeSet::new();
-        for &mouth in &mouths {
-            if seen.contains(&mouth) {
+        for i in 0..mouths.len() {
+            let Some(mouth) = mouths[i] else {
                 price += 60;
                 continue;
-            }
-            let room = self.room(turn, mouth, &own, 500);
+            };
+            // Only later mouths can ask whether this room reached them.
+            // With none left, eight cells already settle the entire price.
+            let room = self.room(turn, mouth, at, size, 7, &mut mouths[i + 1..]);
             // A nook of any size is a prison when recruits step out into it.
             let used = room.len() >= 8 || self.doors.iter().any(|p| room.contains(p));
             rooms += i32::from(used);
-            seen.extend(room);
         }
         price + (rooms - 1).max(0) * 2400
     }
 
-    /// The open ground connected with `from` once `own` is built.
-    fn room(&self, turn: &Turn, from: Cell, own: &BTreeSet<Cell>, limit: usize) -> BTreeSet<Cell> {
-        let mut room = BTreeSet::from([from]);
-        let mut queue = std::collections::VecDeque::from([from]);
-        while let Some(p) = queue.pop_front() {
-            if room.len() > limit {
-                break;
-            }
+    /// Flood in the original four-way order. The last expansion can add
+    /// four cells, and a later mouth can lie in that last group.
+    fn room(
+        &self,
+        turn: &Turn,
+        from: Cell,
+        at: Cell,
+        size: (i32, i32),
+        limit: usize,
+        later: &mut [Option<Cell>],
+    ) -> Vec<Cell> {
+        const R: i32 = 18;
+        let mut tested = [0u64; (2 * R + 1) as usize];
+        tested[R as usize] = 1 << R;
+        let mut pending = later.iter().flatten().count();
+        let mut ceiling = if pending == 0 { limit } else { 500 };
+        let mut room = Vec::with_capacity(ceiling + 4);
+        room.push(from);
+        let mut head = 0;
+        while head < room.len() && room.len() <= ceiling {
+            let p = room[head];
+            head += 1;
             for &(x, y) in &STEPS[..4] {
                 let q = Cell(p.0 + x, p.1 + y);
-                if !own.contains(&q) && q.d(from) <= 18 * 18 && self.open(turn, q) && room.insert(q)
-                {
-                    queue.push_back(q);
+                if q.d(from) > R * R {
+                    continue;
+                }
+                // Both terrain and the footprint are fixed for this flood.
+                // Mark a blocked cell too so another route need not test it.
+                let row = &mut tested[(q.1 - from.1 + R) as usize];
+                let bit = 1u64 << (q.0 - from.0 + R);
+                if *row & bit != 0 {
+                    continue;
+                }
+                *row |= bit;
+                let occupied = (0..size.0.max(1)).contains(&(q.0 - at.0))
+                    && (0..size.1.max(1)).contains(&(q.1 - at.1));
+                if occupied || !self.open(turn, q) {
+                    continue;
+                }
+                room.push(q);
+                if pending == 0 {
+                    continue;
+                }
+                if let Some(mouth) = later.iter_mut().find(|p| **p == Some(q)) {
+                    *mouth = None;
+                    pending -= 1;
+                    if pending == 0 {
+                        ceiling = limit;
+                    }
                 }
             }
         }
@@ -538,10 +574,9 @@ impl Plan {
 
     /// Whether nobody could leave a barracks that stands here.
     fn walled(&self, turn: &Turn, at: Cell, size: (i32, i32)) -> bool {
-        let own: BTreeSet<Cell> = cells(at, size).collect();
         !steps(at, size)
             .filter(|p| self.open(turn, *p))
-            .any(|p| self.room(turn, p, &own, 30).len() > 30)
+            .any(|p| self.room(turn, p, at, size, 30, &mut []).len() > 30)
     }
 
     /// Single-file gaps jam. Build flush, or leave room for two.
@@ -920,6 +955,54 @@ Foundation=1x1
             let south = plan.haul.at(pad(Cell(40, 35))).unwrap();
             let north = plan.haul.at(pad(Cell(40, 28))).unwrap();
             assert!(south > north + 300, "{south} {north}");
+        });
+    }
+
+    #[test]
+    fn room_keeps_every_neighbor_in_the_final_expansion() {
+        drawn(&|_| false, None, None, |t, plan| {
+            let from = Cell(20, 20);
+            let at = Cell(45, 45);
+            let first = [from, Cell(21, 20), Cell(19, 20), Cell(20, 21), Cell(20, 19)];
+            assert_eq!(plan.room(t, from, at, (1, 1), 1, &mut []), first);
+            // At equality the eastern cell still expands, in queue order.
+            let more = plan.room(t, from, at, (1, 1), 5, &mut []);
+            assert_eq!(&more[..5], &first);
+            assert_eq!(&more[5..], &[Cell(22, 20), Cell(21, 21), Cell(21, 19)]);
+            let mut later = [None, Some(Cell(26, 30)), Some(Cell(26, 10))];
+            let large = plan.room(t, from, at, (1, 1), 7, &mut later);
+            assert_eq!(large.len(), 501);
+            assert_eq!(later, [None, None, Some(Cell(26, 10))]);
+            let quick = plan.room(t, from, at, (1, 1), 7, &mut [Some(Cell(22, 20))]);
+            assert_eq!(quick, more);
+        });
+    }
+
+    #[test]
+    fn room_checks_radius_and_reopens_after_a_different_foundation() {
+        drawn(&|p| p.1 != 20, None, None, |t, plan| {
+            let from = Cell(20, 20);
+            for (at, size, end) in [
+                (Cell(22, 19), (2, 2), 21),
+                (Cell(21, 20), (0, 0), 20),
+                (Cell(22, 19), (2, 1), 38),
+            ] {
+                let room = plan.room(t, from, at, size, 500, &mut []);
+                assert_eq!(room.len(), (end - 1) as usize, "{at:?} {size:?}");
+                assert!((2..=end).all(|x| room.contains(&Cell(x, 20))));
+            }
+        });
+    }
+
+    #[test]
+    fn connected_mouths_charge_only_for_the_extra_opening() {
+        let posts = |p: Cell| p == Cell(20, 19) || p == Cell(20, 21);
+        drawn(&posts, None, None, |t, plan| {
+            assert_eq!(plan.seal(t, Cell(20, 20), (1, 1)), 60);
+        });
+        let wall = |p: Cell| p.0 == 20 && p.1 != 20;
+        drawn(&wall, None, None, |t, plan| {
+            assert_eq!(plan.seal(t, Cell(20, 20), (1, 1)), 2400);
         });
     }
 

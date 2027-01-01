@@ -6,6 +6,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Raids {
     pub count: u32,
+    /// Direct contact this observation, independent of the opening belief.
+    pub(crate) contact: bool,
     last: Option<u32>,
 }
 
@@ -28,14 +30,30 @@ impl Raids {
     }
 
     pub(super) fn observe(&mut self, t: &Turn) {
-        let value = t
+        self.contact = false;
+        let mut value = 0;
+        for e in t
             .intel
             .targets
             .iter()
-            .filter(|e| e.enemy && !e.stats.building && !e.miner && e.danger > 0)
-            .filter(|e| e.center().d(t.w.home) <= NEAR * NEAR)
-            .map(|e| i64::from(e.stats.price.max(0)) * i64::from(e.object.hp.unwrap_or(100)) / 100)
-            .sum();
+            .filter(|e| e.enemy && !e.stats.building && e.danger > 0)
+        {
+            let pos = e.center();
+            let distance = pos.d(t.w.home);
+            if !e.miner && distance <= NEAR * NEAR {
+                value +=
+                    i64::from(e.stats.price.max(0)) * i64::from(e.object.hp.unwrap_or(100)) / 100;
+            }
+            if !self.contact
+                && (distance < 256
+                    || t.w
+                        .bases
+                        .iter()
+                        .any(|o| !TECH.contains(&o.code) && o.pos.d(pos) <= 81))
+            {
+                self.contact = true;
+            }
+        }
         self.note(t.w.frame, value);
     }
 }

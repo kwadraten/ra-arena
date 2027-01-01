@@ -1,4 +1,5 @@
 use super::*;
+mod stolen;
 
 fn trial(ablate: bool, alternative: bool) -> Vec<String> {
     let mut b = Bot {

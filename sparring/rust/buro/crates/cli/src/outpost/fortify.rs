@@ -6,6 +6,10 @@ use crate::{
     fronts::{Assignment, Role as FrontRole},
     params::P,
 };
+mod assault;
+pub(crate) use assault::{Assault, exposure};
+mod pickets;
+pub(crate) use pickets::Pickets;
 
 fn enemy_goal(t: &Turn) -> Cell {
     t.intel
@@ -44,15 +48,8 @@ fn bunker(t: &Turn, code: &str) -> bool {
     t.policy.knobs.on("rush-bunkers") && s.can_occupy && s.occupy_fire && s.capacity >= 3
 }
 
-fn home_defense_count(t: &Turn) -> usize {
-    t.w.bases
-        .iter()
-        .filter(|b| {
-            (t.book.facts(b.code).is_defense || bunker(t, b.code))
-                && b.pos.d(t.w.home) <= 28 * 28
-                && b.hp != Some(0)
-        })
-        .count()
+pub(crate) fn emplacement(t: &Turn, code: &str) -> bool {
+    ground_gun(t, code) || bunker(t, code)
 }
 
 pub(crate) fn ground_gun(t: &Turn, code: &str) -> bool {
@@ -159,24 +156,31 @@ fn rush_target(rush: bool, usual: usize, seen: usize) -> usize {
     if !rush || usual == 0 {
         return usual;
     }
-    usual.max((1 + seen / 8).min(6))
+    usual
+        .max((1 + seen / 8).min(6))
+        .max(if seen >= pickets::CROWD { 3 } else { 0 })
 }
 
 /// Riflemen this close to the core strike within moments.
 const GATE: (i32, usize) = (24, 16);
 
+fn rifle(t: &Turn, e: &crate::strategic::Target) -> bool {
+    e.enemy
+        && e.danger > 0
+        && e.object.hp != Some(0)
+        && !e.stats.air
+        && !e.stats.building
+        && crate::knowledge::BASIC_INFANTRY_CODES.contains(&e.object.code)
+        && e.center().d(t.w.home) <= GATE.0 * GATE.0
+        && t.intel.directive.operation.connected(t.w.home, e.center())
+}
+
 /// Whether a crowd gathers in front of the base. Thirty conscripts once stood
 /// there for two thousand frames, and grew to sixty. The purse held enough for
 /// four more towers. It went to a radar, two commandos and a second refinery,
 /// and three towers were not enough.
-pub(crate) fn gate(t: &Turn) -> bool {
-    let near = t.intel.targets.iter().filter(|e| {
-        e.enemy
-            && e.danger > 0
-            && crate::knowledge::BASIC_INFANTRY_CODES.contains(&e.object.code)
-            && e.center().d(t.w.home) <= GATE.0 * GATE.0
-    });
-    t.policy.knobs.on("rush-wall") && near.count() >= GATE.1
+fn gate(t: &Turn, near: usize) -> bool {
+    t.policy.knobs.on("rush-wall") && near >= GATE.1
 }
 
 /// Guns that a tank cannot simply drive past, in the order they are put up.
@@ -248,7 +252,7 @@ fn bulwark(t: &Turn, m: &Investment) -> Option<(u8, String)> {
 
 /// Request cheap ground defenses and then electric-assault infantry once a
 /// powered defense stands. Returns priorities and catalog codes only.
-pub(crate) fn requests(t: &Turn, m: &Investment, gathering: usize) -> Vec<(u8, String)> {
+pub(crate) fn requests(t: &Turn, m: &Investment, tasks: &Activity) -> Vec<(u8, String)> {
     let w = t.w;
     let knobs = &t.policy.knobs;
     let mut out = Vec::new();
@@ -261,26 +265,41 @@ pub(crate) fn requests(t: &Turn, m: &Investment, gathering: usize) -> Vec<(u8, S
     {
         out.push((240, code.to_owned()));
     }
-    let seen: usize = t.intel.knowledge.enemies.values().map(|p| p.crowd).sum();
-    let rush = battery(t);
+    let guard = tasks.assessment.pickets(t);
+    let rush = guard.rush;
     let frame = if rush {
         0
     } else {
         knobs.get(P::EconomyFortifyFrame).max(0) as u32
     };
-    let target = rush_target(
-        rush,
-        knobs.get(P::EconomyFortifyCount).max(0) as usize,
-        seen,
-    );
     // Guns at home delay the wave that is meant to end the game.
     let foot = w.count(crate::knowledge::BASIC_INFANTRY_CODES);
-    let target = if !rush && foot < gathering { 0 } else { target };
+    let target = if !rush && foot < tasks.gathering(t) {
+        0
+    } else {
+        guard.target
+    };
     let cash = w.cash.unwrap_or(0);
     let built_refs = w.count_codes(t.book.codes_of_kind(Kind::Refinery));
     let built_facts = w.count_codes(t.book.codes_of_kind(Kind::Factory));
-    if w.frame >= frame
-        && home_defense_count(t) < target
+    // A local emergency outside a rush may still use the first available
+    // crew. Keep this choice under the same checks as the battery.
+    let emergency_house = !rush
+        && m.imminent
+        && cash >= 600
+        && guard.houses_missing()
+        && bunker(t, "NABNKR")
+        && pickets::crew(t, tasks)
+        && w.offers
+            .iter()
+            .any(|o| o["kind"] == "produce" && o["type"] == "NABNKR");
+    if emergency_house {
+        out.push((226, "NABNKR".to_owned()));
+    } else if w.frame >= frame
+        && guard.ready < target
+        // Allow one replacement on the threatened flank. Never count
+        // silence as permission to keep building indefinitely.
+        && guard.posts < target + usize::from(guard.alert() && target<6)
         && (rush && built_refs > 0
             || cash >= knobs.get(P::EconomyFortifyCash)
                 && ((built_refs >= 2 && built_facts >= 2) || cash >= 3000))
@@ -304,31 +323,32 @@ pub(crate) fn requests(t: &Turn, m: &Investment, gathering: usize) -> Vec<(u8, S
                 continue;
             }
             let owned = w.bases.iter().filter(|b| b.code == code).count();
-            if owned > 1 && w.count_codes(t.book.codes_of_kind(Kind::Defense)) >= target {
+            if !rush && owned > 1 && w.count_codes(t.book.codes_of_kind(Kind::Defense)) >= target {
                 continue;
             }
-            let novelty = i32::from(owned == 0) * 60;
+            let novelty = i32::from(!guard.alert() && owned == 0) * 60;
             let score = if house {
-                if housed(owned, home_defense_count(t)) {
+                if guard.house(t, tasks, stats.price) {
                     10_000
                 } else {
                     continue;
                 }
             } else {
-                crate::knowledge::fortify_priority(code) + novelty - stats.price / 300
+                let immediate = i32::from(guard.urgent(t, code)) * 100;
+                crate::knowledge::fortify_priority(code) + novelty + immediate - stats.price / 300
             };
             if best.as_ref().is_none_or(|(s, _)| score > *s) {
                 best = Some((score, code.to_owned()));
             }
         }
         if let Some((_, code)) = best
-            && (home_defense_count(t) < 2
-                || rush && gate(t)
+            && (guard.ready < 2
+                || guard.urgent(t, &code)
                 || !crate::economy::specialist::waits(t, 500))
         {
             let danger = w.frame >= frame + 2400;
             out.push((
-                if rush && gate(t) {
+                if guard.urgent(t, &code) {
                     242
                 } else if rush {
                     236
@@ -585,6 +605,8 @@ PrerequisiteTech=GATECH
 6=NAHAND
 7=NALASR
 8=TESLA
+9=NABNKR
+10=NAFLAK
 [InfantryTypes]
 10=SHK
 11=E2
@@ -593,6 +615,25 @@ PrerequisiteTech=GATECH
 Cost=100
 Strength=125
 Primary=Vulcan
+Occupier=yes
+[NABNKR]
+CanBeOccupied=yes
+CanOccupyFire=yes
+MaxNumberOccupants=5
+Cost=500
+Strength=600
+[NAFLAK]
+Cost=1000
+Strength=500
+Primary=AAGun
+[AAGun]
+Damage=30
+Range=12
+ROF=12
+Projectile=AirOnly
+[AirOnly]
+AA=yes
+AG=no
 [ENGINEER]
 Cost=500
 Strength=75
@@ -722,7 +763,7 @@ Primary=Vulcan
                 let out = requests(
                     &turn,
                     &Investment::default(),
-                    crate::combat::Activity::default().gathering(&turn),
+                    &crate::combat::Activity::default(),
                 );
                 assert!(out.contains(&(214, "NALASR".to_owned())), "{out:?}");
                 assert_eq!(
@@ -817,6 +858,9 @@ Primary=Vulcan
     fn sentries_follow_the_seen_crowd_only_during_a_rush() {
         assert_eq!(rush_target(false, 2, 60), 2);
         assert_eq!(rush_target(true, 2, 0), 2);
+        assert_eq!(rush_target(true, 2, 9), 2);
+        assert_eq!(rush_target(true, 2, 10), 3);
+        assert_eq!(rush_target(true, 2, 15), 3);
         assert_eq!(rush_target(true, 2, 30), 4);
         assert_eq!(rush_target(true, 2, 200), 6);
         // A disabled fortification rule stays disabled.
@@ -834,13 +878,262 @@ Primary=Vulcan
         };
         let see = |foes: Value| {
             let mut near = false;
-            run(json!([]), json!([]), foes, |t| near = gate(t));
+            run(json!([]), json!([]), foes, |t| {
+                near = Pickets::read(t).at_gate
+            });
             near
         };
         assert!(see(crowd(16, 26, "E2")));
         assert!(!see(crowd(15, 26, "E2")), "a patrol");
         assert!(!see(crowd(40, 50, "E2")), "still on their way");
         assert!(!see(crowd(40, 26, "ENGINEER")), "they carry no guns");
+    }
+
+    #[test]
+    fn only_visible_armed_riflemen_redirect_a_gun() {
+        let line = |n: i32, code: &str, x: i32| {
+            (0..n).map(|i|
+            json!({"id":format!("f{i}"),"type":code,"category":"infantry","x":x,"y":10,"health":100})
+        ).collect::<Vec<_>>()
+        };
+        for (case, n, code, x, intercept) in [
+            ("probe", 5, "E2", 19, false),
+            ("approach", 6, "E2", 19, true),
+            ("distant", 18, "E2", 39, false),
+            ("unarmed", 12, "ENGINEER", 19, false),
+            ("lost", 0, "E2", 19, false),
+            ("return", 8, "E2", 19, true),
+        ] {
+            run(json!([]), json!([]), json!(line(n, code, x)), |t| {
+                let guard = Pickets::read(t);
+                let wave = Assault::read(t, "NALASR", &guard);
+                assert_eq!(wave.is_some(), intercept, "{case}");
+                assert!(Assault::read(t, "NACNST", &guard).is_none(), "{case}");
+                if let Some(wave) = wave {
+                    let (covered, cost) = wave.coverage(Cell(16, 10), (1, 1));
+                    let (absent, miss) = wave.coverage(Cell(3, 10), (1, 1));
+                    assert_eq!(covered, 91 * n, "{case}");
+                    assert_eq!(absent, 0, "{case}");
+                    assert!(cost < miss && miss < 2400, "{case}: {cost} {miss}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_flank_battery_closer_than_the_yard_still_needs_a_firing_solution() {
+        for x in [20, 23, 34] {
+            let foes=(0..10).map(|i|json!({"id":format!("wave{i}"),"type":"E2","category":"infantry","x":x,"y":10,"health":100})).collect::<Vec<_>>();
+            run(json!([]), json!([]), json!(foes), |t| {
+                let mut v = t.w.view.clone();
+                let bases = v["buildings"].as_array_mut().unwrap();
+                bases.pop();
+                for (i, (x, y)) in [(14, 17), (15, 18), (16, 19)].into_iter().enumerate() {
+                    bases.push(json!({"id":format!("side{i}"),"type":"NALASR","category":"building","x":x,"y":y,"health":100}));
+                }
+                let w = World::read(&v).unwrap();
+                let turn = Turn { w: &w, ..*t };
+                let line = Pickets::read(&turn);
+                assert_eq!((line.posts, line.ready), (3, 0), "wave at {x}");
+                assert!(line.urgent(&turn, "NALASR"));
+                let wave = Assault::read(&turn, "NALASR", &line).unwrap();
+                if x == 34 {
+                    let front = wave.coverage(Cell(11, 10), (1, 1)).1;
+                    let back = wave.coverage(Cell(1, 10), (1, 1)).1;
+                    assert!(front < back && back < 2400, "{front} {back}");
+                }
+                // A gun down the lane reaches the projected column before
+                // the riflemen can shoot the yard, even without a lock now.
+                v["buildings"][1]["y"] = 10.into();
+                let w = World::read(&v).unwrap();
+                assert_eq!(
+                    Pickets::read(&Turn { w: &w, ..*t }).ready,
+                    usize::from(x <= 23)
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_ready_post_meets_the_approach_without_stealing_an_intercept() {
+        use crate::takeover::{Manager, Reserve};
+        for (case, n, x, expected) in [
+            ("no wave", 0, 32, Reserve::Waiting),
+            ("not in range", 16, 29, Reserve::Open),
+            ("direct shot", 16, 19, Reserve::Intercept(Cell(16, 10))),
+            ("lost contact", 0, 32, Reserve::Waiting),
+        ] {
+            let foes = (0..n)
+                .map(|i| {
+                    json!({"id":format!("enemy{i}"),"type":"E2","category":"infantry",
+                "x":x,"y":10,"health":100})
+                })
+                .collect::<Vec<_>>();
+            run(json!([]), json!([]), json!(foes), |t| {
+                let mut v = t.w.view.clone();
+                v["actions"] = json!([{"id":"post","type":"NALASR","category":"defense","kind":"place","x":16,"y":10}]);
+                v["production"] = json!([{"type":"NALASR","category":"defense","state":"ready"}]);
+                let w = World::read(&v).unwrap();
+                let turn = Turn { w: &w, ..*t };
+                let mut a = Activity::default();
+                let mut tips = Vec::new();
+                Manager::default().plan(&turn, &mut a, &mut tips);
+                assert_eq!(a.reserve, expected, "{case}");
+                crate::economy::plan(
+                    &turn,
+                    &Default::default(),
+                    &Default::default(),
+                    Default::default(),
+                    &Default::default(),
+                    &mut a,
+                    &mut tips,
+                );
+                let orders = crate::execute::resolve(&w, tips);
+                if expected == Reserve::Waiting {
+                    assert!(orders.is_empty(), "{case} {orders:?}");
+                } else {
+                    assert_eq!(orders, ["post"], "{case}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_possible_flank_shot_yields_to_the_line_but_a_real_one_or_an_intruder_does_not() {
+        use crate::takeover::{Manager, Reserve};
+        for (case, n, side, at, intercept) in [
+            ("mass", 16, "E2", 0, true),
+            ("scout", 16, "E2", 0, false),
+            ("capture", 16, "ENGINEER", 0, true),
+            ("direct", 16, "E2", 1, true),
+            ("quiet", 0, "E2", 0, true),
+        ] {
+            let mut foes = (0..n)
+                .map(|i| {
+                    json!({"id":format!("v{i}"),"type":"E2","category":"infantry",
+                                "x":if case=="mass" {22} else {26},"y":10,"health":100})
+                })
+                .collect::<Vec<_>>();
+            foes.push(
+                json!({"id":"side","type":side,"category":"infantry","x":at,"y":10,"health":100}),
+            );
+            let site = |id: &str, x| json!({"id":id,"type":"NALASR","category":"defense","kind":"place","x":x,"y":10});
+            run(
+                json!([site("back", 7), site("front", 18)]),
+                json!([]),
+                json!(foes),
+                |t| {
+                    let mut v = t.w.view.clone();
+                    v["production"] =
+                        json!([{"type":"NALASR","category":"defense","state":"ready"}]);
+                    let w = World::read(&v).unwrap();
+                    let turn = Turn { w: &w, ..*t };
+                    let mut a = Activity::default();
+                    let mut tips = Vec::new();
+                    Manager::default().plan(&turn, &mut a, &mut tips);
+                    let front = !intercept || case == "mass";
+                    assert_eq!(
+                        a.reserve,
+                        if intercept {
+                            Reserve::Intercept(Cell(if front { 18 } else { 7 }, 10))
+                        } else {
+                            Reserve::Open
+                        },
+                        "{case}"
+                    );
+                    crate::economy::plan(
+                        &turn,
+                        &Default::default(),
+                        &Default::default(),
+                        Default::default(),
+                        &Default::default(),
+                        &mut a,
+                        &mut tips,
+                    );
+                    assert_eq!(
+                        crate::execute::resolve(&w, tips),
+                        [if front { "front" } else { "back" }],
+                        "{case}"
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_wave_buys_a_real_third_post_even_under_a_different_opening() {
+        let actions = json!([
+            {"id":"house","kind":"produce","type":"NABNKR","category":"defense"},
+            {"id":"sentry","kind":"produce","type":"NALASR","category":"defense"},
+            {"id":"flak","kind":"produce","type":"NAFLAK","category":"defense"}]);
+        let foes = (0..12)
+            .map(|i| {
+                json!({"id":format!("e{i}"),"type":"E2","category":"infantry",
+            "x":20+i%3,"y":10,"health":100})
+            })
+            .collect::<Vec<_>>();
+        run(actions, json!([]), json!(foes), |t| {
+            for (case, crew, online, sentry_at, ready, request) in [
+                ("no crew", 0, true, 15, 2, true),
+                ("manned", 3, true, 15, 3, false),
+                ("power cut", 3, false, 15, 2, true),
+                ("off axis", 3, true, 1, 2, true),
+                ("crew lost", 0, true, 15, 2, true),
+                ("restored", 5, true, 15, 3, false),
+            ] {
+                let mut v = t.w.view.clone();
+                v["buildings"][1]["online"] = json!(online);
+                let bases = v["buildings"].as_array_mut().unwrap();
+                for (id, code, x, y) in [
+                    ("ref", "NAREFN", 9, 10),
+                    ("empty", "NABNKR", 15, 9),
+                    ("gun", "NALASR", sentry_at, 11),
+                    ("aa", "NAFLAK", 11, 8),
+                ] {
+                    bases.push(
+                        json!({"id":id,"type":code,"category":"building","x":x,"y":y,
+                        "health":100, "occupants":if id=="empty" {crew} else {0}}),
+                    );
+                }
+                let w = World::read(&v).unwrap();
+                let turn = Turn { w: &w, ..*t };
+                let a = Activity::default();
+                let report = a.assessment.pickets(&turn);
+                assert_eq!(report.ready, ready, "{case}");
+                assert_eq!(report.urgent(&turn, "NALASR"), request, "{case}");
+                assert!(!report.urgent(&turn, "NAFLAK"), "{case}");
+                let req = requests(&turn, &Investment::default(), &a);
+                assert_eq!(
+                    req.iter().any(|(_, c)| c == "NALASR"),
+                    request,
+                    "{case} {req:?}"
+                );
+                assert!(!req.iter().any(|(_, c)| c == "NABNKR"), "{case} {req:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_remote_reserved_or_missing_crew_cannot_promise_a_new_bunker() {
+        for (case, count, x, available) in [
+            ("near", 3, 11, true),
+            ("thin", 2, 11, false),
+            ("away", 5, 40, false),
+            ("back", 4, 12, true),
+        ] {
+            let crew = (0..count)
+                .map(|i| {
+                    json!({"id":format!("u{i}"),"type":"E2","category":"infantry",
+                "x":x,"y":10+i,"health":100,"capabilities":["garrison"]})
+                })
+                .collect::<Vec<_>>();
+            run(json!([]), json!(crew), json!([]), |t| {
+                let mut tasks = Activity::default();
+                assert_eq!(pickets::crew(t, &tasks), available, "{case}");
+                tasks.occupied.extend(t.ids.units.keys().copied());
+                assert!(!pickets::crew(t, &tasks), "{case}");
+            });
+        }
     }
 
     #[test]

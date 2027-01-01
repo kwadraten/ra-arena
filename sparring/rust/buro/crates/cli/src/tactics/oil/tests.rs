@@ -85,8 +85,13 @@ impl Scene {
             policy,
         };
         let (mut plan, mut a) = (vec![], Activity::default());
-        self.state
-            .plan(&t, &mut a, &BTreeMap::new(), &mut plan, self.lift);
+        self.state.plan(
+            &t,
+            &mut a,
+            &BTreeMap::new(),
+            &mut plan,
+            self.lift.map(crate::airsea::outing::OilLift::single),
+        );
         let sent = resolve(&w, plan);
         self.state.submitted(&t, &sent, &dispatched(&t, &sent));
         (sent, a)
@@ -490,7 +495,12 @@ fn soviet_hiring_uses_the_claim_through_production_without_a_port_or_oil_page() 
         };
         let mut tasks = Activity::default();
         let mut plan = vec![];
-        Tactics::default().plan_income(&t, &mut tasks, &mut plan, lift);
+        Tactics::default().plan_income(
+            &t,
+            &mut tasks,
+            &mut plan,
+            lift.map(crate::airsea::outing::OilLift::single),
+        );
         assert_eq!(tasks.assessment.oil_jobs, job, "{case}");
         crate::economy::plan(
             &t,

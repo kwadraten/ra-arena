@@ -10,13 +10,12 @@ mod district;
 /// This is a time to review cover, never evidence of a ship or a target.
 pub(super) fn naval_deadline(w: &World, b: &Book) -> Option<u32> {
     use crate::knowledge::{Country, DECK_CODES, SEA_CAPITAL_CODES, yard_links_for};
-    let allies = list(w.view, "allies");
     list(w.view, "players")
         .iter()
         .filter_map(|p| {
             let country = Country::rival(p)?;
             let side = country.faction()?;
-            if allies.iter().any(|a| a == text(p, "name")) {
+            if ally_owners(w.view).any(|a| a == text(p, "name")) {
                 return None;
             }
             let y = yard_links_for(side);

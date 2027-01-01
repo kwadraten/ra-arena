@@ -422,15 +422,33 @@ fn the_simulator_uses_the_same_cut_off_as_the_relief_estimate() {
 }
 
 #[test]
-fn a_low_column_cap_cannot_override_admission_or_cancel_defence() {
-    for (cap, minimum, allowed) in [
-        ("operations.gate_max=1", "operations.minimum_units=0", false),
-        ("operations.gate_max=2", "operations.minimum_units=8", false),
-        ("operations.gate_max=2", "operations.minimum_units=7", true),
+fn a_small_column_cannot_override_admission_or_cancel_defence() {
+    // The public parser rejects a cap below two or below the field
+    // minimum. Exercise both ways of asking for a two-unit column with
+    // valid settings. Scaling the column never scales its admission test.
+    for (cap, minimum, scale, allowed) in [
+        (
+            "operations.gate_max=2",
+            "operations.minimum_units=0",
+            "operations.requirement_pct=100",
+            true,
+        ),
+        (
+            "operations.gate_max=8",
+            "operations.minimum_units=8",
+            "operations.requirement_pct=25",
+            false,
+        ),
+        (
+            "operations.gate_max=8",
+            "operations.minimum_units=7",
+            "operations.requirement_pct=25",
+            true,
+        ),
     ] {
         let mut bench = Bench {
             allow: true,
-            opt: vec!["--tune", cap, "--tune", minimum],
+            opt: vec!["--tune", cap, "--tune", minimum, "--tune", scale],
             ..Default::default()
         };
         let op = bench.step(&mut board(false), &scenario(7, 3)).op;
@@ -451,7 +469,9 @@ fn the_field_minimum_reopens_when_local_strength_recovers() {
         allow: true,
         opt: vec![
             "--tune",
-            "operations.gate_max=2",
+            "operations.gate_max=8",
+            "--tune",
+            "operations.requirement_pct=25",
             "--tune",
             "operations.minimum_units=8",
         ],

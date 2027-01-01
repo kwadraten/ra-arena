@@ -38,7 +38,7 @@ impl Times {
 }
 
 pub(super) enum Pick {
-    Go(ride::Ride),
+    Go(Box<ride::Ride>),
     Wait {
         rider: Actor,
         order: Option<&'static str>,
@@ -89,6 +89,7 @@ fn garage<'a>(t: &Turn<'_, 'a>, prod: &Production, code: &'static str) -> Option
         || s.air
         || s.speed <= 0
         || s.seats == 0
+        || s.fortress()
         || (busy && w.cash.unwrap_or(0) <= 0 && wait > 0)
     {
         return None;
@@ -112,17 +113,12 @@ fn garage<'a>(t: &Turn<'_, 'a>, prod: &Production, code: &'static str) -> Option
     })
 }
 
-fn meet(t: &Turn, u: Object, c: &Candidate, speed: i32) -> Cell {
+fn meet(t: &Turn, u: Object, c: &Candidate, speed: i32, board_now: bool) -> Cell {
     let p = u.pos;
     let q = c.vehicle.pos;
-    // The engine takes over an offered boarding action. A nearby carrier
+    // The engine takes over an authorized boarding action. A nearby carrier
     // stays put. Distant carriers and pedestrians can move concurrently.
-    if p.d(q) <= 9
-        || c.car.is_some()
-            && t.w
-                .actions(u)
-                .any(|x| x["kind"] == "board" && x["target"] == c.vehicle.id)
-    {
+    if p.d(q) <= 9 || board_now {
         return q;
     }
     let len = point(p).distance(point(q)).max(1);
@@ -146,17 +142,11 @@ fn compare(
     foot: Option<(i32, bool)>,
 ) -> Option<(Cell, Times)> {
     let f = t.book.profile(u);
-    if !c.s.may_board(&f)
-        || f.speed <= 0
-        || (!u.can("march")
-            && !t
-                .w
-                .actions(u)
-                .any(|x| x["kind"] == "board" && x["target"] == c.vehicle.id))
-    {
+    let board_now = c.car.is_some() && crate::execute::board(t, u, c.vehicle).is_some();
+    if !c.s.may_board(&f) || f.speed <= 0 || !u.can("march") && !board_now {
         return None;
     }
-    let place = meet(t, u, c, f.speed);
+    let place = meet(t, u, c, f.speed, board_now);
     let end = ride::stop(t, p, place);
     let (pick, f1) = nav.travel(t, u, place, f.speed)?;
     let (get, f2) = nav.travel(t, c.vehicle, place, c.s.speed)?;
@@ -303,7 +293,7 @@ pub(super) fn choose(
         };
     }
     if let Some(car) = c.car {
-        Pick::Go(ride::Ride::new(t, car, rider, r.code, p, place))
+        Pick::Go(Box::new(ride::Ride::new(t, car, rider, r.code, p, place)))
     } else {
         Pick::Wait {
             rider,

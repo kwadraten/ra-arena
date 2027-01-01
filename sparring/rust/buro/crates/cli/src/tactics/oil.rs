@@ -127,7 +127,7 @@ fn oil_code(t: &Turn) -> String {
         .unwrap_or_else(|| crate::knowledge::OIL_DEFAULT.to_owned())
 }
 
-fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
+fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool, reclaim: bool) -> Option<Lot> {
     let w = t.w;
     let home = w.home;
     let distance = home.d(site).isqrt();
@@ -138,38 +138,24 @@ fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
     let max_dist = if t.policy.megawealth() { 128 } else { 96 };
     if !t.map.in_playfield(site)
         || distance > max_dist
-        || !visible && t.map.visible(site)
+        || !reclaim && !visible && t.map.visible(site)
         || w.bases.iter().any(|b| b.pos == site)
-        || w.targets
-            .values()
-            .any(|e| e.pos == site && e.category == "building" && w.enemy(e.id))
+        || w.targets.values().any(|e| {
+            e.pos == site
+                && e.category == "building"
+                && w.enemy(e.id)
+                && !(reclaim && t.book.kind(e.code) == Kind::Oil)
+        })
         || t.intel
             .knowledge
             .contacts
             .iter()
-            .any(|c| c.fixed && c.cell == site)
+            .any(|c| c.fixed && c.cell == site && !(reclaim && t.book.kind(&c.code) == Kind::Oil))
         || danger(t, site, &engineer)
     {
         return None;
     }
-    let controlled = t
-        .intel
-        .directive
-        .operation
-        .ownership(site)
-        .is_some_and(|(ours, _)| ours);
-    let nearest = t
-        .map
-        .atlas
-        .starts
-        .iter()
-        .copied()
-        .filter(|s| s.d(home) > 144)
-        .map(|s| s.d(site).isqrt())
-        .min();
-    if !controlled && distance > 25 && nearest.is_some_and(|them| them + 6 < distance) {
-        return None;
-    }
+    let controlled = crate::airsea::outing::oil_race(t, site)?;
     let b = t.book.get(&oil_code(t), "building", 0, None);
     let mut net = revenue(b, engineer, distance, grant && visible);
     // Do not budget the startup grant until the neutral owner is visible.
@@ -200,6 +186,12 @@ fn hire_site(
             let s = book.get(e.code, "building", 0, None);
             s.capturable && s.frequency > 0 && s.income > 0
         })
+}
+
+impl Tactics {
+    pub(crate) fn commitments(&self, booked: &mut BTreeSet<Actor>) {
+        booked.extend(self.oil.running.keys().chain(self.missions.keys()).copied());
+    }
 }
 
 impl Claims {
@@ -259,7 +251,7 @@ impl Claims {
         a: &mut Activity,
         missions: &BTreeMap<Actor, Mission>,
         out: &mut Plan<'a>,
-        lift: Option<Cell>,
+        lift: Option<crate::airsea::outing::OilLift>,
     ) -> u32 {
         let w = t.w;
         if !active(t) {
@@ -267,9 +259,12 @@ impl Claims {
         }
         let local = home_oil_opening(t);
         let wealth = t.policy.megawealth();
-        // Only a pilot actually waiting at the pier can fund one survey.
+        // Only a pilot actually waiting at the pier can fund a survey.
         // The page gives a destination, never an owner or a capture order.
-        let survey = lift.filter(|site| wealth && t.map.atlas.islets.contains(site));
+        let survey = lift.map_or([None, None], |r| {
+            [Some(r.goal), r.adjacent]
+                .map(|p| p.filter(|site| wealth && t.map.atlas.islets.contains(site)))
+        });
         let mut sites: Vec<Cell> = t
             .map
             .atlas
@@ -302,7 +297,7 @@ impl Claims {
                 }
             }
         } else if t.policy.maritime() {
-            sites.extend(survey);
+            sites.extend(survey.into_iter().flatten());
             if wealth || t.map.has_observed_terrain(w.home) {
                 for e in w.targets.values() {
                     if !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil {
@@ -353,7 +348,7 @@ impl Claims {
             return captured;
         };
         let mut hireable = BTreeSet::new();
-        let mut passage = false;
+        let mut passage = 0;
         let mut lots = Vec::new();
         for site in sites.into_iter().take(32) {
             if w.bases
@@ -371,7 +366,10 @@ impl Claims {
             {
                 continue;
             }
-            if let Some(lot) = prospect(t, site, stats, !self.spent.contains(&site)) {
+            // Only the pilot's current vacancy can sponsor a hostile site.
+            // Its startup grant has already been spent.
+            let reclaim = survey.contains(&Some(site)) && crate::airsea::outing::reclaim(t, site);
+            if let Some(lot) = prospect(t, site, stats, !self.spent.contains(&site), reclaim) {
                 let path = t.map.has_terrain() || t.map.has_observed_terrain(w.home);
                 let live = wealth
                     && !self.confirmed.contains_key(&site)
@@ -381,8 +379,8 @@ impl Claims {
                         site,
                         path && t.map.walk(lot.door) && t.map.land_reachable(lot.door),
                     );
-                if survey == Some(site) && !self.confirmed.contains_key(&site) && !live {
-                    passage = true;
+                if survey.contains(&Some(site)) && !self.confirmed.contains_key(&site) && !live {
+                    passage += 1;
                     // Only the pilot can move the hired rider to this island.
                     continue;
                 }
@@ -401,7 +399,7 @@ impl Claims {
         }
         self.running
             .retain(|_, j| lots.iter().any(|l| l.site == j.site));
-        if lots.is_empty() && !passage {
+        if lots.is_empty() && passage == 0 {
             self.escort = Default::default();
             return captured;
         }
@@ -410,10 +408,10 @@ impl Claims {
         // Count the jobs a new hire could actually reach. A pilot can ask
         // for one more man for the current trip, even without a working port.
         let jobs = if wealth {
-            hireable.len().max(usize::from(passage))
+            hireable.len().max(passage)
         } else if island {
             lots.iter()
-                .filter(|l| l.on_home(t) || Some(l.site) == lift)
+                .filter(|l| l.on_home(t) || Some(l.site) == lift.map(|r| r.goal))
                 .count()
         } else {
             lots.len()

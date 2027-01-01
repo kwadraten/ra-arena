@@ -14,6 +14,75 @@ use crate::{
 use std::collections::BTreeSet;
 const HOME: Cell = Cell(5, 19);
 const TARGET: Cell = Cell(91, 19);
+
+#[test]
+fn armed_fortresses_remain_main_line_members_even_after_boarding() {
+    let book = compile(
+        r#"
+[VehicleTypes]
+1=BFRT
+2=BUS
+[InfantryTypes]
+1=GGI
+[BFRT]
+OpenTopped=yes
+Passengers=5
+SizeLimit=2
+Speed=4
+OmniCrusher=yes
+Armor=heavy
+Strength=600
+Cost=2000
+Primary=Gun
+[BUS]
+Passengers=5
+SizeLimit=2
+Speed=8
+Armor=heavy
+Strength=250
+Primary=Gun
+[GGI]
+Strength=100
+Size=1
+Primary=Gun
+[Gun]
+Damage=20
+ROF=16
+Range=6
+"#,
+    );
+    let mut v = base();
+    v["units"] = json!([unit(0, "BFRT", 7, 20), unit(1, "BUS", 7, 21)]);
+    let w = World::read(&v).unwrap();
+    let map = Geography::default();
+    let ids = Registry::default().advance(&w, &book);
+    let intel = Intel::read(&w, &book, Default::default());
+    let t = Turn {
+        w: &w,
+        map: &map,
+        ids: &ids,
+        book: &book,
+        intel: &intel,
+        policy: Default::default(),
+    };
+    let fort = t.ids.id(w.units[0]);
+    let bus = t.ids.id(w.units[1]);
+    let mut a = Activity::default();
+    let line = |a: &Activity| {
+        Member::ground(&t, a)
+            .filter(Member::core)
+            .map(|m| m.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(line(&a), [fort]);
+    a.riders.insert(fort, "GGI".into());
+    a.mounted.insert(fort);
+    a.riders.insert(bus, "ENGINEER".into());
+    assert!(a.passenger_duty(bus) && !a.passenger_duty(fort));
+    assert_eq!(line(&a), [fort]);
+    a.occupied.insert(fort);
+    assert!(line(&a).is_empty());
+}
 pub(super) fn unit(i: usize, code: &str, x: i32, y: i32) -> Value {
     json!({"id":format!("u{i}"),"type":code,"category":if matches!(code,"DOG"|"E2"){"infantry"}else{"vehicle"},"x":x,"y":y,"health":100,"capabilities":["march","guard","attack_march"]})
 }

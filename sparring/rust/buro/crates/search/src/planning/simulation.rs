@@ -18,6 +18,11 @@ mod status;
 #[cfg(test)]
 mod tests;
 
+/// At most one approach shot per actor. Keep the allocation with the scene,
+/// outside the simulated state copied for each continuation.
+#[derive(Default)]
+pub(super) struct Approaches(Vec<Volley>);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Events {
     pub kites: usize,
@@ -307,12 +312,27 @@ impl Sim {
                 };
                 let link = i64::from(self.occupied[j]) * 1500;
                 let priority = i64::from(target.threat) + 100 + i64::from(target.value) / 12 + link;
-                let approach = if d > sq(range) {
-                    d.isqrt() - i64::from(range)
+                // Only a strict improvement wins. Before paying for division,
+                // reject even a perfect approach that would at best tie.
+                let gross = priority * i64::from(damage);
+                let hp = i64::from(health);
+                if highest >= 0 && gross < (highest + 1) * hp {
+                    continue;
+                }
+                let gain = gross / hp;
+                if d > sq(range) {
+                    // A lead of k is exhausted at floor(sqrt(d)) >= range + 3k.
+                    // A first candidate has no incumbent and may score below zero.
+                    if best.is_some() {
+                        let cutoff = i64::from(range) + 3 * (gain - highest);
+                        if d >= cutoff * cutoff {
+                            continue;
+                        }
+                    }
+                    gain - (d.isqrt() - i64::from(range)) / 3
                 } else {
-                    0
-                };
-                priority * i64::from(damage) / i64::from(health) - approach / 3
+                    gain
+                }
             } else {
                 -d
             };
@@ -441,7 +461,11 @@ impl Sim {
             self.pieces[i].order = order;
         }
     }
-    pub fn step(&mut self, e: &Evidence, model: Reply, tick: usize) {
+    #[cfg(test)]
+    fn step(&mut self, e: &Evidence, model: Reply, tick: usize) {
+        self.step_with(e, model, tick, &mut Approaches::default());
+    }
+    pub fn step_with(&mut self, e: &Evidence, model: Reply, tick: usize, scratch: &mut Approaches) {
         let now = tick as i32 * STEP;
         let mut loss = [0i32; MAX_ACTORS];
         let mut next = [Point::default(); MAX_ACTORS];
@@ -457,7 +481,8 @@ impl Sim {
         let mut erased = 0;
         let frozen = self.conditions(e, model, now, &mut loss, &mut erased);
         let untouchable = self.warped | self.aloft;
-        let mut entering = Vec::new();
+        let entering = &mut scratch.0;
+        entering.clear();
         for i in 0..e.n {
             let a = e.b.actors[i];
             let p = self.pieces[i];
@@ -643,7 +668,7 @@ impl Sim {
                 e,
                 model,
                 now,
-                &mut entering,
+                entering,
                 &mut next,
                 (&mut loss, &mut attackers),
             );

@@ -125,7 +125,7 @@ impl Commander {
         members.retain(|m| {
             if m.u.category != "vehicle"
                 || m.u.hp.is_none_or(|hp| hp >= 30)
-                || a.riders.contains_key(&m.id)
+                || a.passenger_duty(m.id)
                 || a.occupied.contains(&m.id)
                 || a.psychic.contains_key(&m.id)
                 || t.intel.directive.trade.force.contains(&m.id)

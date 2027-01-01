@@ -15,9 +15,13 @@ fn a_former_or_friendly_shipyard_cannot_issue_a_deadline() {
     let mut v = view(32);
     v["players"] = json!([{"name":"own","country":"Russians","own":true},{"name":"other","country":"Arabs","own":false}]);
     let eta = |v: &Value| naval_deadline(&World::read(v).unwrap(), &b);
-    assert!(eta(&v).is_some());
+    let due = eta(&v).unwrap();
     v["allies"] = json!(["other"]);
     assert_eq!(eta(&v), None);
+    v["allies"] = json!([{"id":"scout","owner":"other"}]);
+    assert_eq!(eta(&v), None);
+    v["allies"] = json!([{"id":"scout","owner":"friend"}]);
+    assert_eq!(eta(&v), Some(due));
     v["allies"] = json!([]);
     v["players"][1]["defeated"] = json!(true);
     assert_eq!(eta(&v), None);

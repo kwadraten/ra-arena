@@ -83,6 +83,13 @@ impl Scene {
         Self::with_vehicle("HTK")
     }
     fn with_vehicle(code: &str) -> Self {
+        let mut s = Self::empty();
+        let mut opening = view(0, "DOG", "", &[]);
+        opening["units"][0]["type"] = json!(code);
+        assert_eq!(s.step(opening, false).0, ["board-eng"]);
+        s
+    }
+    fn empty() -> Self {
         let book = compile(
             r#"
 [General]
@@ -125,15 +132,11 @@ Passengers=5
 SizeLimit=2
 "#,
         );
-        let mut s = Self {
+        Self {
             book,
             reg: Default::default(),
             ride: None,
-        };
-        let mut opening = view(0, "DOG", "", &[]);
-        opening["units"][0]["type"] = json!(code);
-        assert_eq!(s.step(opening, false).0, ["board-eng"]);
-        s
+        }
     }
     fn step(&mut self, v: Value, busy: bool) -> (Vec<String>, Option<String>, Activity) {
         let w = World::read(&v).unwrap();
@@ -169,8 +172,220 @@ SizeLimit=2
             Status::Working => None,
         };
         let orders = resolve(&w, plan);
-        ride.submitted(&t, &orders, &mut a);
+        ride.submitted(
+            &t,
+            &orders,
+            &crate::execute::dispatched(&t, &orders),
+            &mut a,
+        );
         (orders, passenger, a)
+    }
+}
+
+fn direct(i: u32) -> Value {
+    let mut v = view(i, "DOG", "", &[]);
+    v["actions"] = json!([]);
+    v["units"][1]["capabilities"] = json!(["board"]);
+    v
+}
+
+#[test]
+fn an_authorized_board_can_be_the_only_way_to_reach_a_distant_car() {
+    use crate::relay::travel::{Pick, choose};
+    for (capability, offer) in [(true, false), (false, true), (false, false)] {
+        let mut s = Scene::empty();
+        let mut v = direct(1);
+        v["units"][0]["x"] = json!(14);
+        v["units"][0]["capabilities"] = json!(["march"]);
+        if !capability {
+            v["units"][1]["capabilities"] = json!([]);
+        }
+        if offer {
+            add(
+                &mut v,
+                "actions",
+                json!({"kind":"board","id":"take","unit":"eng","target":"van"}),
+            );
+        }
+        let w = World::read(&v).unwrap();
+        let ids = s.reg.advance(&w, &s.book);
+        let mut t = Turn {
+            w: &w,
+            book: &s.book,
+            ids: &ids,
+            intel: &Intel::read(&w, &s.book, Default::default()),
+            map: &Geography::default(),
+            policy: Default::default(),
+        };
+        t.policy.entry = Entry::Ride;
+        let decision = choose(
+            &t,
+            &mut Activity::default(),
+            Cell(23, 10),
+            &Default::default(),
+            &mut Default::default(),
+        );
+        let meeting = match decision {
+            Pick::Go(ride) => Some(ride.meet),
+            _ => None,
+        };
+        assert_eq!(
+            meeting,
+            (capability || offer).then_some(Cell(14, 10)),
+            "capability={capability} offer={offer}"
+        );
+    }
+}
+
+#[test]
+fn direct_board_retries_after_budget_loss_and_confirms_only_from_cargo() {
+    let mut s = Scene::empty();
+    let mut v = view(0, "DOG", "", &[]);
+    v["maxOrdersPerStep"] = json!(0);
+    let (orders, _, a) = s.step(v, false);
+    assert!(orders.is_empty());
+    assert!(!a.events.contains(&"relay_board_sent"));
+    assert!(s.ride.as_ref().unwrap().sent.is_none());
+
+    let mut next = direct(1);
+    next["units"][0]["id"] = json!("v2");
+    next["units"][1]["id"] = json!("e2");
+    let mut other = next["units"][0].clone();
+    other["id"] = json!("other");
+    other["x"] = json!(18);
+    add(&mut next, "units", other);
+    add(
+        &mut next,
+        "actions",
+        json!({"kind":"board","unit":"e2","target":"other","id":"different"}),
+    );
+    let (orders, _, a) = s.step(next, false);
+    assert_eq!(orders, ["r:1:board:e2:v2"]);
+    assert!(a.events.contains(&"relay_board_sent"));
+    assert!(!a.events.contains(&"relay_aboard_inferred"));
+    let mut loaded = view(2, "DOG", "", &["eng"]);
+    loaded["units"][0]["passengers"] = json!(["e2"]);
+    let (orders, _, a) = s.step(loaded, false);
+    assert!(a.events.contains(&"relay_aboard_inferred"));
+    assert_eq!(orders, ["drive"]);
+}
+
+#[test]
+fn direct_board_requires_authority_and_confirmed_room() {
+    for case in [
+        "capability",
+        "unknown",
+        "capacity",
+        "full",
+        "mismatch",
+        "bad-size",
+        "unknown-type",
+        "too-long",
+    ] {
+        let mut v = direct(0);
+        let car = &mut v["units"][0];
+        match case {
+            "unknown" => {
+                car["passengers"] = Value::Null;
+                car["occupants"] = Value::Null;
+            }
+            "capacity" => car["capacity"] = Value::Null,
+            "full" => {
+                car["passengers"] = json!(["a", "b", "c"]);
+                car["occupants"] = json!(3);
+                car["passengerSizeUsed"] = json!(5);
+            }
+            "mismatch" => car["occupants"] = json!(1),
+            "bad-size" => car["passengerSizeUsed"] = json!(-1),
+            "unknown-type" => car["type"] = json!("UNKNOWN"),
+            "too-long" => car["id"] = json!("v".repeat(96)),
+            _ => v["units"][1]["capabilities"] = json!([]),
+        }
+        let (orders, _, a) = Scene::empty().step(v, false);
+        assert!(orders.is_empty(), "{case} {orders:?}");
+        assert!(!a.events.contains(&"relay_board_sent"), "{case}");
+    }
+}
+
+#[test]
+fn a_companion_can_board_without_an_offer_when_its_size_fits() {
+    for (capacity, fits) in [(2, false), (3, true)] {
+        let mut s = Scene::new();
+        let mut v = view(1, "DRON", "APOC", &["eng"]);
+        v["units"][0]["capacity"] = json!(capacity);
+        v["units"][1]["capabilities"] = json!(["board"]);
+        v["actions"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|o| o["kind"] != "board");
+        let (orders, _, a) = s.step(v, false);
+        assert_eq!(a.events.contains(&"relay_guest_sent"), fits);
+        if fits {
+            assert_eq!(orders, ["r:1:board:guest:van"]);
+            let (_, _, a) = s.step(view(2, "DRON", "APOC", &["eng", "guest"]), false);
+            assert!(a.events.contains(&"relay_guest_aboard"));
+        } else {
+            assert_eq!(orders, ["drive"]);
+        }
+    }
+}
+
+#[test]
+fn listed_and_direct_board_share_screening_and_need_exact_current_receipts() {
+    use crate::execute::{board, board_sent};
+    let mut s = Scene::empty();
+    let mut v = view(1, "DOG", "", &[]);
+    v["units"][0]["x"] = json!(20);
+    v["units"][1]["x"] = json!(12);
+    v["units"][1]["capabilities"] = json!(["board", "stop"]);
+    let stale = v.clone();
+    let old = World::read(&stale).unwrap();
+    let w = World::read(&v).unwrap();
+    let ids = s.reg.advance(&w, &s.book);
+    let mut intel = Intel::read(&w, &s.book, Default::default());
+    intel.knowledge.hazards.push(crate::memory::Hazard {
+        center: Cell(20, 10),
+        reach: 4,
+        age: 0,
+        visible: false,
+    });
+    let t = Turn {
+        w: &w,
+        book: &s.book,
+        ids: &ids,
+        intel: &intel,
+        map: &Geography::default(),
+        policy: Default::default(),
+    };
+    let (u, car) = (w.units[1], w.units[0]);
+    let offered = board(&t, u, car).unwrap();
+    assert_eq!(resolve(&w, vec![(246, offered)]), ["board-eng"]);
+    let direct = Intent::Interact(u, "board", car);
+    assert_eq!(resolve(&w, vec![(246, direct)]), ["r:1:board:eng:van"]);
+    for intent in [offered, direct] {
+        let mut plan = vec![(246, intent)];
+        let mut a = Activity::default();
+        crate::watch::screen(&t, &mut a, &mut plan);
+        assert!(plan.is_empty());
+        assert!(a.events.contains(&"ambush_approach_blocked"));
+        let sent = resolve(&w, vec![(246, intent), (247, Intent::Stance(u, "stop"))]);
+        assert!(!board_sent(&t, u, car, &sent));
+    }
+    assert!(board(&t, old.units[1], car).is_none());
+    for other in [u, w.units[2], w.targets["base"], old.units[0]] {
+        assert!(board(&t, u, other).is_none());
+        assert!(resolve(&w, vec![(246, Intent::Interact(u, "board", other))]).is_empty());
+    }
+    for (id, accepted) in [
+        ("board-eng", true),
+        ("board-guest", false),
+        ("r:1:board:eng:van", true),
+        ("r:0:board:eng:van", false),
+        ("r:1:board:guest:van", false),
+        ("r:1:board:eng:other", false),
+        ("r:1:board:eng:van:extra", false),
+    ] {
+        assert_eq!(board_sent(&t, u, car, &[id.to_owned()]), accepted, "{id}");
     }
 }
 

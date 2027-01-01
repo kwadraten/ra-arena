@@ -64,6 +64,25 @@ pub(super) fn lull(t: &Turn) -> bool {
     t.policy.knobs.on("lull-growth") && calm(t)
 }
 
+/// A defended interval after a real visit can pay for a missing factory.
+/// A style estimate is neither proof of a past visit nor of renewed contact.
+pub(super) fn rearm(t: &Turn, m: &Investment, report: &Assessment) -> bool {
+    m.raids.count > 0
+        && !m.raids.contact
+        && m.active > 0
+        && !m.selling
+        && m.recovering().is_none()
+        && !t.policy.maritime()
+        && !t.map.atlas.oil_only
+        && !t.intel.directive.trade.active()
+        && t.policy.knobs.on("industry")
+        && t.w.surplus.is_some_and(|p| p >= 0)
+        && count_kind(t.w, t.book, Kind::Refinery) > 0
+        && count_kind(t.w, t.book, Kind::Factory) == 0
+        && report.pickets(t).established()
+        && lull(t)
+}
+
 /// Whether no body of enemies stands near the base.
 pub(super) fn calm(t: &Turn) -> bool {
     quiet(
