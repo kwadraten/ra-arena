@@ -6,7 +6,7 @@
 
 感谢 NexGen 原作者 [BringMe-The-Horizon](https://github.com/BringMe-The-Horizon/NexGen)（哔哩哔哩 @ [**TokidoSaya_彩**](https://space.bilibili.com/639738333/?spm_id_from=333.788.upinfo.detail.click)）开源决策系统、策略工作簿和计算内核。欢迎观看[作者的 NexGen 介绍视频](https://www.bilibili.com/video/BV1EU2ezhENP)。
 
-同时感谢 shmocz 的 [ra2yrcpp](https://github.com/shmocz/ra2yrcpp) 与 [ra2yrproto](https://github.com/shmocz/ra2yrproto)，以及 RA Arena 与 VERA20K 的贡献者。
+同时感谢 shmocz 的 [ra2yrcpp](https://github.com/shmocz/ra2yrcpp) 与 [ra2yrproto](https://github.com/shmocz/ra2yrproto)，以及 VERA20K 的贡献者。
 
 本移植基于 [NexGen ccf1bc8](https://github.com/BringMe-The-Horizon/NexGen/tree/ccf1bc8709245004c12434c5b4c24e7bb8fd08f5)，于 2027 年 1 月 1 日为 RA Arena 独立修改，按 [GNU GPL v3.0](LICENSE) 分发。第三方组件保留原有许可。移植范围、修改与来源见 [NOTICE](NOTICE.md)。本目录不含游戏素材。
 
