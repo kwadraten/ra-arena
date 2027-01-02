@@ -160,7 +160,9 @@ impl Movement {
         }
         let Some((from, _)) = p.origin else { return };
         let to = (q.x.div_euclid(256), q.y.div_euclid(256));
-        if at_goal(from, to) {
+        // Recon sometimes needs the very last cell for sight. Keep the
+        // receipt even when ordinary movement tolerates stopping adjacent.
+        if from == to {
             return;
         }
         let attempt = || Attempt {
@@ -187,7 +189,7 @@ impl Movement {
         });
     }
     pub fn stalled(&self, u: &Object, to: Pos, f: u32) -> bool {
-        !u.airborne && self.motionless(u, to, f)
+        !u.airborne && crate::nav::dist(at(u), to) > 1 && self.motionless(u, to, f)
     }
     // A stalled ground-maneuver probe and a scout failing to start an
     // acknowledged march use the same receipts and unit identity.
@@ -201,9 +203,6 @@ impl Movement {
                     && f.saturating_sub(e.sent) <= 160
             })
     }
-}
-fn at_goal(a: Pos, b: Pos) -> bool {
-    crate::nav::dist(a, b) <= 1
 }
 
 #[cfg(test)]
@@ -280,9 +279,20 @@ mod tests {
         u.airborne = false;
         assert!(!m.stalled(&u, (37, 52), 100));
         assert!(!m.stalled(&u, (38, 52), 245));
+        // An adjacent destination counts as reached for a regular move,
+        // but a scout requesting exact line of sight needs that last step.
+        for frame in [0, 64, 128] {
+            let mut leg = p(frame);
+            leg.q.x = 39 * 256 + 128;
+            leg.q.y = 55 * 256 + 128;
+            m.receipt(&leg, true);
+        }
+        assert!(m.motionless(&u, (39, 55), 144));
+        assert!(!m.stalled(&u, (39, 55), 144));
         u.coordinates = Some(view::loc((39, 55)));
-        m.observe(&HashMap::from([(17, &u)]), 112);
+        m.observe(&HashMap::from([(17, &u)]), 160);
         u.coordinates = Some(view::loc((40, 55)));
-        assert!(!m.stalled(&u, (38, 52), 128));
+        assert!(!m.stalled(&u, (38, 52), 176));
+        assert!(!m.motionless(&u, (39, 55), 176));
     }
 }

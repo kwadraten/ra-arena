@@ -355,9 +355,12 @@ def build(data, rules_data, art_data, ini, yr):
     }
     tables, digest = assets(yr, mixes, {v[0] for v in keys.values()} - {None})
     cells = {}
+    ramps = []
     cliffs = rules.get("General", {}).get("cliffbackimpassability") == "2"
     for (x, y), (name, sub, z) in keys.items():
         meta = tables.get(name, {}).get(sub)
+        if meta and meta[1]:
+            ramps.append((x, y))
         flags = classify(meta, overlay[y * 512 + x], ids, rules,
                          cliff=cliffs and behind_cliff(keys, x, y, z))
         cells[x, y] = (occupied_mask(flags, (x, y), blocked, gates, valid), z)
@@ -370,5 +373,6 @@ def build(data, rules_data, art_data, ini, yr):
         "art_sha256": sha256(art_data).hexdigest(),
         "tiles_sha256": digest,
         "z_model": "IsoMapPack5.ground",
+        "ramps": sorted(ramps),
         "rows": compress(cells),
     }
