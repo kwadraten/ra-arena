@@ -70,6 +70,7 @@ pub(crate) struct Assessment {
     shore: std::cell::OnceCell<harbour::Shore>,
     /// Walkable claims and the current pilot's request, before any bids.
     pub(crate) oil_jobs: usize,
+    pub(crate) home_oil: std::cell::OnceCell<Option<Cell>>,
     /// Acquired sites available for production or placement this turn.
     pub(crate) acquired: Vec<Cell>,
     bids: std::cell::OnceCell<Option<nominations::Procurement>>,
@@ -1805,6 +1806,27 @@ pub fn plan<'a>(
                 unlock
             } else {
                 !book.has_role(&r.code, Role::Miner)
+            }
+        });
+    } else if refs > 0
+        && let Some(stock) = market.controlled_ore
+    {
+        // Opening scripts, production floors and surplus bids share one
+        // stock. A separately costed expansion can fund its own first mill.
+        let expansion = market.field_depot().is_some()
+            || market.depot_goal.is_some()
+            || tasks.extension.prefer_chain && market.extension_gain > 0;
+        let pending = refinery.iter().any(|code| production.requested(code));
+        requests.retain(|r| {
+            if book.kind(&r.code) == Kind::Refinery {
+                let price = production.quote(turn, &r.code, "building").unwrap_or(2000);
+                !pending && (expansion || stock >= (refs as i64 + 1) * i64::from(price.max(1)))
+            } else if miners > 0 && book.has_role(&r.code, Role::Miner) && !book.mine_host(&r.code)
+            {
+                let price = production.quote(turn, &r.code, "vehicle").unwrap_or(1400);
+                stock >= (miners as i64 + 1) * i64::from(price.max(1))
+            } else {
+                true
             }
         });
     }

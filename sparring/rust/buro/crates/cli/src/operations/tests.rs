@@ -456,7 +456,7 @@ fn outmatched_column_takes_near_mine_and_never_enters_unready_blockade() {
         row.op.diagnostic()
     );
     assert_eq!(row.op.sector, Some(SITE));
-    assert!(row.roles.contains(&Role::Patrol));
+    assert!(row.roles.contains(&Role::Guard));
     assert!(
         !row.roles
             .iter()

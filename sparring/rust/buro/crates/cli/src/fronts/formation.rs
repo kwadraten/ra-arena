@@ -2,6 +2,7 @@
 //! Slots are intents only. Buildings and refinery/factory exits remain clear.
 use super::*;
 use std::collections::BTreeSet;
+mod quiet;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Column(Role, Cell, usize, Option<u32>, Option<Detachment>);
@@ -60,7 +61,7 @@ pub(super) fn ahead(t: &Turn, a: &Activity, routes: &BTreeMap<Actor, Route>) -> 
     let mut columns = BTreeMap::<Column, Vec<_>>::new();
     for (&id, &o) in &a.assignments {
         if o.rear_step
-            && matches!(o.role, Role::Blockade | Role::Patrol)
+            && matches!(o.role, Role::Blockade | Role::Guard)
             && !o.bypass
             && !o.hard_trade
             && !a.occupied.contains(&id)
@@ -254,7 +255,7 @@ fn incumbent(
 ) -> Option<(Cell, usize)> {
     if !matches!(
         job.role,
-        Role::Rally | Role::Patrol | Role::Blockade | Role::Cover
+        Role::Rally | Role::Guard | Role::Blockade | Role::Cover
     ) || job.escort()
         || m.u.hp.is_some_and(|x| x < 55)
     {
@@ -309,7 +310,7 @@ pub(super) fn place(
                 || o.group.is_some() && o.role == Role::Intercept
                 || matches!(
                     o.role,
-                    Role::Rally | Role::Cover | Role::Blockade | Role::Patrol | Role::Withdraw
+                    Role::Rally | Role::Cover | Role::Blockade | Role::Guard | Role::Withdraw
                 ))
             && m.u.pos.d(o.goal) < 32 * 32
         {
@@ -362,13 +363,27 @@ pub(super) fn place(
         };
         let direction = axis(center, towards);
         let toward_height = t.map.elevation(towards).map(i32::from).unwrap_or(0);
-        let keep = t.intel.directive.operation.required > 0
-            && t.policy.knobs.on("steady-posts")
+        let safe = t.policy.knobs.on("steady-posts")
             && !t
                 .intel
                 .targets
                 .iter()
                 .any(|e| e.enemy && e.danger > 0 && e.center().d(center) < 16 * 16);
+        let keep = safe && t.intel.directive.operation.required > 0;
+        if safe
+            && !line
+            && matches!(role, Role::Guard | Role::Rally | Role::Cover)
+            && t.policy.knobs.on("quiet-ranks")
+            && (3..=128 - assigned).contains(&group.len())
+            && c.stats.threats == 0
+            && !t.intel.directive.operation.recall
+            && t.intel.directive.operation.rush_defense.is_none()
+        {
+            assigned += quiet::settle(c, t, &group, orders, &mut taken, direction);
+            if group.iter().all(|m| orders[&m.id].station.is_some()) {
+                continue;
+            }
+        }
         let width = if line {
             6
         } else {
@@ -392,6 +407,9 @@ pub(super) fn place(
                 .take_while(|m| row(m) == rank)
                 .count();
             for (j, m) in group[start..start + count].iter().enumerate() {
+                if orders[&m.id].station.is_some() {
+                    continue;
+                }
                 if assigned >= 128 {
                     return;
                 }

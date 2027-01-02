@@ -340,7 +340,7 @@ impl Investment {
                 "expectedNet":self.convoy.assessment.margin,"required":self.convoy.assessment.safety,"local":self.convoy.support,
                 "free":self.convoy.committed,"capital":self.convoy.capital},
             "routeLegs":r.legs,"routeStatus":r.route_status,
-            "focusStock":local,"mobile":self.transfer.is_some(),"race":self.race.diagnostic(),
+            "focusStock":local,"controlledOre":self.controlled_ore,"mobile":self.transfer.is_some(),"race":self.race.diagnostic(),
             "productionHub":self.hub.map(|p|[p.0,p.1]),"depotGoal":self.depot_goal.map(|p|[p.0,p.1]),
             "allocation":self.dispatch.iter().map(|(p,n)|(p.0,p.1,n)).collect::<Vec<_>>(),
             "unloadSlots":self.ports,

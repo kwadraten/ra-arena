@@ -2,7 +2,7 @@ use super::*;
 
 fn journey(origin: Cell, points: &[Cell]) -> Journey {
     Journey {
-        mission: Assignment::new(Role::Patrol, Cell(50, 50), 0, 0),
+        mission: Assignment::new(Role::Guard, Cell(50, 50), 0, 0),
         assigned: Cell(50, 50),
         attack: false,
         points: points.to_vec(),

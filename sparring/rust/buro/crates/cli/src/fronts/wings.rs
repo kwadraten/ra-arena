@@ -284,11 +284,7 @@ pub(super) fn divide<'a>(
                 r.1 < n
                     && matches!(
                         r.0,
-                        Role::Blockade
-                            | Role::Advance
-                            | Role::Patrol
-                            | Role::Rally
-                            | Role::Withdraw
+                        Role::Blockade | Role::Advance | Role::Guard | Role::Rally | Role::Withdraw
                     )
             })
             .map(|r| r.1)
@@ -358,9 +354,9 @@ fn committed(a: &Activity) -> usize {
 }
 
 impl Commander {
-    /// A funded sector patrol may harass one worker in its own area while
-    /// the column attacks. Keep the patrol's route, roster and pursuit leash.
-    pub(super) fn patrol_focus(
+    /// A funded sector guard may harass one worker in its own area while
+    /// the column attacks. Keep the guard's route, roster and pursuit leash.
+    pub(super) fn guard_focus(
         &self,
         t: &Turn,
         a: &Activity,
@@ -523,7 +519,7 @@ impl Commander {
             core,
             if wide { self.network.lanes.len() } else { 1 },
         );
-        let routes = self.posts(t, a, objective, home, hubs, lanes);
+        let routes = self.posts(t, a, objective, home, lanes);
         // Fast armor should not stop at a median occupied by slow foot units.
         // Foot soldiers are useful along the approach to a mine or producer.
         let cleanup = self.cleared(t, objective, alert);
@@ -543,16 +539,16 @@ impl Commander {
                 let (role, p) = if foot % 4 == 0 {
                     (
                         if t.policy.knobs.on("squads") {
-                            Role::Patrol
+                            Role::Guard
                         } else {
                             Role::Cover
                         },
                         home,
                     )
                 } else if let Some(k) = a.bridgehead.filter(|p| p.d(m.u.pos) < 900) {
-                    (Role::Patrol, k)
+                    (Role::Guard, k)
                 } else {
-                    (Role::Patrol, routes[lane].1)
+                    (Role::Guard, routes[lane].guard)
                 };
                 a.assignments
                     .insert(m.id, Assignment::new(role, p, foot / lanes, lane));
@@ -786,19 +782,19 @@ impl Commander {
                 } else if unit.attack {
                     (Role::Advance, objective)
                 } else if pressure {
-                    (Role::Blockade, routes[lane].0)
+                    (Role::Blockade, routes[lane].blockade)
                 } else if let Some(anchor) = a.bridgehead.filter(|p| p.d(w.home) > 196)
                     && (column < 2 || core < 3)
                     && m.core()
                 {
-                    (Role::Patrol, anchor)
+                    (Role::Guard, anchor)
                 } else if hubs.len() > 1 || long && (lane > 0 || column >= 2 && core >= 3) {
-                    (Role::Patrol, routes[lane].1)
+                    (Role::Guard, routes[lane].guard)
                 } else {
                     (Role::Rally, home)
                 };
                 let mut order = Assignment::new(role, goal, column, lane);
-                if matches!(role, Role::Blockade | Role::Patrol | Role::Advance) && !exhausted {
+                if matches!(role, Role::Blockade | Role::Guard | Role::Advance) && !exhausted {
                     let danger = nearby_value(t, m.u.pos).0;
                     let help = groups
                         .iter()
@@ -815,7 +811,7 @@ impl Commander {
                         order.goal = if m.u.pos.d(center) > 144 && center.d(objective) > 144 {
                             center
                         } else {
-                            routes[lane].1
+                            routes[lane].guard
                         };
                         if order.goal.d(m.u.pos) < 100 {
                             order.goal = home

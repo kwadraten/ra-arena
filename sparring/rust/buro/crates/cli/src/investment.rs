@@ -188,6 +188,8 @@ impl MoveCase {
 pub struct Investment {
     pub hub: Option<Cell>,
     pub depot_goal: Option<Cell>,
+    /// Remaining local mineral credits. None means the ground is still unknown.
+    pub(crate) controlled_ore: Option<i64>,
     rebalance: districts::Relocations,
     ports: Vec<usize>,
     traffic: transit::Traffic,
@@ -370,6 +372,7 @@ impl Investment {
         self.ports.clear();
         self.hub = None;
         self.depot_goal = None;
+        self.controlled_ore = None;
         if let Some((start, cell, credit)) = self.sale {
             if w.bases
                 .iter()
@@ -1371,6 +1374,7 @@ impl Investment {
         production: &crate::production::Production,
         nav: &mut crate::navigation::Navigation,
     ) {
+        self.controlled_ore = self.mining_stock(turn);
         if self.recovery.lock.is_none() {
             if self.race.staging && !self.can_stage(turn, tasks) {
                 self.withdraw_relocation(turn.w.frame);

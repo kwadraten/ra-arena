@@ -192,7 +192,7 @@ impl Commander {
             // Nobody on foot catches up with the vehicle. They meet it.
             let walks = expedition::foot(m) && t.policy.knobs.on("vanguard");
             let dest = if walks { meet } else { post };
-            let mut order = Assignment::new(Role::Patrol, dest, i, expedition::ESCORT);
+            let mut order = Assignment::new(Role::Guard, dest, i, expedition::ESCORT);
             order.focus = a.field_escort().and_then(|r| r.focus);
             a.assignments.insert(m.id, order);
         }

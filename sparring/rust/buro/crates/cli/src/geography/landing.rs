@@ -140,6 +140,9 @@ impl Geography {
             }
             let (x, y) = shape;
             let (width, height) = refinery;
+            // Compute once per viable yard, not per refinery offset. Leave
+            // room for a second building after reserving the dock side.
+            let room = std::cell::OnceCell::new();
             for gap in 0..=item.adjacent.min(2) {
                 let (u, v) = (start.0, start.1);
                 let rx = (deposit.0 - 3).clamp(u - width + 1, u + x - 1);
@@ -177,7 +180,11 @@ impl Geography {
                         if !clear || !fits(at, refinery) {
                             continue;
                         }
+                        let slots = room.get_or_init(|| {
+                            self.growth_slots(start, shape, |p| blocked.contains(&p))
+                        });
                         let score = gate.d(deposit) * 2
+                            + (3 - *slots).max(0) * 12
                             + source.d(pos).isqrt() * 4
                             + gap * 2
                             + 100

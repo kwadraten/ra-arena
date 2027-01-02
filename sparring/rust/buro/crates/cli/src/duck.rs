@@ -71,14 +71,16 @@ fn car(t: &Turn, e: &Target) -> bool {
 
 fn nearest(t: &Turn, kind: impl Fn(&Target) -> bool, way: impl Fn(Cell) -> i32) -> Option<i32> {
     (t.intel.targets.iter())
-        .filter(|e| e.enemy && !e.stats.building && kind(e))
+        .filter(|e| e.enemy && e.object.hp != Some(0) && !e.stats.building && kind(e))
         .map(|e| way(e.center()))
         .min()
 }
 
 impl Duck {
     fn enabled(t: &Turn) -> bool {
-        t.policy.knobs.on("yard-duck") && t.policy.redeploy == Some(true)
+        // A legacy view may omit the room flag. Only an explicit current
+        // undeploy offer can authorize the fold, never an inferred action.
+        t.policy.knobs.on("yard-duck") && t.policy.redeploy != Some(false)
     }
 
     pub(crate) fn observe(&mut self, t: &Turn, a: &mut Activity) {
@@ -101,7 +103,9 @@ impl Duck {
                 .get(&b.pos)
                 .filter(|s| s.stage == Stage::Landed)
                 .map(|s| s.since);
-            if alarm(man, near, last, t.w.frame) {
+            if alarm(man, near, last, t.w.frame)
+                && (t.policy.redeploy.is_some() || t.w.actions(*b).any(|q| q["kind"] == "undeploy"))
+            {
                 a.deploying.alarm(b.pos);
             }
         }

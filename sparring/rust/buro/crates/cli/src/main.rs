@@ -292,6 +292,7 @@ impl Bot {
             self.seats.observe(&w, &self.book, &mut self.map, &known);
         }
         self.registry.disable_motion = !self.policy.knobs.on("motion-track");
+        self.registry.stable_units = self.policy.knobs.on("stable-units");
         mark("view");
         let tracks = self.registry.advance(&w, &self.book);
         mark("tracking");
@@ -515,7 +516,7 @@ impl Bot {
         // The normal oil checks still protect a nearby yard capture.
         let home_first = self.policy.entry == options::Entry::Adaptive
             && self.relay.unstarted()
-            && tactics::home_oil_opening(&turn);
+            && tactics::home_oil_opening(&turn, &tasks).is_some();
         if home_first {
             let lift = self.airsea.oil_lift(&turn, &tasks, &plan);
             self.tactics.plan_income(&turn, &mut tasks, &mut plan, lift);

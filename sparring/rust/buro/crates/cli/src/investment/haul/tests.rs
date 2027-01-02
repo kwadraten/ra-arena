@@ -158,7 +158,7 @@ fn limited_trip(
         a.peril = peril;
         a.assignments.insert(
             guard,
-            crate::fronts::Assignment::new(crate::fronts::Role::Patrol, car.pos, 0, 0),
+            crate::fronts::Assignment::new(crate::fronts::Role::Guard, car.pos, 0, 0),
         );
         let until = i.transfer.as_ref().unwrap().until;
         let mut out = Vec::new();

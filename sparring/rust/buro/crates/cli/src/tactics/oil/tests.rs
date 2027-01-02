@@ -159,6 +159,28 @@ fn wealth_hiring_needs_current_ownership_and_a_land_approach() {
 }
 
 #[test]
+fn plot_live_home_well_survives_a_partial_atlas_and_no_refinery() {
+    let mut s = Scene::default();
+    s.map.atlas.map_hash = "static".into();
+    for (tick, count, x, expected) in [(1, 0, 19, 1), (2, 1, 19, 0), (3, 0, 20, 0)] {
+        let mut v = view(tick, count);
+        v["players"] = json!([{"own":true,"defeated":false},{"own":false,"defeated":false},{"own":false,"defeated":false}]);
+        v["allies"] = json!([]);
+        v["buildings"].as_array_mut().unwrap().truncate(1);
+        v["neutralBuildings"] =
+            json!([{"id":"well","type":"CAOILD","category":"building","x":x,"y":10}]);
+        if count > 0 {
+            v["actions"] = json!([{"id":"take","kind":"capture","unit":"u2_0","target":"well"}]);
+        }
+        let (orders, a) = s.step(v);
+        assert_eq!(a.assessment.oil_jobs, expected, "tick={tick} x={x}");
+        if count > 0 {
+            assert_eq!(orders, ["take"]);
+        }
+    }
+}
+
+#[test]
 fn oil_only_opening_uses_a_visible_local_well_without_a_page() {
     for (case, expected) in [
         ("local", true),

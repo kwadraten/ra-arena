@@ -1,6 +1,128 @@
 use super::*;
 use serde_json::json;
 
+fn arena_registry() -> Registry {
+    Registry {
+        stable_units: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn arena_enables_stable_units_without_an_extension() {
+    let mut bot = crate::Bot::default();
+    let mut v = observation(0, &[(10, 10, 100), (10, 10, 100)], "E2");
+    v["units"][0]["id"] = json!("u1");
+    v["units"][1]["id"] = json!("u2");
+    bot.decide(&v).unwrap();
+    let first = bot.registry.old[0].actor;
+    v["tick"] = json!(1);
+    v["frame"] = json!(16);
+    v["units"].as_array_mut().unwrap().reverse();
+    bot.decide(&v).unwrap();
+    assert_eq!(bot.registry.old[1].actor, first);
+}
+
+#[test]
+fn stable_units_survive_overlap_but_not_replacement_or_missing_observations() {
+    let mut registry = arena_registry();
+    let mut read = |tick: u32, units: &[(&str, i32)]| {
+        let mut v = observation(tick * 16, &vec![(10, 10, 100); units.len()], "E2");
+        for (u, &(id, x)) in v["units"].as_array_mut().unwrap().iter_mut().zip(units) {
+            u["id"] = json!(id);
+            u["x"] = json!(x);
+        }
+        let w = World::read(&v).unwrap();
+        let f = registry.advance(&w, &Book::default());
+        w.units
+            .iter()
+            .map(|&u| {
+                let id = f.id(u);
+                (id, f.previous.contains_key(&id), f.fresh(id))
+            })
+            .collect::<Vec<_>>()
+    };
+    let start = read(0, &[("u1", 10), ("u2", 11)]);
+    let folded = read(1, &[("u2", 10), ("u1", 10)]);
+    assert_eq!(
+        folded,
+        [(start[1].0, true, false), (start[0].0, true, false)]
+    );
+    let replacement = read(2, &[("u1", 11), ("u3", 10)]);
+    assert_eq!(replacement[0].0, start[0].0);
+    assert!(replacement[1].2 && replacement[1].0 != start[1].0);
+    let returned = read(3, &[("u2", 10)]);
+    assert!(returned[0].2 && returned[0].0 != start[1].0);
+    let jumped = read(5, &[("u2", 10)]);
+    assert!(jumped[0].2);
+    assert_eq!(read(6, &[("u2", 11)])[0], (jumped[0].0, true, false));
+}
+
+#[test]
+fn stable_units_require_continuous_ownership_and_type() {
+    let mut registry = arena_registry();
+    for (tick, (code, kind, continued)) in [
+        ("E2", "snapshot", false),
+        ("E2", "interval", true),
+        ("E2", "gap", false),
+        ("E2", "interval", true),
+        ("E1", "interval", false),
+        ("E1", "interval", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut v = observation(tick as u32 * 16, &[(10, 10, 100)], code);
+        v["units"][0]["id"] = json!("u7");
+        v["identityEvents"] = json!([{"kind":kind,"frame":tick.saturating_sub(1)*16}]);
+        let w = World::read(&v).unwrap();
+        let f = registry.advance(&w, &Book::default());
+        assert_eq!(f.retained(f.id(w.units[0])), continued, "step {tick}: {v}");
+    }
+}
+
+#[test]
+fn stable_units_reset_on_an_incomplete_identity_interval_then_recover() {
+    for broken in [
+        json!([]),
+        json!([{"kind":"interval","frame":12}]),
+        json!(null),
+    ] {
+        let mut registry = arena_registry();
+        for (i, events) in [
+            json!([{"kind":"snapshot","frame":0}]),
+            broken.clone(),
+            json!([{"kind":"interval","frame":16}]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut v = observation(i as u32 * 16, &[(10, 10, 100)], "E2");
+            v["units"][0]["id"] = json!("u1");
+            if !events.is_null() {
+                v["identityEvents"] = events;
+            }
+            let w = World::read(&v).unwrap();
+            let f = registry.advance(&w, &Book::default());
+            assert_eq!(f.retained(f.id(w.units[0])), i == 2, "{broken} step {i}");
+        }
+    }
+}
+
+#[test]
+fn stable_units_and_anonymous_peers_do_not_exchange_histories() {
+    for (first, second) in [("u1", "other"), ("other", "u1"), ("u1", "u2")] {
+        let mut registry = arena_registry();
+        for (frame, name) in [(0, first), (16, second)] {
+            let mut v = observation(frame, &[(10, 10, 100)], "HTNK");
+            v["units"][0]["id"] = json!(name);
+            let w = World::read(&v).unwrap();
+            let f = registry.advance(&w, &Book::default());
+            assert!(f.fresh(f.id(w.units[0])), "{first} -> {second}");
+        }
+    }
+}
+
 fn matching(cost: &[Vec<i32>]) -> Option<Vec<Option<usize>>> {
     assignment(cost).map(|pairs| {
         pairs

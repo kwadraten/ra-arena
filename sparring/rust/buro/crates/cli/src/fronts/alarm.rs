@@ -1,4 +1,4 @@
-//! Calls the army home. Patrols, blockades and gathering columns keep their
+//! Calls the army home. Guards, blockades and gathering columns keep their
 //! missions while a handful of tanks takes the yard apart, because the usual
 //! response asks for a few of the nearest units only. Once a body of enemies
 //! has the base within reach, the Lanchester model weighs it against

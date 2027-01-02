@@ -130,7 +130,7 @@ fn raiders(a: &Activity) -> Vec<Actor> {
 }
 
 #[test]
-fn one_patrol_tank_can_disrupt_its_own_sector_during_an_assault() {
+fn one_guard_tank_can_disrupt_its_own_sector_during_an_assault() {
     for case in [
         "open", "alarm", "halt", "spent", "hidden", "hurt", "guard", "left", "owned", "off",
     ] {
@@ -174,7 +174,7 @@ fn one_patrol_tank_can_disrupt_its_own_sector_during_an_assault() {
                 a.assignments
                     .insert(m.id, Detachment::Flank.order(TARGET, 0));
             }
-            let focus = c.patrol_focus(&t, &a, &squad, ORE);
+            let focus = c.guard_focus(&t, &a, &squad, ORE);
             assert_eq!(
                 focus.map(|(_, p)| p),
                 (case == "open").then_some(ORE),
@@ -189,7 +189,7 @@ fn one_patrol_tank_can_disrupt_its_own_sector_during_an_assault() {
                     .collect::<Vec<_>>();
                 assert_eq!(pressure.len(), 1, "{:?}", a.assignments);
                 let o = pressure[0];
-                assert_eq!(o.role, Role::Patrol);
+                assert_eq!(o.role, Role::Guard);
                 assert_eq!(o.lane, expedition::CONTROL);
                 assert!(raiders(&a).is_empty());
                 let e = t.intel.targets[0];

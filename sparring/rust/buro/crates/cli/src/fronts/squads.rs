@@ -79,7 +79,7 @@ fn clusterable(a: Assignment, b: Assignment) -> bool {
 fn strategic(r: Role) -> bool {
     matches!(
         r,
-        Role::Rally | Role::Patrol | Role::Cover | Role::Blockade | Role::Advance
+        Role::Rally | Role::Guard | Role::Cover | Role::Blockade | Role::Advance
     )
 }
 fn fallback(p: Cell) -> Assignment {
@@ -870,7 +870,7 @@ fn regulate(t: &Turn, order: Assignment, group: &[Member], a: &mut Activity) {
                 }
             }
         }
-    } else if (!matches!(order.role, Role::Advance | Role::Blockade | Role::Patrol))
+    } else if (!matches!(order.role, Role::Advance | Role::Blockade | Role::Guard))
         || d < 10
         || line.len() < 3
         || ready * 2 >= line.len()
@@ -896,7 +896,7 @@ fn regulate(t: &Turn, order: Assignment, group: &[Member], a: &mut Activity) {
             let q = t.map.slot(center, step, o.column);
             if t.map.walk(q) && !t.intel.knowledge.avoid(m.u.pos, q) {
                 let p = m.u.pos;
-                o.rear_step = matches!(o.role, Role::Blockade | Role::Patrol)
+                o.rear_step = matches!(o.role, Role::Blockade | Role::Guard)
                     && !o.escort()
                     && o.focus.is_none()
                     && o.station.is_none()

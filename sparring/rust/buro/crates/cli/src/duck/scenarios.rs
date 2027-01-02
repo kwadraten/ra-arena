@@ -23,6 +23,7 @@ struct Trial {
     book: Book,
     reg: Registry,
     yard: Construction,
+    redeploy: Option<bool>,
 }
 
 impl Trial {
@@ -38,6 +39,7 @@ impl Trial {
             book,
             reg: Registry::default(),
             yard: Construction::default(),
+            redeploy: Some(true),
         }
     }
 
@@ -45,7 +47,7 @@ impl Trial {
         let w = World::read(v).unwrap();
         let ids = self.reg.advance(&w, &self.book);
         let policy = Policy {
-            redeploy: Some(true),
+            redeploy: self.redeploy,
             ..Default::default()
         };
         let intel = Intel::read(&w, &self.book, policy);
@@ -100,6 +102,27 @@ fn scene(now: u32, wheels: bool) -> Value {
         v["actions"] = json!([{"id":"up","unit":"a","kind":"undeploy"}]);
     }
     v
+}
+
+#[test]
+fn plot_a_live_engineer_needs_a_current_legal_fold() {
+    for (room, allow) in [(None, true), (Some(false), false), (Some(true), true)] {
+        let mut trial = Trial::new();
+        trial.redeploy = room;
+        for (tick, x, hp, offer, fold) in [
+            (1, 17, 100, true, false),
+            (2, 16, 0, true, false),
+            (3, 16, 100, false, false),
+            (4, 16, 100, true, allow),
+        ] {
+            let mut v = scene(tick * 16, false);
+            v["enemies"][0] = json!({"id":"e","type":"I","category":"infantry","owner":"red","x":x,"y":11,"health":hp});
+            if !offer {
+                v["actions"] = json!([]);
+            }
+            assert_eq!(trial.step(&v) == ["up"], fold, "{room:?} tick {tick}");
+        }
+    }
 }
 
 #[test]

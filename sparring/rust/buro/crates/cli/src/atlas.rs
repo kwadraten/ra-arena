@@ -197,6 +197,9 @@ impl Atlas {
     pub fn authored(&self) -> bool {
         !self.map_hash.is_empty()
     }
+    pub(crate) fn static_fields(&self) -> bool {
+        self.authored() && self.revision == 0 && !self.fields.is_empty()
+    }
     /// Replace the surveyed fields. A change below a fifth of the published
     /// stock keeps the old revision, so cached distances are not rebuilt for
     /// every mined cell.

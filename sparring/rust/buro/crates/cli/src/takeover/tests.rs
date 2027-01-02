@@ -328,6 +328,79 @@ fn an_independent_intercept_and_a_sale_share_the_same_power_supply() {
 }
 
 #[test]
+fn plot_guard_an_exposed_yard_even_with_a_remote_post() {
+    let book = compile_art(
+        "[BuildingTypes]\n4=GACNST\n5=GAPILL\n6=GAPILE\n\
+         [GACNST]\nConstructionYard=yes\nCapturable=yes\nFactory=BuildingType\n\
+         [GAPILE]\nFactory=InfantryType\n\
+         [GAPILL]\nCost=500\nStrength=400\nPrimary=PostGun\nIsBaseDefense=yes\n\
+         [PostGun]\nRange=5.5\nDamage=50\nROF=26\nWarhead=Full\nProjectile=P\n\
+         [InfantryTypes]\n5=ENGINEER\n[ENGINEER]\nCost=500\nStrength=75\nEngineer=yes\n\
+         [Full]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        "[GACNST]\nFoundation=4x4\n[GAPILL]\nFoundation=1x1",
+    );
+    for (case, x, post, cash, expected) in [
+        ("approach", 14, 40, 500, true),
+        ("covered", 14, 9, 500, false),
+        ("remote", 32, 40, 500, false),
+        ("short", 14, 40, 499, false),
+        ("restored", 14, 40, 700, true),
+    ] {
+        let mut v = scene(20);
+        v["economy"]["credits"] = cash.into();
+        v["buildings"] = json!([
+            {"id":"base","category":"building","type":"GACNST","x":3,"y":3,"health":100},
+            {"id":"b","category":"building","type":"GAPILE","x":3,"y":9,"health":100},
+            {"id":"gun","category":"building","type":"GAPILL","x":post,"y":4,"health":100}]);
+        v["enemies"] = json!([{"id":"intruder","category":"infantry","type":"ENGINEER","x":x,"y":4,"owner":"red","health":100}]);
+        v["production"] = json!([]);
+        v["actions"] =
+            json!([{"id":"order","category":"defense","type":"GAPILL","kind":"produce"}]);
+        let w = World::read(&v).unwrap();
+        let policy = crate::options::Policy::default();
+        let ids = Registry::default().advance(&w, &book);
+        let intel = Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            book: &book,
+            intel: &intel,
+            policy,
+            map: &Geography::default(),
+        };
+        assert_eq!(
+            buy(&t, false),
+            expected.then_some("GAPILL"),
+            "{case} x={x} post={post} cash={cash}"
+        );
+        if case == "approach" {
+            // The intruder is eight cells off the wall, outside either
+            // gun's range. Only the second site covers the entry.
+            let mut v = v.clone();
+            v["production"] = json!([{"category":"defense","type":"GAPILL","state":"ready"}]);
+            for limit in [0, 1] {
+                v["maxOrdersPerStep"] = limit.into();
+                v["actions"] = json!([
+                    {"id":"far","kind":"place","category":"defense","type":"GAPILL","x":38,"y":4},
+                    {"id":"door","kind":"place","category":"defense","type":"GAPILL","x":7,"y":4}]);
+                let w = World::read(&v).unwrap();
+                let intel = Intel::read(&w, &book, policy);
+                let t = Turn {
+                    w: &w,
+                    intel: &intel,
+                    ..t
+                };
+                assert_eq!(buy(&t, false), None);
+                let mut plan = Vec::new();
+                Manager::default().plan(&t, &mut Activity::default(), &mut plan);
+                let sent = resolve(&w, plan);
+                assert_eq!(sent == ["door"], limit == 1, "budget {limit} {sent:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_home_gun_covers_a_column_without_giving_up_its_range_advantage() {
     let book = compile_art(
         "[BuildingTypes]\n4=GACNST\n5=NALASR\n6=GAPILL\n7=NAHAND\n\

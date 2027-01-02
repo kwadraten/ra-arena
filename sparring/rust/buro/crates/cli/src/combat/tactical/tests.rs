@@ -595,7 +595,7 @@ fn too_many_detached_chasers_leave_one_shooter_without_weakening_an_in_range_vol
             let mut fighters = [deployment(&t, front), deployment(&t, rear)];
             for o in a.assignments.values_mut() {
                 o.goal = Cell(9, 7);
-                o.role = Role::Patrol;
+                o.role = Role::Guard;
             }
             if case == "separate" {
                 a.assignments.get_mut(&rear).unwrap().group = Some(7);

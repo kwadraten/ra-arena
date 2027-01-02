@@ -13,6 +13,37 @@ fn value(t: &Turn, f: Field) -> i64 {
 }
 
 impl Investment {
+    /// Use the newly allocated territory, not the total value of the map.
+    /// A field in overlapping build radii pays only once. Tiny deposits
+    /// below the clustering threshold cannot fund a new district on their own.
+    pub(super) fn mining_stock(&self, t: &Turn) -> Option<i64> {
+        let map = t.map;
+        if !t.policy.knobs.on("expansion") || t.policy.maritime() || t.book.ore <= 0 {
+            return None;
+        }
+        if map.atlas.fields.is_empty() {
+            return (map.atlas.revision != 0 || map.recent_coverage(t.w.home, t.w.frame) >= 12)
+                .then_some(0);
+        }
+        let op = &t.intel.directive.operation;
+        let mut stock = 0;
+        for &f in &self.reserve.live {
+            if self.safety.unsafe_field(f.pos) || op.ownership(f.pos).is_some_and(|(ours, _)| !ours)
+            {
+                continue;
+            }
+            if t.w.bases.iter().any(|b| {
+                b.pos.d(f.pos) <= 18 * 18
+                    && b.hp != Some(0)
+                    && matches!(t.book.kind(b.code), Kind::ConYard | Kind::Refinery)
+                    && op.connected(b.pos, f.pos)
+            }) {
+                stock += value(t, f);
+            }
+        }
+        Some(stock)
+    }
+
     pub(super) fn districts(&mut self, t: &Turn, fields: &[Field]) {
         let w = t.w;
         if !t.policy.knobs.on("expansion") || !t.map.has_terrain() {
