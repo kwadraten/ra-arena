@@ -621,7 +621,7 @@ orders = [
   { name = "SuspendProduction", status = "conditional", candidate = "hold" },
   { name = "CancelProductionByType", status = "conditional", candidate = "cancel" },
   { name = "SellBuilding", status = "conditional", candidate = "sell" },
-  { name = "ToggleRepair", status = "conditional", candidate = "repair" },
+  { name = "ToggleRepair", status = "conditional", candidate = "repair", alternatives = ["stop_repair"] },
   { name = "UnloadPassengers", status = "conditional", candidate = "unload" },
   { name = "CaptureBuilding", status = "conditional", candidate = "capture", alternatives = ["infiltrate", "engineer_repair"], request = "garrison" },
   { name = "PlantC4", status = "conditional", request = "plant_c4" },

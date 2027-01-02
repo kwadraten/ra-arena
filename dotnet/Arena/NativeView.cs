@@ -606,6 +606,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 staticFire && TargetSight(target));
             bool allowed = BotProtocol.GuardFor(order.Kind) switch
             {
+                CandidateGuard.OwnHouse => vera && sdk == 6,
                 CandidateGuard.Mobile => controllable.ContainsKey(actor),
                 CandidateGuard.FireEnemy => enemyShot,
                 CandidateGuard.MobileSample => controllable.ContainsKey(actor) &&
@@ -932,6 +933,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             {
                 CandidateShape.Product => new(id, o.Kind, Type: o.Type, Category: o.Category),
                 CandidateShape.Placement => new(id, o.Kind, X: o.Arg1, Y: o.Arg2, Type: o.Type, Category: o.Category),
+                CandidateShape.House => new(id, o.Kind),
                 CandidateShape.WorldCell => new(id, o.Kind, X: o.Arg1, Y: o.Arg2),
                 CandidateShape.Object or CandidateShape.WorldTarget => TargetAction(id, o),
                 CandidateShape.Self =>

@@ -167,7 +167,8 @@ VR1 v6 中，可手动开火的本方建筑也可以作为 `attack`、`force_att
 - `unload` 对应 `UnloadPassengers`
 - `deploy` 对应 `DeployMcv` 或 `ToggleInfantryDeploy`
 - `undeploy` 对应 `UndeployBuilding`。主机在 `--version` 声明 `undeploy` 后，控制器写入 `undeploy: true` 才启用候选。候选只针对本席当前允许收起的建筑，提交时复查引擎条件。基地车仍受 `mcvRedeploy` 限制
-- `repair` / `sell` 对应 `ToggleRepair`（只开始维修）/ `SellBuilding`
+- `repair` 和 `stop_repair` 分别开始和停止己方建筑维修。两者都对应 `ToggleRepair`，主机先核对当前维修状态。与 `sell`（`SellBuilding`）等同建筑命令互斥。
+- 仅当房间设置 `allowSurrender: true` 时，存活席位才可收到 `surrender 0 0 0`（VR1 v6，字段用制表符分隔）。该命令仅作用于发送席位，对应引擎的 `Destruct`，按正常败北结算。默认禁用。
 - `produce` 对应 `QueueProduction`
 - `hold` / `resume` 对应 `SuspendProduction` / `QueueProduction`，仅类别队列头允许，且只能恢复手动暂停
 - `cancel` 对应 `CancelProductionByType`（取消一件）

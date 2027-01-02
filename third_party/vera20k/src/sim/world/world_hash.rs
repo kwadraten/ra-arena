@@ -196,6 +196,9 @@ impl Simulation {
                     if self.arena_defense {
                         "arena_defense_v1".hash(h);
                     }
+                    if self.arena_placed_buildings {
+                        "arena_placed_buildings_v1".hash(h);
+                    }
                     self.session.tick().hash(h);
                     frame.hash(h);
                 }),

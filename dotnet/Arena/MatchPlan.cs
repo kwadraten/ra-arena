@@ -48,6 +48,7 @@ internal sealed record ArenaConfig
     public int StartingCredits { get; init; } = 10000;
     public bool Superweapons { get; init; }
     public bool AllowPowerToggle { get; init; }
+    public bool AllowSurrender { get; init; }
     public bool AllowSetArchive { get; init; }
     public bool AllowPaidSuperweapons { get; init; }
     public int GameSpeed { get; init; } = 3;

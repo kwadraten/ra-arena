@@ -90,6 +90,8 @@
 | `deploy` | `a` | `self` | — |
 | `unload` | `a` | `self` | — |
 | `repair` | `a` | `self` | — |
+| `stop_repair` | `a` | `self` | — |
+| `surrender` | `a` | `house` | — |
 | `undeploy` | `a` | `self` | — |
 | `sell` | `a` | `self` | — |
 | `produce` | `a` | `product` | type category |

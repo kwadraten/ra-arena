@@ -42,6 +42,8 @@ kinds = [
   { name = "deploy", variant = "Deploy", scope = "Unit" },
   { name = "unload", variant = "Unload", scope = "Unit" },
   { name = "repair", variant = "Repair", scope = "Building" },
+  { name = "stop_repair", variant = "StopRepair", scope = "Building" },
+  { name = "surrender", variant = "Surrender", scope = "House" },
   { name = "undeploy", variant = "Undeploy", scope = "Building" },
   { name = "sell", variant = "Sell", scope = "Building" },
   { name = "produce", variant = "Produce", scope = "Product" },

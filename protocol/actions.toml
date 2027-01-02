@@ -20,6 +20,8 @@ candidates = [
   { name = "deploy", guard = "mobile" },
   { name = "unload", guard = "transport" },
   { name = "repair", guard = "damaged_building" },
+  { name = "stop_repair", guard = "own_building" },
+  { name = "surrender", guard = "own_house" },
   { name = "undeploy", guard = "own_building" },
   { name = "sell", guard = "own_building" },
   { name = "produce", guard = "offer" },
@@ -72,5 +74,6 @@ targets = ["none", "cell"]
 actor = "object"
 world_target = "target"
 world_cell = "wall"
+house = "surrender"
 superweapon = "seat"
 product = "category"

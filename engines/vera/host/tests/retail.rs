@@ -74,6 +74,242 @@ fn vera_uses_player_economy_and_replays_in_both_editions() {
     }
 }
 
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn surrender_is_opt_in_and_replayed_as_a_house_defeat() {
+    let retail = game_dir(None).unwrap();
+    let mut cfg = fixture();
+    cfg.max_frames = Some(160);
+    cfg.interval_frames = 16;
+    let path = ReplayFile::new();
+    let mut input = "ORDER 0 1\tsurrender\t0\t0\t0\n".to_owned();
+    input.push_str(&"WAIT 0\n".repeat(10));
+    let mut output = Vec::new();
+    let game = launch(&retail, &cfg).unwrap();
+    let checks = Checks {
+        sim: game.scene.sim(),
+        rules: &game.scene.runtime.resources.rules,
+        owner: game.owners[0],
+    };
+    let order = Order::actor(Kind::Surrender, 0, 0, 0);
+    assert!(!observe(&checks, 0).offers(&order));
+    assert!(checks.validate(&order).is_none());
+    cfg.allow_surrender = true;
+    let ext = ra_arena_vera::view_extensions(&cfg);
+    assert!(ra_arena_vera::view::observe_with(&checks, 0, ext).offers(&order));
+    assert!(
+        checks
+            .validate_with(&Order::actor(Kind::Surrender, 1, 0, 0), ext)
+            .is_none()
+    );
+    drop(game);
+    let result = run(
+        &cfg,
+        &retail,
+        &path.0,
+        &[Mode::Stdio, Mode::Idle],
+        &mut input.as_bytes(),
+        &mut output,
+    )
+    .unwrap();
+    assert_eq!(result.winner.as_deref(), Some("p2"));
+    assert_eq!(result.status, "finished");
+    replay::verify(&retail, &path.0, None, None).unwrap();
+    let room = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/vera-match.json");
+    let error = replay::verify(&retail, &path.0, Some(&room), None).unwrap_err();
+    assert!(error.to_string().contains("surrender"), "{error}");
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn queued_building_does_not_keep_a_defeated_player_alive() {
+    use vera20k_core::sim::production::ProductionCategory;
+    use vera20k_core::sim::world::UninitContext;
+    let retail = game_dir(None).unwrap();
+    for (placed_only, short_game) in [(false, true), (true, true), (true, false)] {
+        let mut cfg = fixture();
+        cfg.short_game = Some(short_game);
+        let mut game = launch(&retail, &cfg).unwrap();
+        let owner = game.owners[0];
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let sim = &mut rt.simulation;
+        sim.set_arena_placed_buildings(placed_only);
+        let rules = &rt.resources.rules;
+        let mcv = observe(&Checks { sim, rules, owner }, 0)
+            .own
+            .iter()
+            .find(|o| o.code == "AMCV")
+            .unwrap()
+            .id;
+        let yard = sim
+            .spawn_object_at_height("GACNST", owner, x + 4, y + 2, 0, 0, rules)
+            .unwrap();
+        let code = sim.interner().get("GAPOWR").unwrap();
+        rt.advance_frame(
+            &[CommandEnvelope::new(
+                owner,
+                1,
+                Command::QueueProduction { type_id: code },
+            )],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+        let held = rt
+            .simulation
+            .production()
+            .factories()
+            .view(owner, ProductionCategory::Building)
+            .unwrap()
+            .object
+            .unwrap()
+            .entity_id
+            .unwrap();
+        assert!(rt.simulation.entities().in_limbo(held));
+        assert_eq!(
+            rt.simulation
+                .houses()
+                .get(&owner)
+                .unwrap()
+                .tracking()
+                .buildings(),
+            2
+        );
+        rt.simulation
+            .uninit_with_context(yard, UninitContext::new(&rt.resources.rules));
+        // Normal factory detach cancels its product. Recreate the very same
+        // pre-placement state to exercise delayed cleanup independently.
+        let pending = rt
+            .simulation
+            .construct_object_limbo_at_height(
+                "GAPOWR",
+                owner,
+                0,
+                0,
+                0,
+                0,
+                &rt.resources.rules,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+        let advance = |rt: &mut vera20k_core::sim::runtime::SimRuntime| {
+            for _ in 0..4 {
+                rt.advance_frame(
+                    &[],
+                    cfg.tick_ms,
+                    TickLane::Ordinary,
+                    &mut FrameEffects::empty(),
+                )
+                .unwrap();
+            }
+        };
+        advance(rt);
+        let house = rt.simulation.houses().get(&owner).unwrap();
+        assert_eq!(house.tracking().buildings(), 1);
+        assert!(rt.simulation.entities().in_limbo(pending));
+        assert!(!house.is_defeated(), "a live MCV still counts");
+        let placed = rt.simulation
+            .spawn_object_at_height("GAPOWR", owner, x + 4, y + 2, 0, 0, &rt.resources.rules)
+            .unwrap();
+        rt.simulation
+            .uninit_with_context(mcv, UninitContext::new(&rt.resources.rules));
+        advance(rt);
+        let alive = |rt: &vera20k_core::sim::runtime::SimRuntime| {
+            !rt.simulation.houses().get(&owner).unwrap().is_defeated()
+        };
+        assert!(alive(rt), "an actual power plant counts without the MCV");
+        let tank = rt.simulation
+            .spawn_object_at_height("MTNK", owner, x + 2, y + 1, 0, 0, &rt.resources.rules)
+            .unwrap();
+        rt.simulation
+            .uninit_with_context(placed, UninitContext::new(&rt.resources.rules));
+        advance(rt);
+        if !short_game {
+            assert!(alive(rt), "a tank keeps a non-short game alive");
+            rt.simulation
+                .uninit_with_context(tank, UninitContext::new(&rt.resources.rules));
+            advance(rt);
+        }
+        assert_eq!(
+            rt.simulation.houses().get(&owner).unwrap().is_defeated(),
+            placed_only,
+            "only an unplaced building counts in the old gate (short_game={short_game})"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn stop_building_repair_only_while_repairing() {
+    let cfg = fixture();
+    let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+    let owner = game.owners[0];
+    let (x, y) = game.starts[0];
+    let rt = &mut game.scene.runtime;
+    let yard = rt
+        .simulation
+        .spawn_object_at_height("GACNST", owner, x + 4, y + 2, 0, 0, &rt.resources.rules)
+        .unwrap();
+    let tank = rt
+        .simulation
+        .spawn_object_at_height("MTNK", owner, x + 2, y + 1, 0, 0, &rt.resources.rules)
+        .unwrap();
+    let step = |rt: &mut vera20k_core::sim::runtime::SimRuntime, command: Option<Command>| {
+        let tick = rt.simulation.session().tick() + 1;
+        let commands: Vec<_> = command
+            .map(|c| CommandEnvelope::new(owner, tick, c))
+            .into_iter()
+            .collect();
+        rt.advance_frame(
+            &commands,
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    };
+    let offered = |rt: &vera20k_core::sim::runtime::SimRuntime, seat: usize, kind| {
+        let checks = Checks {
+            sim: &rt.simulation,
+            rules: &rt.resources.rules,
+            owner: game.owners[seat],
+        };
+        let order = Order::actor(kind, yard, 0, 0);
+        let command = checks.validate(&order);
+        assert_eq!(
+            observe(&checks, 0).orders.contains(&order),
+            command.is_some()
+        );
+        command
+    };
+    assert!(offered(rt, 0, Kind::StopRepair).is_none());
+    let start = rt.simulation.entities().health(yard).unwrap().current();
+    step(
+        rt,
+        Some(Command::Attack {
+            attacker_id: tank,
+            target_id: yard,
+        }),
+    );
+    for _ in 0..150 {
+        if rt.simulation.entities().health(yard).unwrap().current() < start - 20 {
+            break;
+        }
+        step(rt, None);
+    }
+    step(rt, Some(Command::Stop { entity_id: tank }));
+    let repair = offered(rt, 0, Kind::Repair).expect("damaged yard");
+    step(rt, Some(repair));
+    assert!(offered(rt, 0, Kind::Repair).is_none());
+    assert!(offered(rt, 1, Kind::StopRepair).is_none());
+    let stop = offered(rt, 0, Kind::StopRepair).expect("active repair");
+    step(rt, Some(stop));
+    assert!(offered(rt, 0, Kind::StopRepair).is_none());
+    assert!(offered(rt, 0, Kind::Repair).is_some());
+}
+
 fn fixture() -> MatchConfig {
     MatchConfig::load(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/vera-match.json"),

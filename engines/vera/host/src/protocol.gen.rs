@@ -60,6 +60,7 @@ fn parse_order(payload: &str) -> Option<Order> {
         Scope::Building | Scope::Unit => subject != 0 && arg1 == 0 && arg2 == 0,
         Scope::Product => subject == 0 && arg1 == 0 && arg2 == 0,
         Scope::Placement => subject == 0 && (arg1, arg2) != (0, 0) && arg1 <= 511 && arg2 <= 511,
+        Scope::House => subject == 0 && arg1 == 0 && arg2 == 0,
         Scope::WorldCell | Scope::SuperWeapon => subject == 0 && arg1 <= 511 && arg2 <= 511,
         Scope::WorldTarget => subject == 0 && arg1 != 0 && arg2 == 0,
     };

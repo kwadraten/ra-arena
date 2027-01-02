@@ -2039,11 +2039,12 @@ impl Simulation {
 
 // ARENA-PATCH(3): the snapshot crate reads Arena flags through this projection.
 impl Simulation {
-    pub fn arena_replay_flags(&self) -> (bool, bool, bool) {
+    pub fn arena_replay_flags(&self) -> (bool, bool, bool, bool) {
         (
             self.arena_effect_rules,
             self.arena_no_brute_recycle,
             self.arena_defense,
+            self.arena_placed_buildings,
         )
     }
 }

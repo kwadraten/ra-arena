@@ -67,6 +67,8 @@ action_kinds! {
     Deploy: "deploy" => Unit,
     Unload: "unload" => Unit,
     Repair: "repair" => Building,
+    StopRepair: "stop_repair" => Building,
+    Surrender: "surrender" => House,
     Undeploy: "undeploy" => Building,
     Sell: "sell" => Building,
     Produce: "produce" => Product,
@@ -129,6 +131,7 @@ impl Order {
             Kind::SellWall => OrderKey::Wall(self.arg1, self.arg2),
             Kind::Detonate => OrderKey::Object(self.arg1),
             Kind::SuperWeapon => OrderKey::SuperWeapon,
+            Kind::Surrender => OrderKey::Surrender,
             _ => OrderKey::Object(self.subject),
         }
     }

@@ -52,6 +52,8 @@ $elo = "dotnet/EloService/bin/Release/net8.0/RaArenaElo.exe"
 ## 配置与赛程
 
 - `run --config FILE --out NEW_DIR` 必填配置及新目录。`--round N` 只跑该轮（从 1 开始）；省略运行整张赛程。`Ctrl+C` 停止。`bots` 中的 `kind: "cpp"` 指向预构建目录，相对路径以配置文件目录为基准，而非当前目录。
+- VERA 对局可在房间配置中加入 `"allowSurrender": true`，也可以在本次 `RaArena run` 命令上加 `--allow-surrender`。默认关闭。开启后，bot 可以选择 `surrender` 主动投降。该席按游戏规则败北，投降不计为超时或非法动作。
+- 判负只计入已放置的有效建筑。在建、暂停或完成后尚未放置的建筑都不能保活。短局仍允许在场的基地车继续展开，普通局仍考虑剩余部队。
 - `rules: "full"` 开基地，`unitCount: 0` 无额外起始单位，默认 Short Game，可用 `shortGame: false`。`rules: "tactical"` 不开基地（默认四起始单位）。公开示例：[完整遭遇战](../examples/cpp-vs-brutal.json)、[起始部队镜像自测](../examples/cpp-tactical.json)；使用最小模板的 staging 即可运行，不依赖三支基准陪练。
 - VERA `lineup` 逐席列出 `{ "bot": 名称, "side"?: 国家, "team"?: 0–3, "waypoint"?: 0–7 }`。名单可用 `bots` 中的名字或 `native-easy` / `native-medium` / `native-brutal` / `native-vera`（完整模式）；内置 AI 排在外部进程席后。同一 bot 多席有独立进程及视野，主持席名可能带序号，计分仍汇总至 bot。
 - `players` 可设 2–8 或 `"max"`（地图上限）；`fill` 补足 `lineup`。`teams: 2` 到 `4` 可轮流分配未显式指定的队伍；不设也未指定队伍时为 FFA。同队开局结盟，胜者队的每席计为胜者。未指定出生点时使用 `waypoints` 和地图可用出生点；`repeats` 可轮换出生点。`scenarioSeed` 固定引擎初始种子，省略则由对局种子派生。

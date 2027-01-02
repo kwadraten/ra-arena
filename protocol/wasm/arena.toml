@@ -132,7 +132,7 @@ SetRally = { request = "set_rally" }
 SuspendProduction = { candidate = "hold" }
 CancelProductionByType = { candidate = "cancel" }
 SellBuilding = { candidate = "sell" }
-ToggleRepair = { candidate = "repair" }
+ToggleRepair = { candidate = "repair", alternatives = ["stop_repair"] }
 UnloadPassengers = { candidate = "unload" }
 CaptureBuilding = { candidate = "capture", alternatives = ["infiltrate", "engineer_repair"], request = "garrison" }
 PlantC4 = { request = "plant_c4" }

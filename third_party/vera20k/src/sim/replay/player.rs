@@ -292,6 +292,9 @@ pub struct ReplayStartup {
     // ARENA-PATCH(16): shared by file playback, live playback and verification.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     arena_defense: bool,
+    // ARENA-PATCH(24): preserve the original defeat gate on older replays.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arena_placed_buildings: bool,
     // ARENA-PATCH(22): select retail assets before replay bootstrap.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub arena_ra2: bool,
@@ -534,6 +537,7 @@ impl ReplayStartup {
             arena_reveal_seats: sim.arena_replay_flags().0 && !sim.session().game_options().shroud,
             arena_no_brute_recycle: sim.arena_replay_flags().1,
             arena_defense: sim.arena_replay_flags().2,
+            arena_placed_buildings: sim.arena_replay_flags().3,
             arena_ra2: runtime.resources.rules.ra2(),
             every_frame_network,
             saved_loads: 0,
@@ -1367,6 +1371,7 @@ impl ReplayPlayback {
             runtime.simulation.set_arena_effect_rules(startup.arena_effect_rules);
             runtime.simulation.set_arena_no_brute_recycle(startup.arena_no_brute_recycle);
             runtime.simulation.set_arena_defense(startup.arena_defense);
+            runtime.simulation.set_arena_placed_buildings(startup.arena_placed_buildings);
             anyhow::ensure!(
                 runtime.simulation.ext_modules().recorded_bots().playing()
                     == startup.recorded_bots()

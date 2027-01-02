@@ -354,6 +354,7 @@ pub fn object_filter(id: i32) -> bool {
 pub fn alternate_candidate(id: i32, kind: &str) -> bool {
     match id {
         CMD_ATTACK => matches!(kind, "disguise" | "repair_vehicle" | "force_attack"),
+        CMD_TOGGLE_REPAIR => matches!(kind, "stop_repair"),
         CMD_CAPTURE_BUILDING => matches!(kind, "infiltrate" | "engineer_repair"),
         _ => false,
     }

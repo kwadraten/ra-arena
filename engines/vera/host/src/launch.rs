@@ -317,6 +317,7 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     }
     scene.runtime.simulation.arena_reveal_remaining(&scene.runtime.resources.rules);
     scene.runtime.simulation.set_arena_effect_rules(true);
+    scene.runtime.simulation.set_arena_placed_buildings(true);
     scene.runtime.simulation.set_arena_no_brute_recycle(true);
     scene.runtime.simulation.set_arena_defense(cfg.defense.is_some());
     let sim = scene.sim();

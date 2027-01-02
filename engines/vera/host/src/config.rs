@@ -71,6 +71,8 @@ pub struct MatchConfig {
     #[serde(default)]
     pub allow_power_toggle: bool,
     #[serde(default)]
+    pub allow_surrender: bool,
+    #[serde(default)]
     pub allow_set_archive: bool,
     #[serde(default)]
     pub allow_paid_superweapons: bool,

@@ -358,7 +358,10 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
         "unverified objective cannot have a defense decision or elimination score tail");
     ensure!(!startup.arena_defense() || meta.arena_defense.is_some(),
         "missing Arena defense proof");
-    if log.arena_engine.as_deref() == Some(ra_arena_live_replay::engine::IDENTITY) {
+    use ra_arena_live_replay::engine::{ARENA_4, IDENTITY};
+    ensure!(startup.arena_placed_buildings == (log.arena_engine.as_deref() == Some(IDENTITY)),
+        "building defeat rule does not match replay engine");
+    if matches!(log.arena_engine.as_deref(), Some(ARENA_4 | IDENTITY)) {
         ensure!(startup.arena_defense() == meta.arena_defense.is_some(),
             "defense clock does not match replay policy");
     }
@@ -392,6 +395,9 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
         let expected: MatchConfig =
             serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
         expected.validate()?;
+        ensure!(expected.allow_surrender || !log.ticks.iter().flat_map(|tick| &tick.commands)
+            .any(|command| matches!(command.payload, vera20k_core::sim::command::Command::Destruct)),
+            "replay contains a surrender disabled by the room");
         ensure!(expected.ra2 == startup.arena_ra2, "replay edition differs from room");
         check_map(&expected, startup)?;
         ensure!(expected.land_rush_sha256 == meta.arena_land_rush_sha256,

@@ -811,10 +811,14 @@ impl HouseTracking {
         short_game: bool,
         base_units: impl IntoIterator<Item = Option<InternedId>>,
         build_refinery_2: Option<InternedId>,
+        building_present: impl FnOnce() -> bool,
         foot_present: impl Fn(EntityCategory) -> bool,
     ) -> bool {
+        // ARENA-PATCH(24): defer the map check until a building can matter.
         if ares {
-            if self.keep_alive != 0 {
+            if self.keep_alive != 0
+                && (self.keep_alive != self.keep_alive_buildings || building_present())
+            {
                 return true;
             }
             if short_game {
@@ -842,7 +846,7 @@ impl HouseTracking {
             let second = tracked();
             let third = tracked();
             let base = second.wrapping_add(third).wrapping_add(first);
-            self.buildings > 0 || base > 0
+            base > 0 || (self.buildings > 0 && building_present())
         } else {
             let refinery = build_refinery_2.map_or(0, |refinery| {
                 self.active_building_types
@@ -850,7 +854,8 @@ impl HouseTracking {
                     .copied()
                     .unwrap_or(0)
             });
-            self.buildings
+            let buildings = if self.buildings != 0 && building_present() { self.buildings } else { 0 };
+            buildings
                 .wrapping_add(self.active_units())
                 .wrapping_add(self.active_infantry())
                 .wrapping_add(self.active_aircraft())

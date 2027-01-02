@@ -204,6 +204,12 @@ impl CivilianSideHouse {
 }
 
 impl Simulation {
+    // ARENA-PATCH(24): factory products are tracked before placement.
+    pub fn set_arena_placed_buildings(&mut self, enabled: bool) {
+        assert_eq!(self.session.tick(), 0, "Arena rules are fixed at startup");
+        self.arena_placed_buildings = enabled;
+    }
+
     // ARENA-PATCH(16): retain house results, but let the host resolve the match.
     pub fn set_arena_defense(&mut self, enabled: bool) {
         assert_eq!(self.session.tick(), 0, "Arena rules are fixed at startup");
@@ -477,6 +483,7 @@ impl Simulation {
             // (RFC 0001 6f, `sim::ext_modules::decide`).
             if defeat_gate
                 && house_holds_nothing(
+                    self.arena_placed_buildings,
                     &self.substrate.entities,
                     &self.interner,
                     &self.session,
@@ -693,6 +700,7 @@ fn outcome_viewpoints(session: &ScenarioSession, houses: &Houses) -> Vec<Interne
 /// The defeat gate's test (`0x004F8E92..0x004F8F77`): a house neither
 /// defeated nor `MultiplayPassive=` whose counts say it holds nothing.
 fn house_holds_nothing(
+    placed_only: bool,
     entities: &EntityStore,
     interner: &StringInterner,
     session: &ScenarioSession,
@@ -722,6 +730,25 @@ fn house_holds_nothing(
         session.game_options().short_game,
         base_units,
         build_refinery_2,
+        || {
+            // ARENA-PATCH(24): a held or orphaned product is still in limbo.
+            // Mirror Add_Tracking eligibility without changing production counts.
+            !placed_only || (0..entities.building_registry_len()).any(|index| {
+                entities.building_registry_at(index)
+                    .and_then(|id| entities.get_with_status(id))
+                    .is_some_and(|(entity, status)| {
+                        if entity.owner() != owner || !status.is_active() || status.in_limbo() {
+                            return false;
+                        }
+                        let facts = entity.tracking_facts();
+                        if rules.ares_form() {
+                            facts.keep_alive()
+                        } else {
+                            !facts.insignificant() && !facts.dont_score() && !facts.unit_like_building()
+                        }
+                    })
+            })
+        },
         |category| {
             // Native scans Unit/Infantry/Aircraft arrays without mutations.
             // The existing Foot registry has the same candidate set; its

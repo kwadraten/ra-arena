@@ -775,7 +775,7 @@ impl<'a> Projection<'a> {
             if undeploy {
                 self.offer_checked(Order::actor(Kind::Undeploy, id, 0, 0));
             }
-            for kind in [Kind::Repair, Kind::Sell, Kind::Unload] {
+            for kind in [Kind::Repair, Kind::StopRepair, Kind::Sell, Kind::Unload] {
                 self.offer_checked(Order::actor(kind, id, 0, 0));
             }
         }
@@ -1144,6 +1144,9 @@ fn project<'a>(
             }
         }
     }
+    if ext.surrender && live_seat {
+        p.offer(Order::actor(Kind::Surrender, 0, 0, 0));
+    }
     p.production();
     p.unit_actions(ext.undeploy);
     if let Some(grid) = sim.resolved_terrain() {
@@ -1409,6 +1412,7 @@ mod tests {
             superweapons: true,
             paid_superweapons: true,
             power_toggle: true,
+            surrender: false,
             set_archive: true,
             chrono: None,
             terrain_gems: false,

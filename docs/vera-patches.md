@@ -38,6 +38,7 @@
 | 19 | `src/sim/world/{frame_effects,command_schedule}.rs` | 帧内观察器按上游 `command_request` 映射接收器结果，不保留模拟状态或改变命令 | 是，只读观察 |
 | 22 | `src/sim/replay/player.rs`、`src/sim/headless_scenario/mod.rs`、`src/app/frontend/launch.rs`、`src/app/handler.rs` | 用 `startup.arena_ra2` 恢复原版 RA2 的规则与资源，缺省为 YR | 否，Arena 房间版本 |
 | 23 | `src/sim/miner/miner_system.rs`、`src/sim/scenario_vera_ai_retail_tests.rs` 和规则策略 | Vera AI 采矿与玩家同价，只计算实际拥有的矿石精炼器 | 已合入上游 [PR #7391](https://github.com/YuriPlanet/vera20k/pull/7391) |
+| 24 | `src/sim/house_tracking.rs`、`world/house_defeat.rs` 和回放启动参数 | 判负时只承认在场的有效建筑，保留基地车、普通局部队和 Ares KeepAlive 的判定 | RA Arena 专用，旧回放默认关闭 |
 
 地图 `plot` 不需要新增 vendored 补丁：`src/rules/object_type/reader.rs` 已读取 `SpySat`，`src/sim/world/sim_frame_upkeep.rs` 的 `assess_house_spy_sat` 已处理卫星启停、揭图和重置本席黑幕。Arena 只在自己的 host 投影（`engines/vera/host/src/contacts.rs`、`actions.rs`、`view.rs`）按会话 `FogOfWar` 选择当前视线或已揭开格；敌方裂缝、隐形与无效对象过滤保持有效，不改模拟状态。
 
@@ -51,7 +52,7 @@
 
 ## 版本与回退
 
-补丁版本 `arena-4` 对应 VERA20K v0.5.4。主机和播放器共用同一套引擎，支持原版 RA2 与 YR，保留未带引擎标识的诊断 v7 回放兼容入口。带有旧版引擎标识的回放须使用录制时的程序。
+补丁版本 `arena-5` 对应 VERA20K v0.5.4。主机和播放器共用同一套引擎，支持原版 RA2 与 YR，保留未带引擎标识的诊断 v7 回放兼容入口。可直接播放 `arena-4` 回放。新对局把 `arena_placed_buildings` 写入启动参数并计入哈希。其他带有旧版引擎标识的回放须使用录制时的程序。
 
 上游 [PR #7391](https://github.com/YuriPlanet/vera20k/pull/7391) 合并于 v0.5.4 标签之后（`c32d0320`）。这里移植了该版本适用的规则、采矿结算和测试。新对局的 Vera AI 使用玩家经济规则，取消虚拟矿石精炼器。经典 AI 保留各自的难度规则。主机在开局时核验实际指挥官和经济策略。上游后续新增的替补席位逻辑不适用于本标签。
 
@@ -114,9 +115,11 @@
 - `src/rules/rule_policy.rs`
 - `src/rules/vera_ai.ini`
 - `src/rules/vera_ai.rs`
+- `src/sim/ares_house_survival_tests.rs`
 - `src/sim/building_entry.rs`
 - `src/sim/combat/record_kill.rs`
 - `src/sim/headless_scenario/mod.rs`
+- `src/sim/house_tracking.rs`
 - `src/sim/miner/miner_system.rs`
 - `src/sim/miner/refinery_dock.rs`
 - `src/sim/production/factory.rs`
@@ -134,6 +137,8 @@
 - `src/sim/temporal_tests.rs`
 - `src/sim/vision/mod.rs`
 - `src/sim/world/command_schedule.rs`
+- `src/sim/world/failed_undeploy_defeat_tests.rs`
+- `src/sim/world/failed_yard_repack_tests.rs`
 - `src/sim/world/follow_ups.rs`
 - `src/sim/world/frame_effects.rs`
 - `src/sim/world/house_defeat.rs`

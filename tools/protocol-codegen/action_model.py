@@ -15,16 +15,18 @@ OBJECT = "subject > 0 && a > 0 && subject != a && b == 0 && fields == 5"
 SELF = "subject > 0 && a == 0 && b == 0 && fields == 5"
 CANDIDATE = {
     "Cell": CELL, "ForceCell": CELL, "Target": OBJECT, "TransportTarget": OBJECT,
+    "House": "sdk == 6 && subject == 0 && a == 0 && b == 0 && fields == 5",
     "Unit": SELF, "Building": SELF,
     "WorldCell": "sdk == 6 && subject == 0 && ValidCell(a, b) && fields == 5",
     "WorldTarget": "sdk == 6 && subject == 0 && a > 0 && b == 0 && fields == 5",
     "Product": "subject == 0 && a == 0 && b == 0 && fields == 7 && category is not null && ProductionCategory(category)",
     "Placement": 'subject == 0 && ValidCell(a, b) && (a != 0 || b != 0) && fields == 7 && category is "building" or "defense"',
 }
-SHAPES = {"Target": "object", "TransportTarget": "object", "Cell": "cell", "ForceCell": "cell",
+SHAPES = {"House": "house", "Target": "object", "TransportTarget": "object", "Cell": "cell", "ForceCell": "cell",
           "Building": "self", "Unit": "self", "Product": "product", "Placement": "placement",
           "WorldCell": "world_cell", "WorldTarget": "world_target"}
 GUARDS = {
+    "House": {"own_house"},
     "Cell": {"mobile", "mobile_sample"},
     "ForceCell": {"fire_sample"},
     "Target": {"infantry_capture", "infantry_enemy_building", "infantry_enemy_infantry", "infantry_repair", "fire_enemy", "fire_visible"},
@@ -36,9 +38,10 @@ GUARDS = {
     "Product": {"offer", "queue_active", "queue_paused", "queue_present"},
     "Placement": {"queue_ready"},
 }
-CHANNEL = {"Product": "product", "Placement": "product", "WorldCell": "world_cell",
+CHANNEL = {"House": "house", "Product": "product", "Placement": "product", "WorldCell": "world_cell",
            "WorldTarget": "world_target", "SuperWeapon": "superweapon"}
 BATCH = {
+    "surrender": ('"surrender"', "OrderKey::Surrender"),
     "object": ('$"object:{action.Unit}"', "OrderKey::Object(self.subject)"),
     "target": ('$"object:{action.Target}"', "OrderKey::Object(self.arg1)"),
     "wall": ('$"wall:{action.X}:{action.Y}"', "OrderKey::Wall(self.arg1, self.arg2)"),
@@ -78,7 +81,7 @@ def validate(data, wire):
             and wire["lane_variants"] == ["Building", "Defense", "Infantry", "Vehicle", "Aircraft", "Ship"],
             "production lane order is fixed in v6")
     require(data["batch"] == {"actor": "object", "world_target": "target", "world_cell": "wall",
-                              "superweapon": "seat", "product": "category"}, "incompatible batch keys")
+                              "house": "surrender", "superweapon": "seat", "product": "category"}, "incompatible batch keys")
     require(data["superweapon"] == {"name": "superweapon", "targets": ["none", "cell"]},
             "invalid superweapon branch")
     kinds = unique(wire["kinds"], "name")

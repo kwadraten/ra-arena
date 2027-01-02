@@ -159,7 +159,7 @@ fn refused_repack_stops_counting_the_phantom(
     assert_eq!(tracked.buildings(), 0);
     let units = base_units(&sim, &rules);
     assert!(
-        !tracked.game_alive(true, true, units.iter().copied(), None, |_| false),
+        !tracked.game_alive(true, true, units.iter().copied(), None, || true, |_| false),
         "the defeat gate's counts say the house holds nothing"
     );
     sim.check_defeat(Some(&rules), None);

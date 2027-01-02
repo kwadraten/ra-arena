@@ -8,7 +8,7 @@
   "source": {
     "vera": "0.5.4",
     "upstream": "1ebc53b1a7bad5f46c19577e611f12b13ff0e1c4",
-    "patch": "arena-4"
+    "patch": "arena-5"
   },
   "module": "vera:sim@1.0",
   "name_kinds": {
@@ -2607,7 +2607,10 @@
       },
       "ToggleRepair": {
         "status": "conditional",
-        "candidate": "repair"
+        "candidate": "repair",
+        "alternatives": [
+          "stop_repair"
+        ]
       },
       "UnloadPassengers": {
         "status": "conditional",

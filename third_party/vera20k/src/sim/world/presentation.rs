@@ -74,6 +74,7 @@ impl Simulation {
         let capture = || {
             picture = Some(Self {
                 arena_defense: self.arena_defense,
+                arena_placed_buildings: self.arena_placed_buildings,
                 arena_effect_rules: self.arena_effect_rules,
                 arena_no_brute_recycle: self.arena_no_brute_recycle,
                 interner: Default::default(),

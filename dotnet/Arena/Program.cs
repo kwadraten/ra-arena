@@ -84,6 +84,8 @@ internal static class Program
                     bool allowExe = opts.Flag("allow-exe-bots");
                     bool allowUnsandboxedCpp = opts.Flag("allow-unsandboxed-cpp");
                     var plan = MatchPlan.Load(config, opts.Optional("round"), allowExe, allowUnsandboxedCpp);
+                    if (opts.Flag("allow-surrender"))
+                        plan = plan with { Settings = plan.Settings with { AllowSurrender = true } };
                     var run = RunOptions.Parse(opts, plan.Settings);
                     run.ValidateCppRun(plan, allowExe, allowUnsandboxedCpp);
                     plan = plan with { Settings = run.MapDefaults(plan.Settings) with { MixedRules = run.MixedPolicy?.RulesHash } };
@@ -183,7 +185,7 @@ internal static class Program
         RA Arena (.NET / C++)
           catalog --ini MPMaps.ini [--entry SECTION]
           run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] --config FILE
-                        [--map ice|hail-mary|egypt|dune|b2|plot|plot-ore|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
+                        [--map ice|hail-mary|egypt|dune|b2|plot|plot-ore|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots] [--allow-surrender]
                         [--ranked-cpp | --allow-unsandboxed-cpp | --mixed-policy FILE [--ranked-mixed QUALIFICATION]]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
                         [--bot-first-wall-ms N] [--bot-hard-wall-ms N] [--max-platform-stalls N]
@@ -227,7 +229,7 @@ internal sealed class Options
     {
         for (int i = 0; i < args.Length;)
         {
-            if (args[i] is "--review" or "--events" or "--orders" or "--stats" or "--charts" or "--no-cpu-limit" or "--allow-exe-bots" or "--allow-unsandboxed-cpp" or "--ranked-cpp" or "--json" or "--full" or
+            if (args[i] is "--allow-surrender" or "--review" or "--events" or "--orders" or "--stats" or "--charts" or "--no-cpu-limit" or "--allow-exe-bots" or "--allow-unsandboxed-cpp" or "--ranked-cpp" or "--json" or "--full" or
                 "--offered" or "--chosen" or "--rejected" or "--diff" or "--auto" or "--raw-hash")
             {
                 if (!_flags.Add(args[i][2..])) throw new ArgumentException($"Repeated option: {args[i]}");

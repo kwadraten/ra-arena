@@ -9,6 +9,9 @@ use std::{
 };
 
 pub const IDENTITY: &str =
+    "vera=0.5.4 upstream=1ebc53b1a7bad5f46c19577e611f12b13ff0e1c4 patch=arena-5";
+
+pub const ARENA_4: &str =
     "vera=0.5.4 upstream=1ebc53b1a7bad5f46c19577e611f12b13ff0e1c4 patch=arena-4";
 
 #[derive(Deserialize)]
@@ -18,6 +21,8 @@ struct Version {
     arena_defense: bool,
     #[serde(default)]
     arena_ra2: bool,
+    #[serde(default)]
+    arena_placed_buildings: bool,
 }
 
 #[derive(Deserialize)]
@@ -38,7 +43,11 @@ fn route(reader: impl std::io::Read) -> Result<Route> {
     let ra2 = meta.startup.as_ref().is_some_and(|s| s.arena_ra2);
     if let Some(start) = meta.startup {
         ensure!(
-            !(start.arena_defense || ra2) || meta.arena_engine.as_deref() == Some(IDENTITY),
+            !(start.arena_defense || ra2) || matches!(meta.arena_engine.as_deref(), Some(IDENTITY | ARENA_4)),
+            "incompatible Arena startup"
+        );
+        ensure!(
+            start.arena_placed_buildings == (meta.arena_engine.as_deref() == Some(IDENTITY)),
             "incompatible Arena startup"
         );
         ensure!(
@@ -49,7 +58,7 @@ fn route(reader: impl std::io::Read) -> Result<Route> {
     }
     let key = (meta.arena_engine.as_deref(), meta.header.version);
     match key {
-        (Some(IDENTITY) | None, 7) => Ok(Route::Local { ra2 }),
+        (Some(IDENTITY | ARENA_4) | None, 7) => Ok(Route::Local { ra2 }),
         // v0.4.3 Arena logs predate the provenance field.
         (None, 6) => Ok(Route::Legacy),
         _ => bail!("incompatible engine or diagnostic replay version"),
@@ -90,7 +99,11 @@ mod tests {
 
     #[test]
     fn ra2_requires_matching_engine() {
-        let mut data = serde_json::json!({"arena_engine":IDENTITY,"header":{"version":7},"startup":{"version":6,"arena_ra2":true}});
+        let mut data = serde_json::json!({"arena_engine":IDENTITY,"header":{"version":7},"startup":{"version":6,"arena_ra2":true,"arena_placed_buildings":true}});
+        assert_eq!(route(data.to_string().as_bytes()).unwrap(), Route::Local { ra2: true });
+        data["arena_engine"] = ARENA_4.into();
+        assert!(route(data.to_string().as_bytes()).is_err());
+        data["startup"]["arena_placed_buildings"] = false.into();
         assert_eq!(route(data.to_string().as_bytes()).unwrap(), Route::Local { ra2: true });
         data["arena_engine"] = "obsolete".into();
         assert!(route(data.to_string().as_bytes()).is_err());
@@ -98,13 +111,13 @@ mod tests {
 
     #[test]
     fn defense_clock_requires_the_new_engine_but_old_starts_still_play() {
-        for engine in [None, Some(IDENTITY)] {
+        for engine in [None, Some(ARENA_4), Some(IDENTITY)] {
             let mut data = serde_json::json!({
-                "arena_engine":engine, "header":{"version":7}, "startup":{"version":6}
+                "arena_engine":engine, "header":{"version":7}, "startup":{"version":6, "arena_placed_buildings":engine == Some(IDENTITY)}
             });
             assert_eq!(route(data.to_string().as_bytes()).unwrap(), Route::Local { ra2: false });
             data["startup"]["arena_defense"] = true.into();
-            assert_eq!(route(data.to_string().as_bytes()).is_ok(), engine == Some(IDENTITY));
+            assert_eq!(route(data.to_string().as_bytes()).is_ok(), engine.is_some());
         }
     }
 

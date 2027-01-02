@@ -893,6 +893,7 @@ pub fn view_extensions(cfg: &MatchConfig) -> Extensions {
         superweapons: cfg.full() || cfg.superweapons,
         paid_superweapons: cfg.allow_paid_superweapons,
         power_toggle: cfg.allow_power_toggle,
+        surrender: cfg.allow_surrender,
         set_archive: cfg.allow_set_archive,
         terrain_gems: cfg.terrain_gems,
         harvest_cargo: cfg.harvest_cargo,

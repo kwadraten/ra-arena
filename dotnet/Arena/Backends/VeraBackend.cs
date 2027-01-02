@@ -124,6 +124,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         RecordHostVersion(manifest, hostVersion);
         if (review && hostVersion?.Contains("postgame-orders-v1", StringComparison.Ordinal) != true)
             throw new ArgumentException("--review requires a matching VERA host with postgame-orders-v1");
+        if (cfg.AllowSurrender && hostVersion?.Contains("surrender-v1", StringComparison.Ordinal) != true)
+            throw new ArgumentException("Voluntary surrender requires a VERA host with surrender-v1");
+        manifest["allowSurrender"] = cfg.AllowSurrender;
         if (cfg.Adaptive && hostVersion?.Contains("native-vera-fair-v1", StringComparison.Ordinal) != true)
             throw new ArgumentException("native-vera requires the VERA host with native-vera-fair-v1");
         if (cfg.Ra2 && hostVersion?.Contains("ra2-v1", StringComparison.Ordinal) != true)
@@ -327,6 +330,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.Defense is { } policy) doc["defense"] = policy;
         if (cfg.NativeAiSide is { } nativeAiSide)
             doc["nativeAiSide"] = nativeAiSide;
+        if (cfg.AllowSurrender) doc["allowSurrender"] = true;
         if (cfg.GameMode is { } selected)
         {
             doc["mapSha256"] = _verifiedMapHash ?? throw new InvalidOperationException("Missing map preflight");
@@ -650,6 +654,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 var snapshot = await lines.ViewAsync(readTimeout.Token);
                 long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
                 view = NativeView.ParseVera(snapshot.Span, terrainGems, mirrors?[seat], mapObjects, transportCargo, unitState, observations, siteSeats.Contains(seat), _terrainIntel, identitySeats.Contains(seat));
+                if (!cfg.AllowSurrender && view.Orders.Any(o => o.Kind == "surrender"))
+                    throw new InvalidDataException("Unexpected surrender candidate in a room with surrender disabled");
                 if (cfg.GameMode is not null && view.Phase == Phase.Playing)
                     bots.ProjectRules(seat, view, packet?.Types ?? [], packet?.Prerequisites, cfg.Defense, round.Team(seat));
                 else if (packet is not null)

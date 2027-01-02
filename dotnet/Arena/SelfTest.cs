@@ -99,6 +99,13 @@ internal static class SelfTest
         Reject("YR1\t4\tplaying\t0\nv\t2\nq\tnaval\tDLPH\t0\tqueued\t0\n");
         const string vera = "VR1\t45\tplaying\t0\nv\t6\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tMTNK\t94\t100\n";
         const string index = "q\tbuilding\tPWR\t100\tready\t0\nI\tPWR:building:0080300804\n";
+        var controls = NativeView.ParseVera(vera + "o\t5\t13\t12\tbuilding\tGAPILE\t60\t100\n" +
+            "a\tstop_repair\t5\t0\t0\na\tsurrender\t0\t0\t0\n").Filter(8, [10, 10], new());
+        Require(controls.Actions.Single(a => a.Kind == "stop_repair") is { Type: "GAPILE", Unit: not null } &&
+                controls.Actions.Single(a => a.Kind == "surrender") is { Unit: null, Target: null },
+                "stop repair names an owned building and surrender has no target");
+        RejectVera(vera + "a\tsurrender\t1\t0\t0\n", false);
+        RejectVera(vera + "a\tstop_repair\t1\t0\t0\n", false);
         var indexed = NativeView.ParseVera(vera + index, observations: true, placeable: true).Filter(8, [10, 10], new());
         Require(NativeView.ResolveRequest(indexed, "r:8:place:PWR:4:4") is { Kind: "place", Category: "building", X: 4, Y: 4 } &&
                 NativeView.ResolveRequest(indexed, "r:8:place:PWR:5:4") is null &&

@@ -88,6 +88,10 @@ internal static class SelfTestBot
                 case "trace":
                     Reply(new { type = "act", tick, actionIds = new[] { Id(Action("produce")) }, log = new[] { "ERROR example", "visible" } });
                     break;
+                case "surrender":
+                    if (decisions == 0) Act(Id(Action("surrender")));
+                    else Act();
+                    break;
                 case "between":
                 case "wait":
                     Act();

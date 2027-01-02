@@ -994,6 +994,9 @@ pub struct Simulation {
     pub(crate) arena_no_brute_recycle: bool,
     // ARENA-PATCH(16): the room policy owns termination.
     pub(crate) arena_defense: bool,
+    // ARENA-PATCH(24): applied only to Arena matches and their recordings.
+    #[serde(skip)]
+    pub(crate) arena_placed_buildings: bool,
     /// String interner for owner/type_ref — zero-cost ID clones instead of heap Strings.
     pub(crate) interner: crate::sim::intern::StringInterner,
     /// Runtime TechnoType+634 writes; RuleSet remains the frozen read projection.

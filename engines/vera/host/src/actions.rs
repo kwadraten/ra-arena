@@ -44,6 +44,7 @@ pub enum Scope {
     Placement,
     WorldCell,
     WorldTarget,
+    House,
     SuperWeapon,
 }
 
@@ -117,6 +118,7 @@ pub enum OrderKey {
     Object(u64),
     Production(&'static str),
     Wall(u64, u64),
+    Surrender,
     SuperWeapon,
 }
 
@@ -132,6 +134,7 @@ pub struct Extensions {
     pub superweapons: bool,
     pub paid_superweapons: bool,
     pub power_toggle: bool,
+    pub surrender: bool,
     pub set_archive: bool,
     pub chrono: Option<(InternedId, Cell)>,
     /// Negotiated launch option (`terrainGems` config key): mark visible gem
@@ -542,6 +545,14 @@ impl<'a> Checks<'a> {
                 }) =>
             {
                 Some(Command::EjectBunker { bunker_id: id })
+            }
+            // Stopping requires no cash or power. Validate the current state
+            // before using the engine's toggle, never invert an idle building.
+            Kind::StopRepair
+                if building.building.repairing.is_on()
+                    && production::player_repair_type_admits(self.sim.entities(), self.sim.interner(), self.rules, id) =>
+            {
+                Some(Command::ToggleRepair { entity_id: id })
             }
             Kind::Repair
                 if !building.building.repairing.is_on()
@@ -1043,6 +1054,12 @@ impl<'a> Checks<'a> {
         }
         if order.superweapon.is_some() {
             return None;
+        }
+        if order.kind == Kind::Surrender {
+            return (ext.surrender && order.subject == 0 && order.arg1 == 0 && order.arg2 == 0
+                && order.product.is_none()
+                && self.sim.houses().get(&self.owner).is_some_and(|h| !h.is_defeated() && !h.has_lost()))
+                .then_some(Command::Destruct);
         }
         if order.kind == Kind::PowerToggle && !ext.power_toggle {
             return None;

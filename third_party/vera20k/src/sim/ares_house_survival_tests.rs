@@ -86,7 +86,7 @@ fn keep_alive_counter_and_future_removal_input_are_hashed_independently() {
         stream["restored"]["keep_alive_count"].as_i64().unwrap()
     );
     assert_eq!(hash(&restored), negative);
-    assert!(restored.game_alive(true, true, [], None, |_| panic!("KeepAlive precedes scans")));
+    assert!(restored.game_alive(true, true, [], None, || true, |_| panic!("KeepAlive precedes scans")));
 
     let input_hash = |keep_alive| {
         let mut hasher = StateHasher::new();

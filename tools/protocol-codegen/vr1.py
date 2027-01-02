@@ -238,6 +238,7 @@ def replies(wire, limits):
         "self": "subject != 0 && arg1 == 0 && arg2 == 0",
         "product": "subject == 0 && arg1 == 0 && arg2 == 0",
         "placement": "subject == 0 && (arg1, arg2) != (0, 0) && " + cells,
+        "house": "subject == 0 && arg1 == 0 && arg2 == 0",
         "world_cell": "subject == 0 && " + cells,
         "world_target": "subject == 0 && arg1 != 0 && arg2 == 0",
     }

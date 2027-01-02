@@ -107,6 +107,8 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
 
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
     {
+        if (plan.Settings.AllowSurrender && Engine != "vera")
+            throw new ArgumentException("Voluntary surrender requires the VERA backend");
         if (plan.Settings.Adaptive && (Engine != "vera" || RankedCpp || MixedPolicy is not null))
             throw new ArgumentException("native-vera is for unranked VERA practice only.");
         if (Review && (Engine != "vera" || RankedCpp || MixedPolicy is not null || IsRanked(plan) ||
