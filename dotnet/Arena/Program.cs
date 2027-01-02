@@ -33,6 +33,7 @@ internal static class Program
             if (args is ["self-test-video"])
             {
                 VideoSelfTest.Run();
+                await FrameSelfTest.RunAsync();
                 Console.WriteLine("Video self-test passed.");
                 return 0;
             }
@@ -48,7 +49,7 @@ internal static class Program
                 try { return await TraceCommand.RunAsync(args[1..], Console.Out, cancel.Token); }
                 finally { Console.CancelKeyPress -= onCancel; }
             }
-            var opts = new Options(args[1..]);
+            var opts = new Options(args[0] == "render-frames" ? FrameCommand.Normalize(args[1..]) : args[1..]);
             switch (args[0])
             {
                 case "catalog":
@@ -63,12 +64,18 @@ internal static class Program
                 case "review":
                     ReviewCommand.Run(opts);
                     return 0;
+                case "render-frames":
                 case "video":
                 {
                     using var cancel = new CancellationTokenSource();
                     ConsoleCancelEventHandler onCancel = (_, ev) => { ev.Cancel = true; cancel.Cancel(); };
                     Console.CancelKeyPress += onCancel;
-                    try { await VideoCommand.RunAsync(opts, cancel.Token); return 0; }
+                    try
+                    {
+                        if (args[0] == "render-frames") await FrameCommand.RunAsync(opts, cancel.Token);
+                        else await VideoCommand.RunAsync(opts, cancel.Token);
+                        return 0;
+                    }
                     finally { Console.CancelKeyPress -= onCancel; }
                 }
                 case "run":
@@ -198,6 +205,8 @@ internal static class Program
                   | --events [--from MM:SS] [--to MM:SS] [--area X1,Y1,X2,Y2] [--category KIND] [--offset N] [--limit N]
                   | --orders --from MM:SS [--to MM:SS] [--kind KIND] [--offset N] [--limit N]
                   | --stats | --charts)
+          render-frames --replay FILE --frame N [N ...] --out NEW_DIR
+                        [--cell X Y] [--zoom 0.5..4] [--viewer FILE] [--game DIR]
           video --replay FILE (--auto | --director FILE) --out FILE.mp4 [--lock-seat 1|2]
                 [--resolution 1280x720] [--fps 30] [--crf 20] [--audio none] [--raw-hash]
                 [--game DIR] [--viewer FILE] [--ffmpeg FILE]

@@ -33,11 +33,10 @@ RaArena review --run runs/practice --round 1 --orders --from 00:00 --to 00:20 --
 
 自测不会自动出图。模型可以先从 `--events` 找到损失发生的帧和格坐标，再对比事发前后的画面。也可以直接使用已完成的 VERA20K 自测回放，无需生成复盘包、trace 或视频。
 
-在仓库根目录按[观战器说明](vera-viewer.md)构建当前版本的 viewer，准备同版本游戏素材、可用的图形设备和带 FreeType 的 Pillow 10.1 以上版本。离屏渲染仍需满足 viewer 的运行条件。
+在仓库根目录按[观战器说明](vera-viewer.md)构建当前版本的 viewer，准备同版本游戏素材和可用的图形设备。裁判使用 .NET 直接绘制标注并写入 PNG，无需安装 Python、Pillow 或 FFmpeg。离屏渲染仍需满足 viewer 的运行条件。
 
 ```bash
-python -m pip install "Pillow>=10.1"
-python tools/render-frames.py --replay runs/practice/replays/round-1.json --frame 317 450 900 --cell 39 82 --zoom 1.2 --out runs/practice/base
+RaArena render-frames --replay runs/practice/replays/round-1.json --frame 317 450 900 --cell 39 82 --zoom 1.2 --out runs/practice/base
 ```
 
 按实际对局替换帧号和中心格。省略 `--cell X Y` 时镜头对准 P1 出生点。`--zoom` 默认 1，范围 0.5 到 4，数值越大看得越近。地图边缘的镜头受游戏自身限制。可用 `--viewer` 指定观战器程序，素材目录依次取 `--game`、`RA_ARENA_GAME_DIR`、`RA2_DIR`、`arena.local.json` 的 `gameDir`。

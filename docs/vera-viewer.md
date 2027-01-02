@@ -46,6 +46,10 @@ cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --pr
 
 可用 `--arena-replay` 的 `--replay-capture <绝对路径.png>` 诊断末帧。路径须在源码仓库外且文件（包括同名 `.json`）均不存在。观战器用隐藏窗口和 GPU 渲染，写出 1280×960 PNG 与同名 JSON 哈希校验回执后退出。需要指定帧或录制视频时，改用下文的控制模式。
 
+## 从回放抽帧
+
+用 `RaArena render-frames --replay match.json --frame 0 317 900 --out runs/frames` 从一局回放批量导出带标注的 PNG 和 `index.json`。可用 `--cell X Y` 和 `--zoom 1.5` 调整镜头。详见[抽帧说明](agent-review.md)。用 `RaArena self-test-video` 运行无游戏资源的合成回归。
+
 ## 自适应 VERA 陪练回放
 
 从 0.5.4 起，`native-vera` 对局与其他对局共用 `ra-arena-viewer`。原版 RA2 与尤里的复仇使用各自的资源和规则，播放器根据开局记录选择。使用控制模式播放原版 RA2 时，启动时传入 `--arena-replay 文件路径`，首条加载回执的 `id` 为 `null`。切换游戏版本时需重启播放器。旧引擎生成的回放仍需对应版本的工具。

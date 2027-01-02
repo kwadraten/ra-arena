@@ -82,12 +82,7 @@ internal static class VideoCommand
             Directory.Exists(output) || Assets.IsWithin(retail, output))
             throw new ArgumentException("--out must be a new .mp4 file outside the retail game directory");
         VideoDirector? director = script is null ? null : VideoDirector.Parse(await File.ReadAllTextAsync(script, ct));
-        string executable = "ra-arena-viewer" + (OperatingSystem.IsWindows() ? ".exe" : "");
-        string viewer = opt.Viewer is { } path ? Path.GetFullPath(path) : new[] {
-            Path.Combine(root, "target", "fast", executable),
-            Path.Combine(root, "third_party", "vera20k", "target", "fast", executable),
-        }.FirstOrDefault(File.Exists) ?? Path.Combine(root, "target", "fast", executable);
-        if (!File.Exists(viewer)) throw new FileNotFoundException($"Viewer not found: {viewer}; see docs/vera-viewer.md");
+        string viewer = ResolveViewer(root, opt.Viewer);
         var clock = Stopwatch.StartNew();
         // Encode beside the destination, so publishing is atomic even when temp lives on a different volume.
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
@@ -107,10 +102,8 @@ internal static class VideoCommand
 
         async Task EncodeAsync()
         {
-            var args = new List<string> { "--arena-control", "stdin", "--arena-replay", replay, "--offscreen", "--resolution", opt.Resolution, "--ra2-dir", retail };
-            if (locked is { } seat) args.AddRange(["--lock-view", seat.ToString()]);
-            using var control = new VideoChild(viewer, root, args, reply: true);
-            int id = 0;
+            using var control = new ViewerSession(viewer, root, replay, retail, opt.Resolution, locked);
+            var Send = control.Send;
             var opened = await Send("startup", null, ct);
             long last = opened.GetProperty("last_frame").GetInt64();
             int hz = opened.GetProperty("tick_hz").GetInt32();
@@ -260,40 +253,69 @@ internal static class VideoCommand
                 catch (IOException e) { throw new IOException($"ffmpeg could not accept a frame: {await encoder.DiagnosticAsync()}", e); }
                 hash?.AppendData(pixels);
             }
-
-            async Task<JsonElement> Send(string command, object? fields, CancellationToken token)
-            {
-                // --arena-replay selects the edition before loading assets and replies with a null id.
-                bool startup = command == "startup";
-                var request = new Dictionary<string, object?> { ["id"] = startup ? null : ++id, ["cmd"] = command };
-                if (fields is not null)
-                    foreach (var field in JsonSerializer.SerializeToElement(fields).EnumerateObject()) request[field.Name] = field.Value;
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(CommandTimeout);
-                try
-                {
-                    if (!startup)
-                    {
-                        await control.Process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), timeout.Token);
-                        await control.Process.StandardInput.FlushAsync(timeout.Token);
-                    }
-                    string line = await control.Process.StandardOutput.ReadLineAsync(timeout.Token)
-                        ?? throw new IOException($"Viewer exited during {command}: {await control.DiagnosticAsync()}");
-                    using var doc = JsonDocument.Parse(line);
-                    var responseId = doc.RootElement.GetProperty("id");
-                    bool ok = doc.RootElement.GetProperty("ok").GetBoolean();
-                    if (!ok && (responseId.ValueKind == JsonValueKind.Null || responseId.GetInt32() == id))
-                        throw new InvalidDataException($"Viewer {command}: {doc.RootElement.GetProperty("error").GetProperty("message").GetString()}");
-                    if (startup ? responseId.ValueKind != JsonValueKind.Null
-                        : responseId.ValueKind != JsonValueKind.Number || responseId.GetInt32() != id)
-                        throw new InvalidDataException("Viewer reply ID mismatch");
-                    return doc.RootElement.GetProperty("result").Clone();
-                }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                { throw new IOException($"Viewer {command} timed out"); }
-            }
         }
     }
+
+    internal static string ResolveViewer(string root, string? supplied)
+    {
+        string executable = "ra-arena-viewer" + (OperatingSystem.IsWindows() ? ".exe" : "");
+        string viewer = supplied is { } path ? Path.GetFullPath(path) : new[] {
+            Path.Combine(root, "target", "fast", executable),
+            Path.Combine(root, "third_party", "vera20k", "target", "fast", executable),
+        }.FirstOrDefault(File.Exists) ?? Path.Combine(root, "target", "fast", executable);
+        if (!File.Exists(viewer)) throw new FileNotFoundException($"Viewer not found: {viewer}; see docs/vera-viewer.md");
+        return viewer;
+    }
+
+    internal sealed class ViewerSession : IDisposable
+    {
+        private readonly VideoChild control;
+        private int id;
+
+        internal ViewerSession(string viewer, string root, string replay, string retail,
+            string resolution, int? locked = null)
+        {
+            var args = new List<string> { "--arena-control", "stdin", "--arena-replay", replay, "--offscreen", "--resolution", resolution, "--ra2-dir", retail };
+            if (locked is { } seat) args.AddRange(["--lock-view", seat.ToString()]);
+            control = new VideoChild(viewer, root, args, reply: true);
+        }
+
+        internal Task CheckExitAsync(CancellationToken ct) => control.CheckExitAsync(ct);
+        public void Dispose() => control.Dispose();
+
+        internal async Task<JsonElement> Send(string command, object? fields, CancellationToken token)
+        {
+            // --arena-replay selects the edition before loading assets and replies with a null id.
+            bool startup = command == "startup";
+            var request = new Dictionary<string, object?> { ["id"] = startup ? null : ++id, ["cmd"] = command };
+            if (fields is not null)
+                foreach (var field in JsonSerializer.SerializeToElement(fields).EnumerateObject()) request[field.Name] = field.Value;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(CommandTimeout);
+            try
+            {
+                if (!startup)
+                {
+                    await control.Process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), timeout.Token);
+                    await control.Process.StandardInput.FlushAsync(timeout.Token);
+                }
+                string line = await control.Process.StandardOutput.ReadLineAsync(timeout.Token)
+                    ?? throw new IOException($"Viewer exited during {command}: {await control.DiagnosticAsync()}");
+                using var doc = JsonDocument.Parse(line);
+                var responseId = doc.RootElement.GetProperty("id");
+                bool ok = doc.RootElement.GetProperty("ok").GetBoolean();
+                if (!ok && (responseId.ValueKind == JsonValueKind.Null || responseId.GetInt32() == id))
+                    throw new InvalidDataException($"Viewer {command}: {doc.RootElement.GetProperty("error").GetProperty("message").GetString()}");
+                if (startup ? responseId.ValueKind != JsonValueKind.Null
+                    : responseId.ValueKind != JsonValueKind.Number || responseId.GetInt32() != id)
+                    throw new InvalidDataException("Viewer reply ID mismatch");
+                return doc.RootElement.GetProperty("result").Clone();
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            { throw new IOException($"Viewer {command} timed out"); }
+        }
+    }
+
 
     private sealed class VideoChild : IDisposable
     {
