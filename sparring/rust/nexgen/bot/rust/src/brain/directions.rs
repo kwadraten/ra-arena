@@ -462,7 +462,7 @@ pub(super) use campaign::reaction::Reaction;
 
 pub(super) use march::Paths;
 #[path="timing.rs"] mod timing;
-pub(super) use timing::{DefenseGoals,OpeningMemo,OrdinaryGoals};
+pub(super) use timing::{FiringMemo,OpeningMemo};
 
 pub(super) fn accessible(v:&View,u:&Object,cell:Pos)->bool{march::allowed(v,cell,march::domain(v,u))}
 

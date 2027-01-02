@@ -51,11 +51,30 @@ fn permits_at(w:&World,u:&Object,t:&Object,options:&[Arm],point:Pos,at:Vector,to
     let length=super::super::situation::cells(origin,to);
     options.iter().any(|arm|(arm.range<0.||length<=arm.range)&&w.clear_shot(u,point,t,raw(t),arm))
 }
-// Within a single view, equal mobile firing profiles can share candidate
-// cells. The movement search always starts from the individual shooter.
+// Equal mobile firing profiles may share goals. A route belongs only to
+// the exact shooter and target within the current immutable house view.
+type GoalKey=(Ptr,Ptr,i32,i32,i32,bool);
+type SharedCells=std::sync::Arc<HashSet<Pos>>;
+type Shooter=std::sync::Arc<super::super::profiles::Profile>;
 type FiringKey=(GoalKey,Pos,Ptr,i32,bool,bool,u64);
-pub(in crate::brain) type OrdinaryGoals=HashMap<FiringKey,Vec<(Shooter,Vec<Arm>,SharedCells)>>;
-fn firing_cells(v:&View,u:&Object,t:&Object,options:&[Arm],stop:f64)->SharedCells{
+#[derive(Default)]
+pub(in crate::brain) struct FiringMemo {
+    ordinary: HashMap<FiringKey, Vec<(Shooter, Vec<Arm>, SharedCells)>>,
+    defended: HashMap<GoalKey, Vec<(Shooter, SharedCells)>>,
+    pairs: HashMap<(Ptr, Ptr, bool), Option<Firing>>,
+}
+#[cfg(test)]
+impl FiringMemo {
+    pub(in crate::brain) fn counts(v: &View) -> (usize, usize) {
+        v.firing.borrow().as_ref().map_or((0, 0), |m| {
+            (m.defended.values().map(Vec::len).sum(), m.pairs.len())
+        })
+    }
+}
+fn canonical(v: &View, o: &Object) -> bool {
+    v.snap.index.get(&o.pointer_self).is_some_and(|&base| std::ptr::eq(base, o))
+}
+fn firing_cells(v:&View,u:&Object,t:&Object,options:&[Arm],stop:f64,memo:&mut FiringMemo)->SharedCells{
     let w=v.w;let target=raw(t);let kind=march::domain(v,u);
     let collect=||{
         let mut goals=HashSet::new();
@@ -72,8 +91,7 @@ fn firing_cells(v:&View,u:&Object,t:&Object,options:&[Arm],stop:f64)->SharedCell
     let Some(profile)=w.profile(u)else{return collect()};
     let base=(t.pointer_self,u.pointer_house,kind,super::super::fire::target_domain(u),u.object_type as i32,u.on_bridge);
     let key=(base,target,t.pointer_house,super::super::fire::target_domain(t),t.on_bridge,u.deployed,stop.to_bits());
-    let mut memo=v.firing_cells.borrow_mut();
-    let bucket=memo.get_or_insert_with(Default::default).entry(key).or_default();
+    let bucket=memo.ordinary.entry(key).or_default();
     for (prior,arms,cells)in bucket.iter(){
         if (Shooter::ptr_eq(prior,&profile)||prior==&profile)&&arms.as_slice()==options{return cells.clone()}
     }
@@ -81,7 +99,7 @@ fn firing_cells(v:&View,u:&Object,t:&Object,options:&[Arm],stop:f64)->SharedCell
     bucket.push((profile,options.to_vec(),cells.clone()));
     cells
 }
-fn ordinary(v:&View,u:&Object,t:&Object,options:&[Arm])->Option<Firing>{
+fn ordinary(v:&View,u:&Object,t:&Object,options:&[Arm],memo:&mut FiringMemo)->Option<Firing>{
     let w=v.w;let pos=raw(u);let target=raw(t);
     if permits(w,u,t,options,pos){return Some(Firing{cost:0.,goal:pos,stop:0.,route:vec![]})}
     let r=reach(options);if r<=0.{return None}
@@ -90,20 +108,33 @@ fn ordinary(v:&View,u:&Object,t:&Object,options:&[Arm])->Option<Firing>{
         let cost=march::distance(v,u,target,stop,INF);
         if cost.is_finite(){return Some(Firing{cost,goal:target,stop,route:vec![]})}
     }
-    let goals=firing_cells(v,u,t,options,stop);
+    let goals=firing_cells(v,u,t,options,stop,memo);
     let (cost,p)=march::nearest(v,u,goals.iter().copied(),INF)?;
     Some(Firing{cost,goal:mid(p),stop:0.5,route:vec![]})
 }
-// One immutable house view. Only the set of safe cells is shared. Each
-// shooter still uses its own position, path, detour budget and stopping point.
-type GoalKey=(Ptr,Ptr,i32,i32,i32,bool);
-type SharedCells=std::sync::Arc<HashSet<Pos>>;
-type Shooter=std::sync::Arc<super::super::profiles::Profile>;
-pub(in crate::brain) type DefenseGoals=HashMap<GoalKey,Vec<(Shooter,SharedCells)>>;
-
 pub(super) fn firing(v:&View,u:&Object,t:&Object,owners:&[Ptr])->Option<Firing>{
-    let w=v.w;let options=v.eligible(u,t);let mut r=ordinary(v,u,t,&options)?;
-    if !owners.contains(&u.pointer_house){return Some(r)}
+    // Projected objects retain their IDs when moved or deployed. Never let
+    // them read or populate a real pair's result. Owners affect only whether
+    // the shooter's route must avoid hostile batteries.
+    let real = canonical(v, u) && canonical(v, t);
+    let ours = owners.contains(&u.pointer_house);
+    let key = (u.pointer_self, t.pointer_self, ours);
+    let mut slot = v.firing.borrow_mut();
+    let memo = slot.get_or_insert_with(Default::default);
+    if real {
+        if let Some(result) = memo.pairs.get(&key) { return result.clone() }
+    }
+    let result = plan_firing(v, u, t, ours, real, memo);
+    // Bound retained routes in mass battles. A full cache changes only
+    // the amount of work. Negative results are reusable too.
+    if real && memo.pairs.len() < 1024 && result.as_ref().is_none_or(|r| r.route.len() <= 512) {
+        memo.pairs.insert(key, result.clone());
+    }
+    result
+}
+fn plan_firing(v:&View,u:&Object,t:&Object,ours:bool,real:bool,memo:&mut FiringMemo)->Option<Firing>{
+    let w=v.w;let options=v.eligible(u,t);let mut r=ordinary(v,u,t,&options,memo)?;
+    if !ours{return Some(r)}
     let exposure=Exposure::new(v,u);if !exposure.defended(){return Some(r)}
     let a=raw(u);let end=approach_point(a,r.goal,r.stop);
     let point=(end.0 as i32,end.1 as i32);
@@ -118,13 +149,11 @@ pub(super) fn firing(v:&View,u:&Object,t:&Object,owners:&[Ptr])->Option<Firing>{
         }}
         SharedCells::new(cells)
     };
-    let canonical=|o:&Object|v.snap.index.get(&o.pointer_self).is_some_and(|&base|std::ptr::eq(base,o));
-    let cacheable=u.object_type!=6&&canonical(u)&&canonical(t)&&w.catalog.origin(u,w.name(u))==a;
+    let cacheable=u.object_type!=6&&real&&w.catalog.origin(u,w.name(u))==a;
     let shooter=cacheable.then(||w.profile(u)).flatten().filter(|p|p.reg==w.name(u));
     let goals=if let Some(profile)=shooter{
         let key=(t.pointer_self,u.pointer_house,kind,super::super::fire::target_domain(u),u.object_type as i32,u.on_bridge);
-        let mut memo=v.defense_goals.borrow_mut();
-        let entries=memo.entry(key).or_default();
+        let entries=memo.defended.entry(key).or_default();
         if let Some((_,cells))=entries.iter().find(|(prior,_)|Shooter::ptr_eq(prior,&profile)||prior==&profile){
             cells.clone()
         }else{
@@ -135,14 +164,14 @@ pub(super) fn firing(v:&View,u:&Object,t:&Object,owners:&[Ptr])->Option<Firing>{
     }else{collect()};
     let max=(r.cost.max(4.)*number_setting(v,"DetourRatio",2.)).min(r.cost+number_setting(v,"DetourExtra",40.));
     if !goals.is_empty(){
-        if let Some(path)=march::detour(v,u,raw(t),reach,&HashSet::new(),&[],Some(&goals),12000,max,|a,b|exposure.segment(a,b)){
+        if let Some(path)=march::firing_route(v,u,raw(t),reach,Some(&goals),Some(&exposure),max){
             if let Some(&last)=path.last(){
                 let cost=super::super::profiles::compensated(std::iter::once(&a).chain(path.iter()).zip(&path).map(|(&a,&b)|gap(a,b)));
                 return Some(Firing{cost,goal:last,stop:0.,route:path})
             }
         }
     }
-    if let Some(mut path)=march::detour(v,u,r.goal,r.stop,&HashSet::new(),&[],None,12000,INF,|_,_|true){
+    if let Some(mut path)=march::firing_route(v,u,r.goal,r.stop,None,None,INF){
         if path.last().is_none_or(|&p|march::d(end,p)>0.01){path.push(point)}
         r.route=path
     }else{
@@ -210,7 +239,7 @@ pub(super) fn projection_at(v:&View,teams:[&[&Object];2],owners:&[Ptr],motion:&M
     let tag=|u:&Object|{
         if !immutable||position(u)!=location(u){return None}
         let p=u.pointer_self;
-        v.snap.index.get(&p).filter(|&&base|std::ptr::eq(base,u)).map(|_|(p,motion.get(&p).copied(),rates[&p].to_bits(),assault.is_none_or(|a|a.contains(&p))))
+        canonical(v,u).then(||(p,motion.get(&p).copied(),rates[&p].to_bits(),assault.is_none_or(|a|a.contains(&p))))
     };
     let mut r=Opening::default();
     for side in 0..2{for &u in teams[side]{for &t in teams[1-side]{
