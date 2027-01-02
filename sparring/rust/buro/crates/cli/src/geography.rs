@@ -685,6 +685,43 @@ impl Geography {
             .filter(|p| p.d(from) > 4)
             .min_by_key(|p| p.d(toward) + p.d(from) / 3)
     }
+    /// Four disjoint 3x3 follow-up foundations, with a one-cell lane.
+    /// Only measured buildable ground contributes. A slot is a preference,
+    /// never permission to place a building.
+    pub(crate) fn growth_slots(
+        &self,
+        at: Cell,
+        (w, h): (i32, i32),
+        busy: impl Fn(Cell) -> bool,
+    ) -> i32 {
+        let Cell(x, y) = at;
+        let level = self.foundation_level(at);
+        [
+            Cell(x - 4, y),
+            Cell(x + w + 1, y),
+            Cell(x, y - 4),
+            Cell(x, y + h + 1),
+        ]
+        .into_iter()
+        .filter(|p| {
+            (0..3).all(|dx| {
+                (0..3).all(|dy| {
+                    let q = Cell(p.0 + dx, p.1 + dy);
+                    let Some(i) = idx(q) else { return false };
+                    (if self.flags[i] != 0 {
+                        self.flags[i] & (2 | 4 | 8 | 16 | 32) == 2 && self.land[i] != 5
+                    } else {
+                        matches!(self.land[i], 0 | 1)
+                    }) && !self.unfit(i)
+                        && self.in_playfield(q)
+                        && self.foundation_level(q) == level
+                        && !busy(q)
+                })
+            })
+        })
+        .count() as i32
+    }
+
     pub fn deploy_move<'a>(
         &self,
         w: &World<'a>,
@@ -706,7 +743,18 @@ impl Geography {
                             && (0..shape.1).contains(&(other.pos.1 - o.1))
                     })
                     .count();
-                (!flat, blocked, p.d(u.pos), p.d(w.rally))
+                let room = if flat && blocked == 0 {
+                    self.growth_slots(o, shape, |q| w.bases.iter().any(|b| b.pos.d(q) <= 5))
+                } else {
+                    0
+                };
+                (
+                    !flat,
+                    blocked,
+                    p.d(u.pos) + (3 - room.min(3)) * 12,
+                    p.d(w.rally),
+                    p,
+                )
             })
     }
 }
@@ -730,6 +778,27 @@ mod edge_tests {
         };
         g.update(&World::read(&v).unwrap());
         g
+    }
+
+    #[test]
+    fn plot_reposition_prefers_a_build_ring_to_a_dead_end() {
+        for (case, open, expected) in [("cramped", false, "room"), ("open", true, "near")] {
+            let rows = (6..=26).map(|y| json!({"x":6,"y":y,
+                "cells": if open || (9..=12).contains(&y) {"g".repeat(21)} else {format!("{}{}", "2".repeat(8),"g".repeat(13))}})).collect::<Vec<_>>();
+            let v = json!({"tick":1,"frame":16,"rally":[10,10],"buildings":[],
+                "actions":[{"id":"near","unit":"m","kind":"move","x":10,"y":10},
+                    {"id":"room","unit":"m","kind":"move","x":15,"y":10}],
+                "units":[{"id":"m","type":"AMCV","category":"vehicle","x":11,"y":10,"health":100}],
+                "enemies":[],"neutralBuildings":[],"production":[],"terrain":[],"exploredTerrain":rows});
+            let w = World::read(&v).unwrap();
+            let mut map = Geography::default();
+            map.update(&w);
+            assert_eq!(
+                map.deploy_move(&w, w.units[0], (4, 4)).unwrap()["id"],
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]

@@ -275,6 +275,36 @@ impl Construction {
             }
             tasks.occupied.insert(actor);
             let deploy = w.actions(u).find(|a| a["kind"] == "deploy");
+            // An undeployed, unassigned vehicle can gain building space
+            // even on land with no deposits. Never delay an emergency
+            // redeployment or change an accepted journey.
+            if !waiting
+                && deploy.is_some()
+                && (!first || w.frame == 0)
+                && !self.stepped.contains_key(&actor)
+                && turn.policy.knobs.on("site-plan")
+                && turn.map.growth_slots(origin(u.pos, shape), shape, |q| {
+                    w.bases.iter().any(|b| b.pos.d(q) <= 5)
+                }) <= 1
+                && !turn
+                    .intel
+                    .targets
+                    .iter()
+                    .any(|e| e.enemy && e.center().d(u.pos) <= 16 * 16)
+                && let Some(step) = turn.map.deploy_move(w, u, shape)
+                && let Some(p) = Cell::at(step)
+                && p.d(u.pos) <= 16
+                && turn.map.visible(p)
+                && turn.map.buildable(w, origin(p, shape), shape)
+                && !turn.intel.knowledge.avoid(u.pos, p)
+                && turn.map.growth_slots(origin(p, shape), shape, |q| {
+                    w.bases.iter().any(|b| b.pos.d(q) <= 5)
+                }) >= 3
+            {
+                orders.push((248, Intent::Offered(step)));
+                tasks.events.push("yard_room");
+                continue;
+            }
             if waiting || deploy.is_some() {
                 tasks.deploying.reserve(actor, u.pos);
             }

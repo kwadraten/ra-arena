@@ -39,7 +39,7 @@ impl Race {
     // A missing sample leaves the chart intact. Only a survey that removes
     // its last deposit can invalidate a district here.
     pub(in crate::investment) fn depleted(&self, t: &Turn) -> bool {
-        self.routine() && !t.map.atlas.authored() && t.map.atlas.fields.is_empty()
+        self.routine() && t.map.atlas.fields.is_empty()
     }
 
     pub(super) fn relocation(&self) -> Option<Quote> {

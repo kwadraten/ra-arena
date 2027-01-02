@@ -114,13 +114,17 @@ impl Chart {
             .expect("nonempty deposit")
     }
 
-    /// Publish the census into a runtime atlas. A supplied static snapshot
-    /// always wins. Returns whether the published fields changed.
+    /// Preserve authored deposits. An empty initial layer can still grow
+    /// ore after the start, independently of the static tech sites.
     pub fn observe(&mut self, w: &World, book: &Book, atlas: &mut Atlas) -> bool {
-        if atlas.authored() || book.ore <= 0 {
+        if atlas.static_fields() || book.ore <= 0 {
             return false;
         }
-        self.learn(w, book);
+        // World already indexed every ore sample. A bare view can only
+        // remove old cells, and a deferred publication must still run.
+        if !w.ores.is_empty() || !self.cells.is_empty() {
+            self.learn(w, book);
+        }
         if !self.dirty
             || self
                 .refreshed
@@ -267,6 +271,28 @@ mod tests {
             assert!(!step(&mut c, &mut a, frame, vec![]), "frame {frame}");
         }
         assert_eq!(a.fields[0].cells, 5);
+    }
+
+    #[test]
+    fn plot_empty_initial_resource_layer_can_grow_and_deplete() {
+        let mut c = Chart::default();
+        let mut a = Atlas::default();
+        a.map_hash = "static".into();
+        a.sites.push(("CAOILD".into(), Cell(20, 14)));
+        for (frame, value) in [(0, 100), (64, 0), (128, 200)] {
+            let cells = (15..18)
+                .map(|x| {
+                    if value == 0 {
+                        json!({"x":x,"y":16,"kind":0})
+                    } else {
+                        ore(x, 16, value)
+                    }
+                })
+                .collect();
+            assert!(step(&mut c, &mut a, frame, cells), "frame {frame}");
+            assert_eq!(a.fields.len(), usize::from(value > 0));
+            assert_eq!(a.sites.len(), 1);
+        }
     }
 
     #[test]

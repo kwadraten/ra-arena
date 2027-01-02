@@ -27,7 +27,7 @@ fn shortage(p: Plant, workers: i32, docks: i32, price: i32) -> (bool, bool) {
     let paid = p.stock >= (p.workers as i64 + 1) * i64::from(price.max(0)) * 2;
     let worker = paid && p.workers < workers && p.workers < p.docks * p.per;
     let dock =
-        p.docks < docks && (p.docks == 1 || paid && p.workers >= workers.min(p.docks * p.per));
+        p.docks < docks && paid && (p.docks == 1 || p.workers >= workers.min(p.docks * p.per));
     (worker, dock)
 }
 
@@ -145,9 +145,11 @@ fn plant(t: &Turn, m: &Investment) -> Option<(usize, Plant)> {
         docks: t.w.count(&[REFINERY[i]]),
         factories: 1,
         per: t.book.harvesters_per_refinery[i],
-        stock: t.map.atlas.fields.iter().fold(0_i64, |sum, f| {
-            let (ore, gems) = crate::investment::volume(&t.map.atlas, *f);
-            sum + ore * i64::from(t.book.ore) + gems * i64::from(t.book.gems)
+        stock: m.controlled_ore.unwrap_or_else(|| {
+            t.map.atlas.fields.iter().fold(0_i64, |sum, f| {
+                let (ore, gems) = crate::investment::volume(&t.map.atlas, *f);
+                sum + ore * i64::from(t.book.ore) + gems * i64::from(t.book.gems)
+            })
         }),
     };
     Some((i, plant))
@@ -224,7 +226,10 @@ fn bids(t: &Turn, m: &Investment, p: &Production, retired: Option<&str>) -> Vec<
     if short {
         out.push((236, worker.to_owned()));
     }
-    if dock {
+    // Without a survey, retain the existing second-dock insurance.
+    // A measured zero is evidence against it, even in a rich treasury.
+    let unsurveyed = m.controlled_ore.is_none() && t.map.atlas.fields.is_empty();
+    if dock || unsurveyed && plant.docks == 1 && goal.1 >= 2 && plant.per > 0 {
         out.push((236, depot.to_owned()));
     }
     out
@@ -320,11 +325,17 @@ mod tests {
             ..BASE
         };
         assert_eq!(shortage(poor, 4, 3, 1400), (false, false));
-        // The second dock also protects against the loss of the first one.
-        assert_eq!(
-            shortage(Plant { stock: 0, ..BASE }, 4, 3, 1400),
-            (false, true)
-        );
+    }
+
+    #[test]
+    fn plot_even_the_second_dock_needs_recoverable_stock() {
+        for (stock, dock) in [(0, false), (1399, false), (5600, true), (60000, true)] {
+            assert_eq!(
+                shortage(Plant { stock, ..BASE }, 4, 3, 1400).1,
+                dock,
+                "stock={stock}"
+            );
+        }
     }
 
     #[test]

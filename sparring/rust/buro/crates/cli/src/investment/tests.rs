@@ -2,6 +2,62 @@ use super::*;
 use serde_json::{Value, json};
 mod mobile;
 mod unload;
+
+#[test]
+fn plot_count_local_stock_once_and_reassess_after_depletion() {
+    use crate::{geography::Geography, tracking::Registry};
+    let mut v = race::tests::board();
+    v["exploredTerrain"] = json!(
+        (1..=40)
+            .map(|y| json!({"x":1,"y":y,"cells":"g".repeat(72)}))
+            .collect::<Vec<_>>()
+    );
+    let w = World::read(&v).unwrap();
+    let book = race::tests::catalog();
+    let ids = Registry::default().advance(&w, &book);
+    let mut map = Geography::default();
+    map.update(&w);
+    let policy = crate::options::Policy::default();
+    let intel = Intel::read(&w, &book, policy);
+    let mut market = Investment::default();
+    for (case, amount) in [
+        ("poor", 10),
+        ("rich", 300),
+        ("depleted", 0),
+        ("regrowth", 40),
+    ] {
+        let local = Cell(13, 14);
+        let remote = Cell(60, 20);
+        map.atlas.fields = vec![
+            Field {
+                pos: local,
+                cells: 10,
+                gems: 0,
+            },
+            Field {
+                pos: remote,
+                cells: 100,
+                gems: 100,
+            },
+        ];
+        map.atlas.bales_by_region.insert(local, (10 + amount, 0));
+        map.atlas.bales_by_region.insert(remote, (0, 10000));
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            book: &book,
+            intel: &intel,
+            policy,
+            map: &map,
+        };
+        market.observe(&t, &mut Activity::default());
+        assert_eq!(
+            market.mining_stock(&t),
+            Some(i64::from(amount * book.ore)),
+            "{case}"
+        );
+    }
+}
 #[test]
 fn serial_depot_and_late_expansion_can_reverse_a_split() {
     let near = Patch {

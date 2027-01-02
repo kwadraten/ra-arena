@@ -198,6 +198,7 @@ impl Survey {
 
 pub(crate) struct Plan {
     core: Cell,
+    extend: bool,
     /// Percent of trust in the direction of the rival.
     trust: i32,
     /// From the yard outward, toward the rival.
@@ -275,6 +276,7 @@ impl Plan {
             .map_or(w.home, |b| middle(b.pos, size(b.code)));
         let mut plan = Self {
             core,
+            extend: map.recent_coverage(core, w.frame) >= 12,
             trust: 0,
             road: vec![],
             gate: None,
@@ -627,6 +629,12 @@ impl Plan {
         let shallow = |want: i32, price: i32| (want - depth).max(0) * price * self.trust / 100;
         let near = |list: &[Cell]| list.iter().map(|p| p.d(here).isqrt()).min();
         let mut cost = self.traffic(turn, code, at);
+        // Cheap anchors can extend a cramped build ring. Do not pay for
+        // hypothetical space in the dark or sacrifice a factory exit.
+        if self.extend && s.base_normal && matches!(role, Duty::Power | Duty::Barracks | Duty::Rear)
+        {
+            cost -= turn.map.growth_slots(at, size, |q| self.taken.contains(&q)) * 55;
+        }
         if matches!(role, Duty::Factory | Duty::Refinery) && under_fire(turn, &s, at) {
             // As costly as a blocked exit. A flat charge preserves the
             // original ranking when every legal site is under fire.
