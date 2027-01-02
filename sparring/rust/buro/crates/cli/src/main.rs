@@ -292,6 +292,7 @@ impl Bot {
             self.seats.observe(&w, &self.book, &mut self.map, &known);
         }
         self.registry.disable_motion = !self.policy.knobs.on("motion-track");
+        self.registry.stable_units = self.policy.knobs.on("stable-units");
         mark("view");
         let tracks = self.registry.advance(&w, &self.book);
         mark("tracking");

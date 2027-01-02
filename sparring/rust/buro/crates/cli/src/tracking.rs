@@ -1,4 +1,5 @@
-//! Short-lived, conservative correspondence for owned units. Aliases only live in Frame.
+//! Owned uN keys identify units across consecutive observations in this seat.
+//! Action subjects always come from the current Frame.
 //! An Actor can carry an interchangeable infantry slot. Only individual
 //! correspondences carry history in Frame::previous. Neither is an engine ID.
 mod motion;
@@ -8,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone)]
 struct Seen {
     actor: Actor,
+    key: Option<u32>,
     code: String,
     pos: Cell,
     hp: Option<i32>,
@@ -18,13 +20,24 @@ struct Seen {
 pub struct Registry {
     next: u64,
     at: u32,
+    tick: Option<u32>,
+    identity_stream: bool,
     old: Vec<Seen>,
+    /// Enabled by the Arena adapter. Other callers may supply frame-local aliases.
+    pub stable_units: bool,
     pub disable_motion: bool,
     pub matching: [u32; 5],
 }
-/// Product aliases are local to this observation. Several vehicles can be
-/// drawn on the same interior cell during factory unload, which makes their
-/// persistent identities ambiguous. Release each on the first clear cell.
+/// Only the canonical owned namespace carries the referee's identity guarantee.
+fn own_key(id: &str) -> Option<u32> {
+    let digits = id.strip_prefix('u')?;
+    if !matches!(digits.as_bytes().first(), Some(b'1'..=b'9')) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// A known identity does not mean the vehicle has left the factory bay.
 fn unloading<'a>(w: &World<'a>, book: &Book) -> BTreeSet<&'a str> {
     let bays = w
         .bases
@@ -149,6 +162,28 @@ fn near_x<'a>(old: &[Seen], entries: &'a [usize], x: i32, bound: i32) -> &'a [us
 impl Registry {
     pub fn advance<'a>(&mut self, w: &World<'a>, book: &Book) -> Frame<'a> {
         let dt = w.frame.saturating_sub(self.at);
+        // Plain JSON has stable aliases without events. Once an event stream
+        // starts, a missing batch also breaks continuity for that step.
+        let events = &w.view["identityEvents"];
+        self.identity_stream |= !events.is_null();
+        let consecutive = dt == 16
+            && self
+                .tick
+                .is_some_and(|tick| tick.checked_add(1) == Some(w.tick))
+            && (!self.identity_stream
+                || (events[0]["kind"] == "interval" && events[0]["frame"] == self.at));
+        let keys: Vec<_> = w
+            .units
+            .iter()
+            .map(|u| {
+                if self.stable_units {
+                    own_key(u.id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut known = BTreeMap::new();
         let survey = dt == 16 && !self.disable_motion && w.frame > self.at;
         let mut edges = motion::Edges::default();
         let mut back = vec![Closest::default(); w.units.len()];
@@ -156,10 +191,19 @@ impl Registry {
         if dt <= 192 {
             let mut indices: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
             for (j, o) in self.old.iter().enumerate() {
-                indices.entry(&o.code).or_default().push(j);
+                if let Some(key) = o.key {
+                    if consecutive {
+                        known.insert(key, j);
+                    }
+                } else {
+                    indices.entry(&o.code).or_default().push(j);
+                }
             }
             index_peers(&self.old, &mut indices);
             for (i, &o) in w.units.iter().enumerate() {
+                if keys[i].is_some() {
+                    continue;
+                }
                 let Some(peers) = indices.get(o.code) else {
                     continue;
                 };
@@ -201,14 +245,20 @@ impl Registry {
             .enumerate()
             .map(|(i, b)| b.unique().filter(|&j| next[j].unique() == Some(i)))
             .collect();
-        if dt > 0 && dt <= 32 && assigned.iter().any(Option::is_none) {
+        if dt > 0
+            && dt <= 32
+            && keys
+                .iter()
+                .zip(&assigned)
+                .any(|(k, a)| k.is_none() && a.is_none())
+        {
             let mut used = vec![false; self.old.len()];
             for &j in assigned.iter().flatten() {
                 used[j] = true;
             }
             let mut pending = BTreeMap::<&str, Vec<usize>>::new();
             for (j, old) in self.old.iter().enumerate() {
-                if !used[j] && old.hp.is_some() {
+                if old.key.is_none() && !used[j] && old.hp.is_some() {
                     pending.entry(&old.code).or_default().push(j);
                 }
             }
@@ -216,7 +266,7 @@ impl Registry {
             next.fill(Closest::default());
             index_peers(&self.old, &mut pending);
             for (i, &o) in w.units.iter().enumerate() {
-                if assigned[i].is_some() {
+                if keys[i].is_some() || assigned[i].is_some() {
                     continue;
                 }
                 let Some(js) = pending.get(o.code) else {
@@ -240,6 +290,16 @@ impl Registry {
         }
         let mut slots = vec![false; w.units.len()];
         self.matching = edges.solve(w, &self.old, &mut assigned, &mut slots);
+        // A missing key, replacement or clock gap must never fall back to a
+        // similarly positioned peer, even when both have identical health.
+        for (i, key) in keys.iter().enumerate() {
+            if let Some(key) = key {
+                assigned[i] = known
+                    .get(key)
+                    .copied()
+                    .filter(|&j| self.old[j].code == w.units[i].code);
+            }
+        }
         let mut result = Frame {
             unloading: unloading(w, book),
             units: BTreeMap::new(),
@@ -270,6 +330,7 @@ impl Registry {
             result.units.insert(actor, o);
             seen.push(Seen {
                 actor,
+                key: keys[i],
                 code: o.code.to_owned(),
                 pos: o.pos,
                 hp: o.hp,
@@ -282,6 +343,7 @@ impl Registry {
             });
         }
         self.old = seen;
+        self.tick = Some(w.tick);
         self.at = w.frame;
         result
     }

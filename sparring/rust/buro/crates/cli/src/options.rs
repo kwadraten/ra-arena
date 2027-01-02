@@ -446,6 +446,7 @@ pub const MODULES: &[&str] = &[
     "depot-retire",
     "volley-anchor",
     "volley-sentry",
+    "stable-units",
 ];
 /// One bit per module.
 pub type ModuleMask = [u64; MODULES.len().div_ceil(64)];
