@@ -27,6 +27,53 @@ mod paths;
 #[path = "retail/tower.rs"]
 mod tower;
 
+#[test]
+#[ignore = "requires retail RA2 and YR assets (RA2_DIR)"]
+fn vera_uses_player_economy_and_replays_in_both_editions() {
+    // Retail assets are selected process-wide, so launch each edition in its own host.
+    let host = || std::process::Command::new(env!("CARGO_BIN_EXE_ra-arena-vera"));
+    let ffa = host().args(["mode-info", "--ra2", "--stock-mode", "2"]).output().unwrap();
+    assert!(ffa.status.success(), "{}", String::from_utf8_lossy(&ffa.stderr));
+    let layer: serde_json::Value = serde_json::from_slice(&ffa.stdout).unwrap();
+    assert_eq!(layer["overrideFile"], "MPFreeForAll.ini");
+    assert_eq!(layer["overrideSha256"].as_str().unwrap().len(), 64);
+    for (ra2, map, namespace) in [(true, "MP02T2.MAP", "ra2"), (false, "PCOFDUNE.MAP", "yr")] {
+        let config = ReplayFile::new();
+        let replay = ReplayFile::new();
+        let mut cfg: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../examples/vera-hard-match.json")).unwrap();
+        cfg["map"] = map.into();
+        cfg["ra2"] = ra2.into();
+        cfg["stockMode"] = 1.into();
+        cfg["maxFrames"] = 32.into();
+        cfg["seats"][1]["name"] = "native-vera".into();
+        cfg["seats"][1]["difficulty"] = "vera".into();
+        fs::write(&config.0, cfg.to_string()).unwrap();
+        let output = host().args(["run", "--controller", "idle", "--config"])
+            .arg(&config.0).arg("--replay-out").arg(&replay.0).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let result: serde_json::Value = serde_json::from_str(
+            stdout.lines().find_map(|line| line.strip_prefix("RESULT ")).unwrap()
+        ).unwrap();
+        assert_eq!(result["effectiveMode"]["namespace"], namespace);
+        assert_eq!(result["nativeAiProof"]["difficulty"], "vera");
+        assert_eq!(result["frames"], 32);
+        let verify = || {
+            let mut cmd = host();
+            cmd.args(["verify", "--replay"]).arg(&replay.0).arg("--config").arg(&config.0);
+            cmd.output().unwrap()
+        };
+        let check = verify();
+        assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+        cfg["ra2"] = (!ra2).into();
+        fs::write(&config.0, cfg.to_string()).unwrap();
+        let mismatch = verify();
+        assert!(!mismatch.status.success());
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("replay edition differs"));
+    }
+}
+
 fn fixture() -> MatchConfig {
     MatchConfig::load(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/vera-match.json"),
@@ -1711,7 +1758,7 @@ mod extended {
             ));
             let protected = |s: &Simulation, id| {
                 s.entities().get(id).is_some_and(|e| {
-                    is_invulnerable(e.invulnerability.as_ref(), s.session().binary_frame())
+                    is_invulnerable(e.invulnerability(), s.session().binary_frame())
                 })
             };
             let changed = |s: &Simulation| {
@@ -2031,7 +2078,7 @@ mod extended {
             let entity = sim.entities().get(miner).expect("miner exists");
             (entity.position.rx(), entity.position.ry())
         };
-        let ore = {
+        let _initial_ore = {
             let registry = rules.overlay_registry();
             let grid = sim.overlay_grid().expect("retail map has an overlay grid");
             let on_lattice = LATTICE.iter().any(|(dx, dy)| {
@@ -3289,7 +3336,7 @@ fn contact_detection_uses_sensor_disguise_and_gap_state() {
             "{} ({id}) exposed through cloak/disguise: cloak={:?}, disguise={:?}, sensed={}, detected={}",
             sim.resolve(e.type_ref()),
             e.cloak().map(|c| c.is_fully_cloaked()),
-            e.seldom.disguise.as_ref().map(|d| d.is_disguised()),
+            e.disguise_state().map(|d| d.is_disguised()),
             sim.fog().senses_object_for_house(viewer, e),
             sim.fog()
                 .detects_disguise_for_house(viewer, e.position.rx(), e.position.ry()),
@@ -3308,9 +3355,7 @@ fn contact_detection_uses_sensor_disguise_and_gap_state() {
             sim.entities()
                 .get(id)
                 .unwrap()
-                .seldom
-                .disguise
-                .as_ref()
+                .disguise_state()
                 .unwrap()
                 .is_disguised()
         );
@@ -3530,7 +3575,6 @@ fn map_knowledge_shows_allies_and_admits_blind_march() {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
-#[cfg(not(vera_adaptive))]
 fn identity_projection_preserves_gameplay() {
     let retail = game_dir(None).unwrap();
     let mut cfg = fixture();
@@ -3657,6 +3701,15 @@ fn native_hard_grant_and_single_seat_protocol() {
     let [human, ai] = [0, 1].map(|i| sim.houses().get(&game.owners[i]).unwrap());
     assert_eq!(human.economy().available_money(), 10_000);
     assert_eq!(ai.economy().available_money(), 50_000);
+
+    // Selecting the Vera commander in the same host must remove the classic grant.
+    let mut fair = skirmish();
+    fair.seats[1].difficulty = Some("vera".into());
+    let fair_game = launch(&retail, &fair).unwrap();
+    for owner in &fair_game.owners {
+        let house = fair_game.scene.sim().houses().get(owner).unwrap();
+        assert_eq!(house.economy().available_money(), 10_000);
+    }
     assert!(
         ra_arena_vera::launch::prove_native_ai(
             sim,
@@ -3895,6 +3948,8 @@ fn live_gap_is_not_an_end_and_host_failure_stops_playback() {
     send.send(LiveReplayEvent::Frame(
         vera20k_core::sim::replay::ReplayTick {
             tick: produced.tick.tick,
+            bot_inputs: Vec::new(),
+            computer_inputs: Vec::new(),
             commands: Vec::new(),
             state_hash: produced.tick.state_hash,
             arena_score_tail: false,

@@ -72,7 +72,7 @@ fn read_scope(house : Int64, owner : Int64, scope : Int, after : Int64) -> Page?
 
 /// One equality clause, always evaluated from this seat.
 pub fn find_equal(house : Int64, scope : Int, property : Int, value : Int64, after : Int64) -> Page? {
-  guard scope >= 0 && scope <= 8 && property >= 0 && property <= 240 else { return None }
+  guard scope >= 0 && scope <= 9 && property >= 0 && property <= 302 else { return None }
   let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L, 0L]
   query[0] = scope.to_int64()
   if scope == SCOPE_TYPES { query[3] = REF_TYPE | 4294967295L }

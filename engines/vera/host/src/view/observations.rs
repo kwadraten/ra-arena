@@ -18,14 +18,6 @@ pub(super) fn combat(
 ) {
     let sim = checks.sim;
     let frame = sim.session().binary_frame();
-    // The adaptive engine still stores these components on GameEntity.
-    #[cfg(vera_adaptive)]
-    let (rearm, facing, target) = (
-        e.seldom.rearm_timer,
-        e.body_facing_byte(frame),
-        e.attack_target.target(),
-    );
-    #[cfg(not(vera_adaptive))]
     let (rearm, facing, target) = (
         sim.entities().rearm_timer(id).unwrap_or_default(),
         sim.entities().body_facing_byte(id, frame).unwrap_or_default(),
@@ -47,7 +39,7 @@ pub(super) fn combat(
         | (i32::from(building && e.in_construction_bstate()) << 2)
         | (i32::from(e.is_fully_deployed()) << 3)
         | (i32::from(e.cloak().is_some_and(|c| c.is_fully_cloaked())) << 4)
-        | (i32::from(e.parasite.eater().is_some()) << 5);
+        | (i32::from(e.parasite().eater().is_some()) << 5);
     let mut object = 0;
     let (mut x, mut y) = (-1, -1);
     if let Some(target) = target {
@@ -72,6 +64,7 @@ pub(super) fn combat(
             let (range, fire) = vera20k_core::sim::world::techno_ai::target_check(
                 sim.occupancy(),
                 sim.entities(),
+                sim.spawn_managers(),
                 sim.bombs(),
                 sim.voxel_anims(),
                 sim.interner(),

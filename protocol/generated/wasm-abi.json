@@ -6,9 +6,9 @@
     "NEUTRAL": 3
   },
   "source": {
-    "vera": "0.5.0",
-    "upstream": "f13dd5b215f15ef6f887d689600f1a4b94aff509",
-    "patch": "arena-3"
+    "vera": "0.5.4",
+    "upstream": "1ebc53b1a7bad5f46c19577e611f12b13ff0e1c4",
+    "patch": "arena-4"
   },
   "module": "vera:sim@1.0",
   "name_kinds": {
@@ -62,7 +62,8 @@
     "rules_set": "(sec: ptr, sec_len: i32, key: ptr, key_len: i32, val: ptr, val_len: i32) -> status",
     "send_notify": "(to: i64, id: i32, ptr, len: i32) -> status",
     "order": "(house: i64, ptr, len: i32) -> status",
-    "ini_register": "(kind: i32, section: i32, name: ptr, len: i32, key: i32, out: ptr) -> status"
+    "ini_register": "(kind: i32, section: i32, name: ptr, len: i32, key: i32, out: ptr) -> status",
+    "budget_left": "() -> i32"
   },
   "properties": {
     "Type": 0,
@@ -305,7 +306,69 @@
     "ArtSpeed": 237,
     "ArtLoop": 238,
     "OnMap": 239,
-    "SeatHouse": 240
+    "SeatHouse": 240,
+    "OnBridge": 241,
+    "BridgeDeck": 242,
+    "BotStatus": 243,
+    "BotSeat": 244,
+    "BotFile": 245,
+    "BotDigest": 246,
+    "BotFrameOps": 247,
+    "TurretIdleFacing": 248,
+    "TurretTurnLimit": 249,
+    "Draggable": 250,
+    "ArtFit": 251,
+    "BuildCost": 252,
+    "VisibleBombAttachment": 253,
+    "CanEnter": 254,
+    "IsPrimaryFactory": 255,
+    "PerFactoryQueues": 256,
+    "UsesPerFactoryQueues": 257,
+    "Factory.Building.Exists": 258,
+    "Factory.Building.Generation": 259,
+    "Factory.Building.BalanceOwed": 260,
+    "Factory.Building.Suspended": 261,
+    "Factory.Building.OnHold": 262,
+    "Factory.Building.Waiting": 263,
+    "Factory.Defense.Exists": 264,
+    "Factory.Defense.Generation": 265,
+    "Factory.Defense.BalanceOwed": 266,
+    "Factory.Defense.Suspended": 267,
+    "Factory.Defense.OnHold": 268,
+    "Factory.Defense.Waiting": 269,
+    "Factory.Infantry.Exists": 270,
+    "Factory.Infantry.Generation": 271,
+    "Factory.Infantry.BalanceOwed": 272,
+    "Factory.Infantry.Suspended": 273,
+    "Factory.Infantry.OnHold": 274,
+    "Factory.Infantry.Waiting": 275,
+    "Factory.Vehicle.Exists": 276,
+    "Factory.Vehicle.Generation": 277,
+    "Factory.Vehicle.BalanceOwed": 278,
+    "Factory.Vehicle.Suspended": 279,
+    "Factory.Vehicle.OnHold": 280,
+    "Factory.Vehicle.Waiting": 281,
+    "Factory.Naval.Exists": 282,
+    "Factory.Naval.Generation": 283,
+    "Factory.Naval.BalanceOwed": 284,
+    "Factory.Naval.Suspended": 285,
+    "Factory.Naval.OnHold": 286,
+    "Factory.Naval.Waiting": 287,
+    "Factory.Aircraft.Exists": 288,
+    "Factory.Aircraft.Generation": 289,
+    "Factory.Aircraft.BalanceOwed": 290,
+    "Factory.Aircraft.Suspended": 291,
+    "Factory.Aircraft.OnHold": 292,
+    "Factory.Aircraft.Waiting": 293,
+    "NativeFactory.Exists": 294,
+    "NativeFactory.Generation": 295,
+    "NativeFactory.BalanceOwed": 296,
+    "NativeFactory.Suspended": 297,
+    "NativeFactory.OnHold": 298,
+    "NativeFactory.Type": 299,
+    "NativeFactory.Progress": 300,
+    "NativeFactory.Ready": 301,
+    "NativeFactory.Queued": 302
   },
   "callbacks": [
     "vera_init",
@@ -360,7 +423,8 @@
     "CELLS": 2,
     "TYPES": 3,
     "MODIFIERS": 7,
-    "SUPER_WEAPONS": 8
+    "SUPER_WEAPONS": 8,
+    "PROJECTILES": 9
   },
   "categories": {
     "Infantry": 0,
@@ -792,6 +856,10 @@
       "ini_register": {
         "status": "blocked",
         "reason": "no_rules_phase"
+      },
+      "budget_left": {
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       }
     },
     "callbacks": {
@@ -2213,6 +2281,254 @@
           "BotView"
         ],
         "access": "seat_reference"
+      },
+      "OnBridge": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "BridgeDeck": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "BotStatus": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "BotSeat": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "BotFile": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "BotDigest": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "BotFrameOps": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "TurretIdleFacing": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "TurretTurnLimit": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Draggable": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "ArtFit": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "BuildCost": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "VisibleBombAttachment": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "CanEnter": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "IsPrimaryFactory": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "PerFactoryQueues": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "UsesPerFactoryQueues": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Building.Exists": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Building.Generation": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Building.BalanceOwed": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Building.Suspended": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Building.OnHold": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Building.Waiting": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Defense.Exists": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Defense.Generation": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Defense.BalanceOwed": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Defense.Suspended": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Defense.OnHold": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Defense.Waiting": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Infantry.Exists": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Infantry.Generation": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Infantry.BalanceOwed": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Infantry.Suspended": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Infantry.OnHold": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Infantry.Waiting": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Vehicle.Exists": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Vehicle.Generation": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Vehicle.BalanceOwed": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Vehicle.Suspended": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Vehicle.OnHold": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Vehicle.Waiting": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Naval.Exists": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Naval.Generation": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Naval.BalanceOwed": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Naval.Suspended": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Naval.OnHold": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Naval.Waiting": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Aircraft.Exists": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Aircraft.Generation": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Aircraft.BalanceOwed": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Aircraft.Suspended": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Aircraft.OnHold": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "Factory.Aircraft.Waiting": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.Exists": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.Generation": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.BalanceOwed": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.Suspended": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.OnHold": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.Type": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.Progress": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.Ready": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
+      },
+      "NativeFactory.Queued": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       }
     },
     "orders": {
@@ -2379,6 +2695,10 @@
       "SUPER_WEAPONS": {
         "status": "enabled",
         "binding": "own_grants_only"
+      },
+      "PROJECTILES": {
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       }
     },
     "name_kinds": {

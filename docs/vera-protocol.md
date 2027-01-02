@@ -12,7 +12,7 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 
 常规测试不需要零售素材：`cargo test --release --locked -p ra-arena-vera -p ra-arena-live-replay`。设置 `RA2_DIR` 后，用 `cargo test --release --locked -p ra-arena-vera --test retail -- --ignored --nocapture --test-threads=1` 验证两席隔离、回放和终局。当前 vendored core 的 debug-only 指针过期一致性断言可能在长局战斗触发，实机长局验收使用 release。
 
-`--ra2-dir` 优先，其次是 `RA_ARENA_GAME_DIR`、`RA2_DIR`、工作目录 `arena.local.json` 的 `gameDir`。使用自备零售 YR 资源；不分发 EA 数据。回放输出必须是一个新文件。
+`--ra2-dir` 优先，其次是 `RA_ARENA_GAME_DIR`、`RA2_DIR`、工作目录 `arena.local.json` 的 `gameDir`。使用自备零售游戏资源；不分发 EA 数据。回放输出必须是一个新文件。
 
 - `map` 为零售地图名或文件路径。相对文件路径以配置文件所在目录为准；零售地图可从游戏素材内查找。
 - `seed` 是无符号 32 位种子。`seats` 为 2–8 项；每项有 `name`、`country`（或 `side`，原版国家索引 0–9）、`color`（0–7）、`startWaypoint`（0–7），可选 `team`（0–3，同队开局结盟；省略则各自为战，不能全员同队）和 `nativeAi`（true 时为内置 Hard AI，须排在所有受控席之后，且要求开基地）。名称（不分大小写）、颜色、起点和房屋身份须各自不同；地图须有对应出生点。`map-info --name 地图` 输出地图允许的席位数与出生点（`{"capacity":…,"maxSeats":…,"starts":[…]}`）；文件地图须用绝对路径。
@@ -27,9 +27,11 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 - `nativePaths: true` 需要 `strategic-movement` 及 `native-paths-v1`。编排器将协商结果写入 manifest。缺省关闭，旧主机和只使用单点请求的客户端保留原行为。
 - 每个决策帧按席位顺序为每个受控席输出 `VIEW n`，`n` 为 0 起的席号。`RESULT` 的 `ordersSent`、`ordersPerStep` 每席一项（内置 AI 席为 0）；`winners` 列出全部获胜席（`p1`…`p8`，组队获胜时多于一项），`winner` 仅在唯一获胜席时给出，否则为 `null`。胜负：引擎宣布的胜者优先；否则存活者只剩一席或同一队时获胜，其余情况为平局。终局视图对获胜席为 `win`，其余为 `loss`，平局全为 `draw`。`--version` 含 `multi-seat` 表示支持本节。
 
-VERA20K v0.5.0 使用诊断回放 v7、开局格式 v6 和 VR1 v6。三个版本独立检查。`ra-arena-vera --version` 报告引擎版本、上游提交、补丁及两种回放版本。旧主机未报告的字段在 manifest 中为 null。
+VERA20K v0.5.4 使用诊断回放 v7、开局格式 v6 和 VR1 v6。三个版本独立检查。`ra-arena-vera --version` 报告引擎版本、上游提交、补丁及两种回放版本。旧主机未报告的字段在 manifest 中为 null。
 
 完成文件由 `verify --replay` 或播放器启动参数 `--arena-replay` 分派。新文件的 `arena_engine` 记录实际构建标识，旧版 RA Arena 没有该字段，诊断 v6 文件交给[保留的 v0.4.3 工具](vera-patches.md#版本与回退)。直播和已打开的控制会话使用启动时的引擎。不同版本的回放需分别启动对应播放器。
+
+原版 RA2 使用 `"ra2": true` 与显式 `stockMode`。查询地图或模式时给 `map-info`、`map-catalog`、`retail-map` 或 `mode-info` 加 `--ra2`。主机把实际版本写入 `startup.arena_ra2`（缺省为 false），验证时自动恢复并比对房间版本。
 
 诊断回放为 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。Arena 防滥用规则以 `startup.arena_effect_rules` 保存；旧回放缺省为关闭。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。文件地图需保留在回放旁（亦查找上一级目录并比对原始 SHA-256），或从游戏目录取得。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
 

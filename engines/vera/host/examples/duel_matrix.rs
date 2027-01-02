@@ -638,9 +638,10 @@ fn run_attempt(
         }
     }
     for &id in ids_a.iter().chain(ids_b.iter()) {
-        if !rt.simulation.set_rank(id, rank_enum) {
+        let Some(veterancy) = rt.simulation.veterancy_mut(id) else {
             return Attempt::Error(format!("set_rank failed for entity {id}"));
-        }
+        };
+        veterancy.set_rank(rank_enum);
     }
     // Let spawn placement / occupancy publish before reading health and orders.
     for _ in 0..WARMUP_FRAMES {

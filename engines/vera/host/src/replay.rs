@@ -22,11 +22,7 @@ fn check_map(cfg: &MatchConfig, startup: &ReplayStartup) -> Result<()> {
 pub fn start(game: &mut Match, cfg: &MatchConfig) -> Result<ReplayLog> {
     let scene = &mut game.scene;
     let sim = &mut scene.runtime.simulation;
-    sim.batch_path_searches();
-    sim.batch_target_scans();
-    sim.present_effect_anims();
-    sim.separate_turn_streams(true);
-    sim.sleep_idle_objects_in_match();
+    vera20k_core::sim::replay::prepare_authored_replay_world(sim);
     sim.hash_state_every(NonZeroU64::MIN);
     let mut log = ReplayLog::new(ReplayHeader {
         version: REPLAY_VERSION,
@@ -112,7 +108,7 @@ fn verify_seats(
     };
     let start = log.standalone_startup()?;
     ensure!(start.room_inis.is_none(), "unsupported custom room INIs");
-    let launch = start.launch_descriptor(map)?;
+    let launch = start.launch_descriptor()?;
     let (teams, starts) = match &policy {
         Some(Adjudication::Defense(proof, _)) => {
             let seats = crate::defense::teams_and_starts(launch.session())?;
@@ -125,17 +121,7 @@ fn verify_seats(
             (vec![], vec![])
         }
     };
-    let mut game = vera20k_core::headless_scenario::load_with_launch_and_ini(
-        retail,
-        map,
-        start.seed(),
-        launch,
-        &Default::default(),
-        start.recorded_game_mode(),
-        Some(start.native_id_prefix()?),
-        None,
-    )
-    .map_err(|e| anyhow!("{e}"))?;
+    let mut game = vera20k_core::headless_scenario::load_replay_start(retail, map, start)?;
     prepare_authored_replay_world(&mut game.runtime.simulation);
     let mut cursor = ReplayPlayback::prepare(
         &mut game.runtime,
@@ -252,11 +238,9 @@ fn verify_seats(
         }
         let recording = events.is_some() && !entry.arena_score_tail;
         let mut effects = FrameEffects::empty();
-        #[cfg(not(vera_adaptive))]
         let mut observe_identity = |owner, change| {
             if Some(owner) == identity_owner { identity.record(frame + 1, change); }
         };
-        #[cfg(not(vera_adaptive))]
         if identity_owner.is_some() { effects = effects.with_arena_identity(&mut observe_identity); }
         let mut advance = || cursor.advance(&mut game.runtime, &mut effects);
         let next = if recording { crate::review::capture(advance) } else { advance() }?
@@ -368,6 +352,7 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
     let meta: Metadata = serde_json::from_slice(&bytes)?;
     drop(bytes);
     let startup = log.standalone_startup()?;
+    vera20k_core::util::ra2_launch::set(startup.arena_ra2);
     ensure!(!meta.arena_unverified_objective || (meta.arena_defense.is_none()
         && !log.ticks.iter().any(|tick| tick.arena_score_tail)),
         "unverified objective cannot have a defense decision or elimination score tail");
@@ -396,7 +381,7 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
             .and_then(|map| map.to_str().map(str::to_owned))
     };
     if let Some(pin) = &meta.arena_land_rush_sha256 {
-        let descriptor = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
+        let descriptor = startup.launch_descriptor()?;
         ensure!(pin == crate::launch::LAND_RUSH && descriptor.session().mode.id == 6
             && !meta.arena_unverified_objective && meta.arena_defense.is_none(),
             "unrecognized Land Rush replay");
@@ -407,13 +392,14 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
         let expected: MatchConfig =
             serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
         expected.validate()?;
+        ensure!(expected.ra2 == startup.arena_ra2, "replay edition differs from room");
         check_map(&expected, startup)?;
         ensure!(expected.land_rush_sha256 == meta.arena_land_rush_sha256,
             "Land Rush declaration differs from replay");
         crate::launch::checked_layer(retail, &expected)?;
         ensure!(expected.unverified_objective == meta.arena_unverified_objective,
             "replay does not match expected objective verification status");
-        let descriptor = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
+        let descriptor = startup.launch_descriptor()?;
         let session = descriptor.session();
         let planned = crate::launch::planned_session(&expected)?;
         ensure!(

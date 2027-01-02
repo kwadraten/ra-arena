@@ -114,7 +114,7 @@ fn main() -> Result<()> {
         Path::new(&args[3]),
         &args[2],
         startup.seed(),
-        startup.launch_descriptor(&args[2])?,
+        startup.launch_descriptor()?,
         &Default::default(),
         startup.game_mode(),
         Some(startup.native_id_prefix()?),

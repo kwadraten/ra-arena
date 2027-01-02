@@ -22,7 +22,7 @@ pub(super) fn seats(loaded: &Loaded, sim: &Simulation) -> Result<Vec<Seat>> {
     let launch = loaded
         .replay
         .standalone_startup()?
-        .launch_descriptor(&loaded.replay.header.map_name)?;
+        .launch_descriptor()?;
     let session = launch.session();
     let slots = session
         .humans

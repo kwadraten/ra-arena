@@ -341,7 +341,7 @@ impl<'a> Checks<'a> {
             && !ty.spawned
             && !e.unit_deploying()
             && !e.is_mission_only()
-            && !e.berserk.is_active()
+            && !self.sim.entities().berserk_is_active(id)
             && !self.sim.entities().is_under_emp(id)
             && !is_offline(self.sim, id)
             && !is_warped_out(self.sim, id)
@@ -721,7 +721,7 @@ impl<'a> Checks<'a> {
                         && !kind.is_1x1_with_undeploy()
                         && !Self::selling(self.sim, target)
                         && !vera20k_core::sim::superweapon::invulnerability::is_invulnerable(
-                            object.invulnerability.as_ref(),
+                            object.invulnerability(),
                             self.sim.session().binary_frame(),
                         ) =>
                 {
@@ -818,7 +818,7 @@ impl<'a> Checks<'a> {
                             ArenaAction::Attack { .. }
                         )))
             || (order.kind == Kind::Disguise
-                && e.seldom.disguise.as_ref().is_some_and(|d| {
+                && e.disguise_state().is_some_and(|d| {
                     d.is_disguised()
                         && !policy::needs_disguise(
                             d.type_id() == Some(object.type_ref()),
@@ -981,9 +981,6 @@ impl<'a> Checks<'a> {
                     !is_building,
                 ) == CanBuild::Yes
                     && {
-                        #[cfg(vera_adaptive)]
-                        let types = [type_id];
-                        #[cfg(not(vera_adaptive))]
                         let types = [production::BuildTypeId::new(
                             type_id,
                             production::category_for_object(ty).object_category(),

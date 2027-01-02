@@ -25,9 +25,14 @@ das Projekt entwickelt.
 ## Herunterladen und spielen
 
 1. Installiere Red Alert 2: Yuri's Revenge über Steam oder die EA app.
-2. Lade VERA20K für dein System von der [Release-Seite](https://github.com/YuriPlanet/vera20k/releases) herunter.
-3. Öffne die heruntergeladene Datei. Sie findet dein Spiel und richtet VERA20K in einem eigenen
-   Ordner ein.
+2. Lade VERA20K für dein System von der [Release-Seite](https://github.com/YuriPlanet/vera20k/releases/latest) herunter.
+3. Öffne die heruntergeladene Datei und folge den Anweisungen.
+
+**Auf einem Mac** brauchst du den gesamten Spielordner von Yuri’s Revenge aus deiner
+Windows-Installation. Kopiere ihn auf den Mac. Wähle die DMG-Datei mit der Endung
+`macos-arm64.dmg` für Apple-Chips oder `macos-x64.dmg` für Intel-Prozessoren.
+Ziehe VERA20K in den Ordner „Programme“ und öffne es. Wähle auf Nachfrage den
+Ordner aus, der sowohl `ra2md.mix` als auch `ra2.mix` enthält.
 
 Kommst du nicht weiter? Schau auf der [Hilfeseite](https://vera20k.org/de/help) nach.
 
@@ -39,9 +44,16 @@ Spielst du auf einem HarmonyOS-PC? Probier die inoffizielle [HRA20K-Portierung](
 
 ## Aktueller Stand
 
-Gefechte, LAN- und Online-Partien funktionieren, und VERA20K hat schon Funktionen, die das Original nie hatte, etwa Formationsbefehle, Geländeverformung und einen RA2-Modus. Mods und Karten können außerdem mit [Wasm-Modulen](../en/wasm-modules/guide.md) eigenen Code mitbringen. Die Kampagnen sind noch nicht fertig. Als Nächstes wollen wir sie fertigstellen, große Schlachten auch auf älteren PCs flüssig laufen lassen und neue Spielmodi und Funktionen einbauen. Außerdem wollen wir Fehler beheben, den Zufallskartengenerator verbessern und die Oberfläche überarbeiten, vor allem für den Mehrspielermodus.
+- **Gefecht und Mehrspieler:** Offline-Gefechte (bis zu 120 Spieler), LAN- und Online-Partien (bis zu 30 Spieler), mit Schnellspiel, Ranglistenspielen, Zuschauermodus, Wiederholungen und geteilten Armeen.
+- **Kampagnen:** Allein und im Koop spielbar, auch wenn einzelne Missionen noch Tests und Fehlerbehebungen brauchen.
+- **Plattformen:** Windows, macOS, Linux und Android sowie ein optionaler Desktop-Launcher und eine [Browser-Vorschau](../en/wasm.md).
+- **Über das Original hinaus:** VERA AI, verbesserte Wegfindung, Formationsbefehle, [brüchige Eisflächen](../en/ts-ice.md), erweiterte Zufallskarten, ein experimenteller Red-Alert-2-Modus und [Wasm-Module](../en/wasm-modules/guide.md).
 
 ## Mitmachen
+
+VERA20K braucht alle möglichen Leute, die mithelfen — egal, ob du programmierst, testest,
+übersetzt, Dokumentation schreibst, Karten erstellst oder auf andere Weise hilfst. Komm einfach
+auf den [VERA20K-Discord](https://discord.gg/kmjRUn5m5F), und wir helfen uns gegenseitig.
 
 **Geschätzte Pull Requests** — Refactoring, Performance, Wegfindung, UI/UX, Zufallskartengenerator.
 
@@ -75,10 +87,10 @@ Die Pfeile zeigen den Datenfluss:
 
 Dieses Repository ist die Engine. Für jede Plattform enthält es nur den Rust-Einstiegspunkt und die native Hälfte der Brücke zur Plattform, keine Plattform-App. Eine Plattform-Shell baut die App um die Engine herum: das Plattformprojekt, den Code in der Plattformsprache, den die Engine aufruft (Kotlin, Swift, ArkTS usw.), Symbole und andere App-Assets, Paketierung, Signatur und die Releases der App.
 
-- [vera20k-shell](https://github.com/YuriPlanet/vera20k-shell) enthält die offiziellen Shells: derzeit Android; iOS, HarmonyOS, Nintendo Switch und Linux auf ARM sind geplant.
+- [vera20k-shell](https://github.com/YuriPlanet/vera20k-shell) enthält die offiziellen Shells: derzeit Android; iOS, HarmonyOS und Nintendo Switch sind geplant.
 - Andere Apps, die die Engine einbetten, etwa die Android-App des VERA20K-Launchers, sind eigene Shells und bauen direkt gegen dieses Repository.
 
-Die Desktop-Installer für Windows, macOS und Linux werden weiterhin hier gebaut.
+Die Desktop-Installer für Windows, macOS und Linux (x64 und ARM64) werden weiterhin hier gebaut.
 
 ## Kompilieren und starten
 
@@ -95,7 +107,7 @@ git clone https://github.com/YuriPlanet/vera20k.git
 cd vera20k
 cp VERA.INI.example VERA.INI
 # Bearbeite VERA.INI und setze GameDir auf deinen Spielordner, bevor du das Spiel startest:
-cargo run --release --bin vera20k
+cargo run --locked --profile fast --bin vera20k
 ```
 
 Das Spiel sollte jetzt starten. Viel Spaß beim Entwickeln und Testen!
@@ -118,7 +130,7 @@ VERA20K verwendet standardmäßig die Spielregeln von Yuri's Revenge. Unter **Op
 Ton, Grafik und Steuerung anpassen oder VERA-Funktionen einschalten. Das Spiel speichert deine
 Einstellungen in `VERA.INI`. Die VERA-spezifischen Optionen stehen im Abschnitt `[VERA]`.
 
-- **Mods:** Unter **Options → Mods** installiert **Add Mod** eine heruntergeladene Mod, und **New Mod** beginnt eine eigene. Jede Mod bekommt einen eigenen Ordner in `Mods`.
+- **Mods:** Unter **Options → Mods** installiert **Add Mod** eine heruntergeladene Mod oder beginnt mit **Make Your Own** eine eigene. Jede Mod bekommt einen eigenen Ordner in `Mods`.
 - **Karten:** Lege `.map`-, `.mpr`- oder `.yrm`-Dateien in `Maps`, um sie im Gefecht zu spielen. Online heruntergeladene Karten landen ebenfalls dort.
 - **Musik:** Lege WAV- oder AUD-Dateien in `musics` und füge dort eine `music.ini` mit `enable=yes` unter `[Music]` hinzu. Dann laufen deine Lieder in Partien neben der Musik des Spiels; mit `ExclusiveMode=yes` nur deine.
 - **HD-Grafik:** Ein [HD-Grafikpaket](../en/hd-art.md) wird wie eine Mod installiert und ausgewählt. Schalte danach **HD art** unter **Options** ein.
@@ -144,11 +156,6 @@ Auszahlungen an Mitwirkende:
 <p><img src="https://img.shields.io/badge/PayPal-003087?style=flat&amp;logo=paypal&amp;logoColor=white" alt="PayPal" height="23"> <img src="https://img.shields.io/badge/China_UnionPay-E21836?style=flat&amp;logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9Ii02IC02IDI2OCAxNzIiPjxwYXRoIGQ9Ik01MC4wNDE2MzEsMC4wMDA2Njc1NjMzMDUgTDExMy44MjAyMTEsMC4wMDA2Njc1NjMzMDUgQzEyMi43MjMxMjcsMC4wMDA2Njc1NjMzMDUgMTI4LjI2MDQzOCw3LjI1NzMxMzQ1IDEyNi4xODM1NTgsMTYuMTg5NzY1NyBMOTYuNDkwMDcxNSwxNDMuNjc1NDE2IEM5NC4zOTQ1MzY1LDE1Mi41NzY3NzcgODUuNDgwNzM5LDE1OS44Mzk2NDEgNzYuNTcxNjA1LDE1OS44Mzk2NDEgTDEyLjc5OTI0MzMsMTU5LjgzOTY0MSBDMy45MDg3NjQsMTU5LjgzOTY0MSAtMS42NDA5ODQ0NCwxNTIuNTc2Nzc3IDAuNDM1ODk2MjA4LDE0My42NzU0MTYgTDMwLjE0MTgxODYsMTYuMTg5NzY1NyBDMzIuMjE4Njk5Myw3LjI1NzMxMzQ1IDQxLjEyNzgzMzMsMC4wMDA2Njc1NjMzMDUgNTAuMDQxNjMxLDAuMDAwNjY3NTYzMzA1IiBmaWxsPSIjRTIxODM2IiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xMDguNTEzMjgzLDAuMDAwNjY3NTYzMzA1IEwxODEuODU3MDE4LDAuMDAwNjY3NTYzMzA1IEMxOTAuNzU4Mzc4LDAuMDAwNjY3NTYzMzA1IDE4Ni43NDQ1MjcsNy4yNTczMTM0NSAxODQuNjUwNTQ2LDE2LjE4OTc2NTcgTDE1NC45NjE3MjQsMTQzLjY3NTQxNiBDMTUyLjg3ODYyNSwxNTIuNTc2Nzc3IDE1My41Mjg0MjcsMTU5LjgzOTY0MSAxNDQuNjA4NDExLDE1OS44Mzk2NDEgTDcxLjI2NDY3NzUsMTU5LjgzOTY0MSBDNjIuMzQ0NjYxNSwxNTkuODM5NjQxIDU2LjgyNDQ0OTUsMTUyLjU3Njc3NyA1OC45MTk5ODUsMTQzLjY3NTQxNiBMODguNjA3MjUyNSwxNi4xODk3NjU3IEM5MC43MTUyMjQsNy4yNTczMTM0NSA5OS42MDU3MDM1LDAuMDAwNjY3NTYzMzA1IDEwOC41MTMyODMsMC4wMDA2Njc1NjMzMDUiIGZpbGw9IiMwMDQ0N0MiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI4IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8%2BPHBhdGggZD0iTTE3OC45NDc4MywwLjAwMDY2NzU2MzMwNSBMMjQyLjcyNjQwOSwwLjAwMDY2NzU2MzMwNSBDMjUxLjY0MTc2MiwwLjAwMDY2NzU2MzMwNSAyNTcuMTc5MDc0LDcuMjU3MzEzNDUgMjU1LjA4NTA5MywxNi4xODk3NjU3IEwyMjUuMzk2MjcxLDE0My42NzU0MTYgQzIyMy4zMDA3MzYsMTUyLjU3Njc3NyAyMTQuMzgwNzE5LDE1OS44Mzk2NDEgMjA1LjQ2NjkyMiwxNTkuODM5NjQxIEwxNDEuNzE3ODc5LDE1OS44Mzk2NDEgQzEzMi43OTc4NjMsMTU5LjgzOTY0MSAxMjcuMjY1MjE1LDE1Mi41NzY3NzcgMTI5LjM1NDUzMiwxNDMuNjc1NDE2IEwxNTkuMDQ4MDE3LDE2LjE4OTc2NTcgQzE2MS4xMjQ4OTksNy4yNTczMTM0NSAxNzAuMDI3ODE0LDAuMDAwNjY3NTYzMzA1IDE3OC45NDc4MywwLjAwMDY2NzU2MzMwNSIgZmlsbD0iIzAwN0I4NCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4%3D" alt="China UnionPay" height="23"> <img src="https://img.shields.io/badge/Alipay-1677FF?style=flat&amp;logo=alipay&amp;logoColor=white" alt="Alipay" height="23"> <img src="https://img.shields.io/badge/Vipps-FF5B24?style=flat&amp;logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjQzLjUgMjEuNSAyNyAyNyI%2BPHBhdGggZD0iTTU3LjMsNDAuNmMzLjcsMCw1LjgtMS44LDcuOC00LjRjMS4xLTEuNCwyLjUtMS43LDMuNS0wLjlzMS4xLDIuMywwLDMuN2MtMi45LDMuOC02LjYsNi4xLTExLjMsNi4xIGMtNS4xLDAtOS42LTIuOC0xMi43LTcuN2MtMC45LTEuMy0wLjctMi43LDAuMy0zLjRzMi41LTAuNCwzLjQsMUM1MC41LDM4LjMsNTMuNSw0MC42LDU3LjMsNDAuNnogTTY0LjIsMjguM2MwLDEuOC0xLjQsMy0zLDMgcy0zLTEuMi0zLTNzMS40LTMsMy0zQzYyLjgsMjUuMyw2NC4yLDI2LjYsNjQuMiwyOC4zeiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg%3D%3D" alt="Vipps" height="23"> <img src="https://img.shields.io/badge/SEPA-2D4B9A?style=flat&amp;logo=sepa&amp;logoColor=white" alt="SEPA" height="23"> <img src="https://img.shields.io/badge/Bitcoin-F7931A?style=flat&amp;logo=bitcoin&amp;logoColor=white" alt="Bitcoin" height="23"></p>
 
 ## Medien
-
-<p dir="ltr">
-  <a href="https://space.bilibili.com/3747591147752186"><img src="https://img.shields.io/badge/Bilibili-VERA20K-FB7299?style=flat&amp;labelColor=FB7299&amp;logo=bilibili&amp;logoColor=white" alt="VERA20K auf Bilibili" height="23" align="middle"></a>
-  <a href="https://space.bilibili.com/24957695"><img src="https://img.shields.io/badge/Bilibili-Rust%E7%BA%A2%E8%AD%A6-FB7299?style=flat&amp;labelColor=FB7299&amp;logo=bilibili&amp;logoColor=white" alt="Rust红警 auf Bilibili" height="23" align="middle"></a>
-</p>
 
 <p>
   <img src="../images/cnc-vietnam.webp" width="64" height="64" align="left" alt="Command &amp; Conquer Vietnam (YouTube)">
@@ -220,10 +227,10 @@ This product includes software developed by the [Kratos Authors](../en/kratos.md
 
 - [Dokumentations-Atlas](https://yuriplanet.github.io/vera20k/atlas/): die gesamte Dokumentation im Browser nach Thema durchsuchen — Gameplay, Erweiterungen, Build, Regeln, Oberfläche und Mehrspieler.
 - [Repository-Statistiken](https://yuriplanet.github.io/vera20k/stats/): Zeilen Rust-Code über 150 Tage, Testanzahl, unsafe-Anteil und Refactoring-Ziele nach Subsystem.
-- [WebAssembly-Vorschau](../en/wasm.md): ein optionaler Einzelspieler-Build, der im Browser läuft.
+- [WebAssembly-Vorschau](../en/wasm.md): ein optionaler Browser-Build mit Einzelspielermodus und optionalem Online-Spiel (kann Desktop-Räumen mit demselben Build beitreten).
 - [Modding-Anleitung](../en/modding.md): was Mods können und was nicht und worin sich VERA20K vom Originalspiel unterscheidet.
 - [INI-Profile](../en/ini-roots.md): Regel-, Grafik- und KI-Dateien auswählen.
-- [Ares](../en/ares.md), [Phobos](../en/phobos.md), [Kratos](../en/kratos.md), [NPatch](../en/npatch.md) und [VeraX](../en/verax.md): Unterstützung der Erweiterungen und ihre Grenzen.
+- [Ares](../en/ares.md), [Phobos](../en/phobos.md), [Kratos](../en/kratos.md) und [NPatch](../en/npatch.md): Unterstützung der Erweiterungen und ihre Grenzen.
 - [Engine-Überblick](../en/index.md): Aufbau des Codes und wie die Teile der Engine zusammenspielen.
 - [Entwicklerwerkzeuge](../../tools/README.md): Builds, Tests und Untersuchung der Spieldaten.
 - [Kartentests](../../tools/map_observation.md): geskriptete Szenarien, Screenshots und Beobachtungen von Partien.

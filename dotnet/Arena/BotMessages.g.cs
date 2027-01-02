@@ -45,6 +45,7 @@ internal static partial class BotProtocol
     {
         '0' => "Other",
         '1' => "Gone",
+        '2' => "IgnoresOrders",
         '3' => "IllegalTarget",
         '4' => "Prerequisite",
         '6' => "QueueFull",

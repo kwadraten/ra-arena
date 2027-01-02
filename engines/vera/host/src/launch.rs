@@ -5,7 +5,7 @@ use serde::Serialize;
 use vera20k_core::{
     assets::asset_manager::{AssetManager, MediaArchiveMode},
     rules::retail_sources::select_ini,
-    headless_scenario::{HeadlessScenario, load_session},
+    headless_scenario::{HeadlessScenario, load_with_launch_and_ini},
     sim::{house_state::HouseDifficulty, intern::InternedId, world::Simulation},
     skirmish_launch::{
         AiDifficulty, BATTLE_MODE_ID, LaunchCountry, LaunchHumanRole, LaunchStartPosition, LaunchTeam,
@@ -19,7 +19,6 @@ pub fn seat_ai_difficulty(seat: &SeatConfig) -> AiDifficulty {
     match seat.difficulty.as_deref() {
         Some("easy") => AiDifficulty::Easy,
         Some("normal" | "medium") => AiDifficulty::Normal,
-        #[cfg(vera_adaptive)]
         Some("vera") => AiDifficulty::Vera,
         _ => AiDifficulty::Hard,
     }
@@ -113,17 +112,23 @@ pub fn prove_native_ai(
     );
     // The engine's numeric handicap for Adaptive is Hard. Verify the actual
     // commander before attesting "vera", even if a map overrides the profile.
-    #[cfg(vera_adaptive)]
     for (id, seat) in owners[controlled..].iter().zip(&seats[controlled..]) {
         let h = house(id).unwrap();
-        ensure!(seat.difficulty.as_deref() == Some("vera")
-            && h.ai_profile() == vera20k_core::rules::vera_ai::AiProfile::Adaptive
+        if seat.difficulty.as_deref() != Some("vera") {
+            ensure!(!h.plays_commander(), "unexpected commander for classic AI");
+            continue;
+        }
+        ensure!(h.ai_profile() == vera20k_core::rules::vera_ai::AiProfile::Adaptive
             && h.plays_commander(), "adaptive VERA commander not active");
+        let policy = sim.session().rule_policy();
+        ensure!(policy.vera_commander_player_rules() && policy.vera_player_harvest(),
+            "VERA commander requires player economy and harvest rules");
     }
     let first = expected[0];
-    let difficulty = if cfg!(vera_adaptive) {
+    let vera = seats[controlled..].iter().filter(|s| s.difficulty.as_deref() == Some("vera")).count();
+    let difficulty = if vera == expected.len() {
         "vera"
-    } else if expected.iter().all(|&d| d == first) {
+    } else if vera == 0 && expected.iter().all(|&d| d == first) {
         match first {
             HouseDifficulty::Easy => "easy",
             HouseDifficulty::Normal => "normal",
@@ -146,13 +151,15 @@ fn team(team: Option<u8>) -> LaunchTeam {
 
 // Upstream permits a missing mode INI as an empty layer. Explicit
 // Arena modes require the named layer before starting a simulation.
-fn require_layer(retail: &Path, mode: &SkirmishLaunchMode) -> Result<ModeLayer> {
+fn require_layer(retail: &Path, mode: &SkirmishLaunchMode, ra2: bool) -> Result<ModeLayer> {
     let name = &mode.override_file;
     let assets = AssetManager::new(retail, MediaArchiveMode::STOCK_DIGITAL)?
-        .with_ini_roots(&Default::default())?;
+        .with_ini_roots(&ini_roots(ra2))?;
     let selected = select_ini(&assets, name)
         .map_err(|e| anyhow!("required mode layer {name} unavailable: {e}"))?;
-    ensure!(!selected.ini.is_empty(), "empty mode layer {name}");
+    // Retail RA2 ships a FreeForAll layer without INI entries. It must
+    // still exist and its physical bytes are pinned like any other mode.
+    ensure!(!selected.ini.is_empty() || (ra2 && mode.id == 2), "empty mode layer {name}");
     Ok(ModeLayer {
         original_row: mode.id,
         override_file: name.clone(),
@@ -161,12 +168,12 @@ fn require_layer(retail: &Path, mode: &SkirmishLaunchMode) -> Result<ModeLayer> 
     })
 }
 
-pub fn mode_info(retail: &Path, row: i32) -> Result<ModeLayer> {
-    require_layer(retail, &crate::config::stock_mode(row)?)
+pub fn mode_info(retail: &Path, row: i32, ra2: bool) -> Result<ModeLayer> {
+    require_layer(retail, &crate::config::stock_mode(row, ra2)?, ra2)
 }
 
 pub(crate) fn checked_layer(retail: &Path, cfg: &MatchConfig) -> Result<Option<ModeLayer>> {
-    let layer = cfg.stock_mode.map(|row| mode_info(retail, row)).transpose()?;
+    let layer = cfg.stock_mode.map(|row| mode_info(retail, row, cfg.ra2)).transpose()?;
     if let Some(pin) = &cfg.stock_layer {
         ensure!(Some(pin) == layer.as_ref(), "stock mode layer differs from preflight");
     }
@@ -177,7 +184,7 @@ pub(crate) fn checked_layer(retail: &Path, cfg: &MatchConfig) -> Result<Option<M
 pub(crate) fn planned_session(cfg: &MatchConfig) -> Result<SkirmishLaunchSession> {
     let controlled = cfg.controlled_seats();
     let natives = &cfg.seats[controlled..];
-    let mode = crate::config::stock_mode(cfg.stock_mode.unwrap_or(BATTLE_MODE_ID))?;
+    let mode = crate::config::stock_mode(cfg.stock_mode.unwrap_or(BATTLE_MODE_ID), cfg.ra2)?;
     let humans = cfg.seats[..controlled].iter().enumerate().map(|(i, seat)| SkirmishHumanSlot {
         name: seat.name.clone(),
         raw_slot_index: Some(i as u8),
@@ -285,12 +292,26 @@ pub(crate) fn check_land_rush(scene: &HeadlessScenario) -> Result<()> {
     Ok(())
 }
 
+pub fn ini_roots(ra2: bool) -> vera20k_core::util::ini_roots::IniRootConfig {
+    use vera20k_core::util::ini_roots::{IniProfile, IniRootConfig};
+    IniRootConfig {
+        profile: if ra2 { IniProfile::Ra2 } else { IniProfile::Yr },
+        ..Default::default()
+    }
+}
+
 pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     cfg.validate()?;
     let launch = planned_session(cfg)?;
+    vera20k_core::util::ra2_launch::set(cfg.ra2);
     let layer = checked_layer(retail, cfg)?;
-    let mut scene =
-        load_session(retail, &cfg.map, cfg.seed, launch.clone()).map_err(|e| anyhow!("{e}"))?;
+    let descriptor = vera20k_core::sim::scenario_bootstrap::MatchLaunchDescriptor::from_resolved(launch.clone())
+        .map_err(|e| anyhow!("{e}"))?;
+    let mut scene = load_with_launch_and_ini(
+        retail, &cfg.map, cfg.seed, descriptor, &ini_roots(cfg.ra2),
+        vera20k_core::sim::scenario_session::ScenarioGameMode::Skirmish, None, None,
+    ).map_err(|e| anyhow!("{e}"))?;
+    ensure!(scene.runtime.resources.rules.ra2() == cfg.ra2, "loaded the wrong game edition");
     if cfg.land_rush_sha256.is_some() {
         check_land_rush(&scene)?;
     }
@@ -354,6 +375,23 @@ mod tests {
     }
 
     #[test]
+    fn ra2_uses_original_layers_and_rejects_yr_only_countries_and_modes() {
+        let mut cfg: MatchConfig = serde_json::from_str(include_str!(
+            "../../../../examples/vera-hard-match.json"
+        )).unwrap();
+        cfg.ra2 = true;
+        assert!(cfg.validate().is_err());
+        cfg.stock_mode = Some(1);
+        cfg.validate().unwrap();
+        assert_eq!(planned_session(&cfg).unwrap().mode.override_file, "MPBattle.ini");
+        cfg.seats[0].country = 9;
+        assert!(cfg.validate().is_err());
+        cfg.seats[0].country = 8;
+        cfg.stock_mode = Some(9);
+        assert!(planned_session(&cfg).is_err());
+    }
+
+    #[test]
     fn default_session_matches_explicit_battle_and_keeps_native_slot() {
         let mut cfg: MatchConfig = serde_json::from_str(include_str!(
             "../../../../examples/vera-hard-match.json"
@@ -363,8 +401,7 @@ mod tests {
             "../../../../examples/vera-hard-match.json"
         )).unwrap();
         adaptive.seats[1].difficulty = Some("vera".into());
-        assert_eq!(adaptive.validate().is_ok(), cfg!(vera_adaptive));
-        #[cfg(vera_adaptive)]
+        adaptive.validate().unwrap();
         {
             let session = planned_session(&adaptive).unwrap();
             assert!(session.previous_vera_slots.is_empty());
@@ -386,9 +423,9 @@ mod tests {
     #[ignore = "requires retail YR assets (RA2_DIR)"]
     fn missing_explicit_layer_is_an_error() {
         let dir = crate::config::game_dir(None).unwrap();
-        let mut mode = crate::config::stock_mode(BATTLE_MODE_ID).unwrap();
-        require_layer(&dir, &mode).unwrap();
+        let mut mode = crate::config::stock_mode(BATTLE_MODE_ID, false).unwrap();
+        require_layer(&dir, &mode, false).unwrap();
         mode.override_file = "RA_ARENA_NONEXISTENT_MODE.ini".into();
-        assert!(require_layer(&dir, &mode).is_err());
+        assert!(require_layer(&dir, &mode, false).is_err());
     }
 }

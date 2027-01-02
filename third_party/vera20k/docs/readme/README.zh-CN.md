@@ -22,8 +22,12 @@ VERA20K 由玩家打造、为玩家而做，项目的方向由玩家说了算。
 ## 下载与游玩
 
 1. 从 Steam 或 EA app 安装《红色警戒2：尤里的复仇》。
-2. 从[发布页面](https://github.com/YuriPlanet/vera20k/releases)下载适合你系统的 VERA20K。
-3. 打开下载的文件。它会找到你的游戏，并把 VERA20K 安装到单独的文件夹。
+2. 从[发布页面](https://github.com/YuriPlanet/vera20k/releases/latest)下载适合你系统的 VERA20K。
+3. 打开下载的文件，按提示安装。
+
+**在 Mac 上**，先把 Windows 上安装的《尤里的复仇》整个游戏文件夹复制到 Mac。
+苹果芯片（M 系列）请选择文件名以 `macos-arm64.dmg` 结尾的安装包，英特尔芯片请选择 `macos-x64.dmg`。
+打开安装包，把 VERA20K 拖入“应用程序”并启动。如果提示选择游戏目录，请选中同时包含 `ra2md.mix` 和 `ra2.mix` 的文件夹。
 
 遇到问题？请看[帮助页面](https://vera20k.org/zh/help)。
 
@@ -35,9 +39,14 @@ VERA20K 由玩家打造、为玩家而做，项目的方向由玩家说了算。
 
 ## 现状
 
-遭遇战、局域网和在线对战都已经能玩，VERA20K 还有不少原版没有的功能，比如阵型指令、地形变形和 RA2 模式。模组和地图还可以用 [Wasm 模块](../zh-CN/wasm-modules/guide.md)加入自己的代码。战役还没做完。接下来我们想把战役做完，让大规模战斗在旧电脑上也能流畅运行，再加入新的游戏模式和功能。我们还想修复 bug，改进随机地图生成器，并把界面做得更好，尤其是多人游戏的界面。
+- **遭遇战与多人联机：** 离线遭遇战（最多 120 名玩家）、局域网和在线对战（最多 30 名玩家），支持快速匹配、排位赛、观战、录像回放和共享部队。
+- **战役：** 支持单人与合作游玩，不过部分关卡仍需进一步测试与修复。
+- **平台：** 支持 Windows、macOS、Linux 和 Android，并提供可选的桌面启动器与[浏览器预览版](../zh-CN/wasm.md)。
+- **超越原版：** 内置 VERA AI、改进寻路、阵型指令、[可碎冰面](../en/ts-ice.md)、扩展随机地图、实验性《红色警戒 2》模式以及 [Wasm 模块](../zh-CN/wasm-modules/guide.md)。
 
 ## 参与贡献
+
+VERA20K 需要各种各样的人来帮忙，无论是写代码、测试、翻译、写文档、做地图，还是以其他方式参与。直接加入 [VERA20K Discord](https://discord.gg/kmjRUn5m5F)，我们互相帮忙。
 
 **我们重视的 PR** — 代码重构、性能优化、寻路、UI/UX、随机地图生成器。
 
@@ -69,10 +78,10 @@ VERA20K 由玩家打造、为玩家而做，项目的方向由玩家说了算。
 
 本仓库是引擎。对每个平台，它只包含 Rust 入口和与平台桥接的原生一侧，不包含平台应用。平台壳负责把引擎做成应用：平台工程、引擎调用的平台语言代码（Kotlin、Swift、ArkTS 等）、图标等应用素材、打包、签名和应用发布。
 
-- [vera20k-shell](https://github.com/YuriPlanet/vera20k-shell) 存放官方的各平台壳：目前是 Android，iOS、鸿蒙、Nintendo Switch 和 ARM Linux 在计划中。
+- [vera20k-shell](https://github.com/YuriPlanet/vera20k-shell) 存放官方的各平台壳：目前是 Android，iOS、鸿蒙和 Nintendo Switch 在计划中。
 - 其他嵌入引擎的应用（例如 VERA20K 启动器的 Android 版）是各自独立的壳，直接基于本仓库构建。
 
-Windows、macOS 和 Linux 的桌面安装包目前仍在本仓库构建。
+Windows、macOS 和 Linux（x64 和 ARM64）的桌面安装包目前仍在本仓库构建。
 
 ## 编译与运行
 
@@ -88,7 +97,7 @@ git clone https://github.com/YuriPlanet/vera20k.git
 cd vera20k
 cp VERA.INI.example VERA.INI
 # 运行前，编辑 VERA.INI，将 GameDir 设为你的游戏文件夹：
-cargo run --release --bin vera20k
+cargo run --locked --profile fast --bin vera20k
 ```
 
 现在游戏应该会启动。祝你开发和测试愉快！
@@ -112,7 +121,7 @@ VERA20K 的开发者都是你们的朋友。我们希望把庞大的中国红警
 
 VERA20K 默认使用《尤里的复仇》原版规则。你可以在 **Options** 菜单中调整声音、画面和操作设置，也可以开启 VERA 专属功能。游戏会将设置保存在 `VERA.INI` 中，其中 VERA 专属选项位于 `[VERA]` 节。
 
-- **模组：** 在 **Options → Mods** 中，**Add Mod** 可以安装你下载的模组，**New Mod** 可以开始制作你自己的模组。每个模组在 `Mods` 中都有自己的文件夹。
+- **模组：** 在 **Options → Mods** 中，**Add Mod** 可以安装你下载的模组，也可以用其中的 **Make Your Own** 开始制作你自己的模组。每个模组在 `Mods` 中都有自己的文件夹。
 - **地图：** 把 `.map`、`.mpr` 或 `.yrm` 文件放进 `Maps`，即可在遭遇战中游玩。在线下载的地图也会保存在这里。
 - **音乐：** 把 WAV 或 AUD 文件放进 `musics`，并在其中添加 `music.ini`，在 `[Music]` 下写入 `enable=yes`。你的音乐会在对局中与游戏音乐一起播放；设置 `ExclusiveMode=yes` 则只播放你的音乐。
 - **高清美术：** [高清美术包](../en/hd-art.md)的安装和选择方式与模组相同。之后在 **Options** 中开启 **HD art**。
@@ -134,11 +143,6 @@ VERA20K 默认使用《尤里的复仇》原版规则。你可以在 **Options**
 <p><img src="https://img.shields.io/badge/PayPal-003087?style=flat&amp;logo=paypal&amp;logoColor=white" alt="PayPal" height="23"> <img src="https://img.shields.io/badge/China_UnionPay-E21836?style=flat&amp;logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9Ii02IC02IDI2OCAxNzIiPjxwYXRoIGQ9Ik01MC4wNDE2MzEsMC4wMDA2Njc1NjMzMDUgTDExMy44MjAyMTEsMC4wMDA2Njc1NjMzMDUgQzEyMi43MjMxMjcsMC4wMDA2Njc1NjMzMDUgMTI4LjI2MDQzOCw3LjI1NzMxMzQ1IDEyNi4xODM1NTgsMTYuMTg5NzY1NyBMOTYuNDkwMDcxNSwxNDMuNjc1NDE2IEM5NC4zOTQ1MzY1LDE1Mi41NzY3NzcgODUuNDgwNzM5LDE1OS44Mzk2NDEgNzYuNTcxNjA1LDE1OS44Mzk2NDEgTDEyLjc5OTI0MzMsMTU5LjgzOTY0MSBDMy45MDg3NjQsMTU5LjgzOTY0MSAtMS42NDA5ODQ0NCwxNTIuNTc2Nzc3IDAuNDM1ODk2MjA4LDE0My42NzU0MTYgTDMwLjE0MTgxODYsMTYuMTg5NzY1NyBDMzIuMjE4Njk5Myw3LjI1NzMxMzQ1IDQxLjEyNzgzMzMsMC4wMDA2Njc1NjMzMDUgNTAuMDQxNjMxLDAuMDAwNjY3NTYzMzA1IiBmaWxsPSIjRTIxODM2IiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xMDguNTEzMjgzLDAuMDAwNjY3NTYzMzA1IEwxODEuODU3MDE4LDAuMDAwNjY3NTYzMzA1IEMxOTAuNzU4Mzc4LDAuMDAwNjY3NTYzMzA1IDE4Ni43NDQ1MjcsNy4yNTczMTM0NSAxODQuNjUwNTQ2LDE2LjE4OTc2NTcgTDE1NC45NjE3MjQsMTQzLjY3NTQxNiBDMTUyLjg3ODYyNSwxNTIuNTc2Nzc3IDE1My41Mjg0MjcsMTU5LjgzOTY0MSAxNDQuNjA4NDExLDE1OS44Mzk2NDEgTDcxLjI2NDY3NzUsMTU5LjgzOTY0MSBDNjIuMzQ0NjYxNSwxNTkuODM5NjQxIDU2LjgyNDQ0OTUsMTUyLjU3Njc3NyA1OC45MTk5ODUsMTQzLjY3NTQxNiBMODguNjA3MjUyNSwxNi4xODk3NjU3IEM5MC43MTUyMjQsNy4yNTczMTM0NSA5OS42MDU3MDM1LDAuMDAwNjY3NTYzMzA1IDEwOC41MTMyODMsMC4wMDA2Njc1NjMzMDUiIGZpbGw9IiMwMDQ0N0MiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI4IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8%2BPHBhdGggZD0iTTE3OC45NDc4MywwLjAwMDY2NzU2MzMwNSBMMjQyLjcyNjQwOSwwLjAwMDY2NzU2MzMwNSBDMjUxLjY0MTc2MiwwLjAwMDY2NzU2MzMwNSAyNTcuMTc5MDc0LDcuMjU3MzEzNDUgMjU1LjA4NTA5MywxNi4xODk3NjU3IEwyMjUuMzk2MjcxLDE0My42NzU0MTYgQzIyMy4zMDA3MzYsMTUyLjU3Njc3NyAyMTQuMzgwNzE5LDE1OS44Mzk2NDEgMjA1LjQ2NjkyMiwxNTkuODM5NjQxIEwxNDEuNzE3ODc5LDE1OS44Mzk2NDEgQzEzMi43OTc4NjMsMTU5LjgzOTY0MSAxMjcuMjY1MjE1LDE1Mi41NzY3NzcgMTI5LjM1NDUzMiwxNDMuNjc1NDE2IEwxNTkuMDQ4MDE3LDE2LjE4OTc2NTcgQzE2MS4xMjQ4OTksNy4yNTczMTM0NSAxNzAuMDI3ODE0LDAuMDAwNjY3NTYzMzA1IDE3OC45NDc4MywwLjAwMDY2NzU2MzMwNSIgZmlsbD0iIzAwN0I4NCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4%3D" alt="China UnionPay" height="23"> <img src="https://img.shields.io/badge/Alipay-1677FF?style=flat&amp;logo=alipay&amp;logoColor=white" alt="Alipay" height="23"> <img src="https://img.shields.io/badge/Vipps-FF5B24?style=flat&amp;logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjQzLjUgMjEuNSAyNyAyNyI%2BPHBhdGggZD0iTTU3LjMsNDAuNmMzLjcsMCw1LjgtMS44LDcuOC00LjRjMS4xLTEuNCwyLjUtMS43LDMuNS0wLjlzMS4xLDIuMywwLDMuN2MtMi45LDMuOC02LjYsNi4xLTExLjMsNi4xIGMtNS4xLDAtOS42LTIuOC0xMi43LTcuN2MtMC45LTEuMy0wLjctMi43LDAuMy0zLjRzMi41LTAuNCwzLjQsMUM1MC41LDM4LjMsNTMuNSw0MC42LDU3LjMsNDAuNnogTTY0LjIsMjguM2MwLDEuOC0xLjQsMy0zLDMgcy0zLTEuMi0zLTNzMS40LTMsMy0zQzYyLjgsMjUuMyw2NC4yLDI2LjYsNjQuMiwyOC4zeiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg%3D%3D" alt="Vipps" height="23"> <img src="https://img.shields.io/badge/SEPA-2D4B9A?style=flat&amp;logo=sepa&amp;logoColor=white" alt="SEPA" height="23"> <img src="https://img.shields.io/badge/Bitcoin-F7931A?style=flat&amp;logo=bitcoin&amp;logoColor=white" alt="Bitcoin" height="23"></p>
 
 ## 媒体
-
-<p dir="ltr">
-  <a href="https://space.bilibili.com/3747591147752186"><img src="https://img.shields.io/badge/Bilibili-VERA20K-FB7299?style=flat&amp;labelColor=FB7299&amp;logo=bilibili&amp;logoColor=white" alt="哔哩哔哩上的 VERA20K" height="23" align="middle"></a>
-  <a href="https://space.bilibili.com/24957695"><img src="https://img.shields.io/badge/Bilibili-Rust%E7%BA%A2%E8%AD%A6-FB7299?style=flat&amp;labelColor=FB7299&amp;logo=bilibili&amp;logoColor=white" alt="哔哩哔哩上的 Rust红警" height="23" align="middle"></a>
-</p>
 
 <p>
   <img src="../images/cnc-vietnam.webp" width="64" height="64" align="left" alt="Command &amp; Conquer Vietnam (YouTube)">
@@ -198,10 +202,10 @@ This product includes software developed by the [Kratos Authors](../zh-CN/kratos
 
 - [文档地形图](https://yuriplanet.github.io/vera20k/atlas/)：按玩法、扩展、构建、规则、界面与联机等主题，在线浏览全部文档。
 - [仓库统计](https://yuriplanet.github.io/vera20k/stats/)：近 150 天 Rust 代码行数、自动化测试数量、unsafe 使用情况与各子系统重构目标。
-- [WebAssembly 预览版](../zh-CN/wasm.md)：在浏览器中运行的可选单人版本。
+- [WebAssembly 预览版](../zh-CN/wasm.md)：可选的浏览器版本，支持单人游戏和可选在线对战（可加入同一构建的桌面端房间）。
 - [模组制作指南](../en/modding.md)：模组能做什么、不能做什么，以及 VERA20K 与原版游戏的区别。
 - [INI 配置方案](../en/ini-roots.md)：选择规则、美术和 AI 文件。
-- [Ares](../en/ares.md)、[Phobos](../en/phobos.md)、[Kratos](../zh-CN/kratos.md)、[NPatch](../en/npatch.md) 和 [VeraX](../zh-CN/verax.md)：扩展的支持情况与限制。
+- [Ares](../en/ares.md)、[Phobos](../en/phobos.md)、[Kratos](../zh-CN/kratos.md) 和 [NPatch](../en/npatch.md)：扩展的支持情况与限制。
 - [引擎概览](../en/index.md)：代码结构以及引擎各部分如何协同工作。
 - [开发者工具](../../tools/README.md)：构建、测试和资源检查。
 - [地图测试](../../tools/map_observation.md)：脚本化场景、截图和对局观察。

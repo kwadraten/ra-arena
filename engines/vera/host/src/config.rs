@@ -32,7 +32,7 @@ pub struct SeatConfig {
     /// follow every controlled seat.
     #[serde(default)]
     pub native_ai: bool,
-    /// Optional native AI difficulty: "easy", "normal"/"medium", or "hard"/"brutal" (default).
+    /// Optional native AI difficulty: "easy", "normal"/"medium", or "hard"/"brutal" (default), or "vera".
     #[serde(default)]
     pub difficulty: Option<String>,
 }
@@ -40,7 +40,10 @@ pub struct SeatConfig {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MatchConfig {
-    /// Stock MPModesMD row, never a lobby list index.
+    /// Select original RA2 data and simulation for this process.
+    #[serde(default)]
+    pub ra2: bool,
+    /// Stock MPModes or MPModesMD row, never a lobby list index.
     pub stock_mode: Option<i32>,
     /// Optional for older rooms. New explicit launches pin the selected INI chain.
     pub stock_layer: Option<crate::launch::ModeLayer>,
@@ -161,9 +164,10 @@ fn interval_frames() -> u64 {
     16
 }
 
-pub fn stock_mode(row: i32) -> Result<vera20k_core::skirmish_launch::SkirmishLaunchMode> {
+pub fn stock_mode(row: i32, ra2: bool) -> Result<vera20k_core::skirmish_launch::SkirmishLaunchMode> {
     ensure!(matches!(row, 1..=3 | 5..=9), "unsupported stock mode {row}");
-    vera20k_core::skirmish_launch::SkirmishLaunchMode::stock(row)
+    use vera20k_core::skirmish_launch::SkirmishLaunchMode;
+    if ra2 { SkirmishLaunchMode::stock_ra2(row) } else { SkirmishLaunchMode::stock(row) }
         .with_context(|| format!("missing stock mode row {row}"))
 }
 
@@ -250,10 +254,12 @@ impl MatchConfig {
                 && !self.unverified_objective && self.defense.is_none(),
                 "Land Rush requires the reviewed declaration, pinned Duel layer and ordinary victory");
         }
+        ensure!(!self.ra2 || (self.stock_mode.is_some() && self.land_rush_sha256.is_none()),
+            "RA2 requires an explicit stock mode without Land Rush");
         ensure!(self.stock_layer.is_none() || self.stock_mode.is_some(),
             "stockLayer requires an explicit stockMode");
         if let Some(row) = self.stock_mode {
-            let mode = stock_mode(row)?;
+            let mode = stock_mode(row, self.ra2)?;
             if let Some(layer) = &self.stock_layer {
                 layer.validate(&mode)?;
             }
@@ -310,7 +316,7 @@ impl MatchConfig {
                 "invalid seat name"
             );
             ensure!(
-                seat.country < 10 && seat.start_waypoint < 8 && seat.color < 8,
+                seat.country < (if self.ra2 { 9 } else { 10 }) && seat.start_waypoint < 8 && seat.color < 8,
                 "country, color or waypoint out of range"
             );
             ensure!(
@@ -320,8 +326,8 @@ impl MatchConfig {
             ensure!(
                 seat.difficulty.as_deref().is_none_or(|d| matches!(
                     d,
-                    "easy" | "normal" | "medium" | "hard" | "brutal"
-                ) || (cfg!(vera_adaptive) && d == "vera")),
+                    "easy" | "normal" | "medium" | "hard" | "brutal" | "vera"
+                )),
                 "unsupported native AI difficulty for this host"
             );
         }
@@ -350,10 +356,6 @@ impl MatchConfig {
         ensure!(controlled >= 1, "a match needs a controlled seat");
         ensure!(self.seats[..controlled].iter().all(|s| s.difficulty.as_deref() != Some("vera")),
             "vera requires a native seat");
-        if self.seats[controlled..].iter().any(|s| s.difficulty.as_deref() == Some("vera")) {
-            ensure!(self.seats[controlled..].iter().all(|s| s.difficulty.as_deref() == Some("vera")),
-                "cannot mix adaptive and classic AI");
-        }
         ensure!(
             (controlled..self.seats.len()).all(|seat| self.native_seat(seat)),
             "native AI seats must follow every controlled seat"
@@ -486,7 +488,12 @@ pub fn game_dir(cli: Option<PathBuf>) -> Result<PathBuf> {
         .with_context(|| format!("cannot read {}", dir.display()))?
         .map(|entry| entry.map(|e| e.file_name()))
         .collect::<std::io::Result<_>>()?;
-    for required in ["gamemd.exe", "ra2md.mix"] {
+    let required: &[&str] = if vera20k_core::util::ra2_launch::enabled() {
+        &["ra2.mix"]
+    } else {
+        &["gamemd.exe", "ra2md.mix"]
+    };
+    for &required in required {
         ensure!(
             names.iter().any(|n| n.eq_ignore_ascii_case(required)),
             "{} must contain {required}",

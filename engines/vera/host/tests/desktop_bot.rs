@@ -61,6 +61,7 @@ fn deploy(retail: &std::path::Path, name: &str) -> Result<serde_json::Value, Str
             (1..=2)
                 .map(|raw_slot_index| BotSeat {
                     raw_slot_index,
+                    policy: Default::default(),
                     file: name.into(),
                     sha256: sha256.clone(),
                 })

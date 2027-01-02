@@ -8,19 +8,16 @@ use std::{
     process::{Command, ExitStatus},
 };
 
-const ADAPTIVE: &str =
-    "vera=0.5.0 upstream=5659482509ef8fa90fda3abf5377962c9463bd5c patch=arena-adaptive-1";
-#[cfg(vera_adaptive)]
-pub const IDENTITY: &str = ADAPTIVE;
-#[cfg(not(vera_adaptive))]
-pub const IDENTITY: &str = "vera=0.5.0 upstream=f13dd5b215f15ef6f887d689600f1a4b94aff509 patch=arena-3";
-const BASELINE: &str = IDENTITY;
+pub const IDENTITY: &str =
+    "vera=0.5.4 upstream=1ebc53b1a7bad5f46c19577e611f12b13ff0e1c4 patch=arena-4";
 
 #[derive(Deserialize)]
 struct Version {
     version: u32,
     #[serde(default)]
     arena_defense: bool,
+    #[serde(default)]
+    arena_ra2: bool,
 }
 
 #[derive(Deserialize)]
@@ -32,17 +29,17 @@ struct Metadata {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    Local,
+    Local { ra2: bool },
     Legacy,
-    Adaptive,
 }
 
 fn route(reader: impl std::io::Read) -> Result<Route> {
     let meta: Metadata = serde_json::from_reader(reader).context("invalid replay metadata")?;
+    let ra2 = meta.startup.as_ref().is_some_and(|s| s.arena_ra2);
     if let Some(start) = meta.startup {
         ensure!(
-            !start.arena_defense || meta.arena_engine.as_deref().is_some_and(|id| id == IDENTITY || id == ADAPTIVE),
-            "incompatible defense clock"
+            !(start.arena_defense || ra2) || meta.arena_engine.as_deref() == Some(IDENTITY),
+            "incompatible Arena startup"
         );
         ensure!(
             start.version == 6,
@@ -51,13 +48,8 @@ fn route(reader: impl std::io::Read) -> Result<Route> {
         );
     }
     let key = (meta.arena_engine.as_deref(), meta.header.version);
-    if cfg!(vera_adaptive) {
-        ensure!(key == (Some(ADAPTIVE), 7), "expected native-vera replay");
-        return Ok(Route::Local);
-    }
     match key {
-        (Some(ADAPTIVE), 7) => Ok(Route::Adaptive),
-        (Some(BASELINE) | None, 7) => Ok(Route::Local),
+        (Some(IDENTITY) | None, 7) => Ok(Route::Local { ra2 }),
         // v0.4.3 Arena logs predate the provenance field.
         (None, 6) => Ok(Route::Legacy),
         _ => bail!("incompatible engine or diagnostic replay version"),
@@ -67,7 +59,8 @@ fn route(reader: impl std::io::Read) -> Result<Route> {
 pub fn dispatch(path: &Path, program: &str) -> Result<Option<ExitStatus>> {
     let reader = vera20k_core::sim::replay::replay_reader(path)?;
     let route = route(BufReader::new(reader))?;
-    if route == Route::Local {
+    if let Route::Local { ra2 } = route {
+        vera20k_core::util::ra2_launch::set(ra2);
         return Ok(None);
     }
     // Never resolve programs relative to a replay, the working directory, or PATH.
@@ -76,18 +69,6 @@ pub fn dispatch(path: &Path, program: &str) -> Result<Option<ExitStatus>> {
         "invalid program"
     );
     let exe = env::current_exe()?;
-    if route == Route::Adaptive {
-        let companion = exe.with_file_name(format!("{program}-adaptive{}", env::consts::EXE_SUFFIX));
-        let mut cmd = Command::new(&companion);
-        let mut args = env::args_os().skip(1);
-        if program == "ra-arena-viewer" {
-            ensure!(args.next().as_deref() == Some(std::ffi::OsStr::new("--arena-replay")),
-                "native-vera supports desktop --arena-replay only");
-            cmd.arg("--replay");
-        }
-        return cmd.args(args).status().map(Some).with_context(|| format!(
-            "cannot launch {}. Install with python tools/build-native-vera.py", companion.display()));
-    }
     let root = exe
         .ancestors()
         .find(|p| p.file_name().is_some_and(|s| s == "target"))
@@ -103,14 +84,16 @@ pub fn dispatch(path: &Path, program: &str) -> Result<Option<ExitStatus>> {
     Ok(Some(status))
 }
 
-#[cfg(all(test, not(vera_adaptive)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn adaptive_requires_its_own_identity() {
-        let data = serde_json::json!({"arena_engine":ADAPTIVE,"header":{"version":7},"startup":{"version":6}});
-        assert_eq!(route(data.to_string().as_bytes()).unwrap(), Route::Adaptive);
+    fn ra2_requires_matching_engine() {
+        let mut data = serde_json::json!({"arena_engine":IDENTITY,"header":{"version":7},"startup":{"version":6,"arena_ra2":true}});
+        assert_eq!(route(data.to_string().as_bytes()).unwrap(), Route::Local { ra2: true });
+        data["arena_engine"] = "obsolete".into();
+        assert!(route(data.to_string().as_bytes()).is_err());
     }
 
     #[test]
@@ -119,7 +102,7 @@ mod tests {
             let mut data = serde_json::json!({
                 "arena_engine":engine, "header":{"version":7}, "startup":{"version":6}
             });
-            assert_eq!(route(data.to_string().as_bytes()).unwrap(), Route::Local);
+            assert_eq!(route(data.to_string().as_bytes()).unwrap(), Route::Local { ra2: false });
             data["startup"]["arena_defense"] = true.into();
             assert_eq!(route(data.to_string().as_bytes()).is_ok(), engine == Some(IDENTITY));
         }

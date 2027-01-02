@@ -14,7 +14,7 @@ RA Arena は、リアルタイムストラテジーゲーム『Command & Conquer
 - **使用国** — エントリーごとに 1 か国（`0..8`）を選びます。ユーリ（`9`）は使用できません。
 - **対戦設定** — 1 試合の上限は **60,000 フレーム**、初期資金は **10,000** です。初期部隊はなく（`unitCount: 0`）、すべてのスーパーウェポンが有効です（`superweapons: true`）。補給箱は出現せず（`crates: false`）、移動建設車両（MCV）は再展開できます（`mcvRedeploy: true`）。
 - **採点と順位** — 公式戦では共通の Elo 方式を使い、1 対 1 を多人数用の正規化 Elo で $N=2$ として扱います。総合順位に加え、通常戦、海戦、撃破スコア、試合終了時の生存スコアの順位も個別に集計します。累計撃破スコアと終了時の生存スコアの配分は各 50% です。VERA20K の内蔵 AI もそれぞれ独立した参加者として同じランキングに入ります。他のシーズンでは各シーズンの採点規定に従います。
-- **練習相手** — 1 対 1 のベンチマークには、VERA20K 0.5.0 内蔵の Medium AI、Brutal AI、Vera AI と、Buro、NexGen（Linux x86-64）、Vanguard を使います。ローカルでは他の内蔵 AI とも対戦でき、リプレイを見て戦術を研究できます。内蔵のネイティブ AI は採掘収入が通常の 1.25 倍です。
+- **練習相手** — 1 対 1 のベンチマークには、VERA20K 0.5.4 内蔵の Medium AI、Brutal AI、Vera AI と、Buro、NexGen（Linux x86-64）、Vanguard を使います。ローカルでは他の内蔵 AI とも対戦でき、リプレイを見て戦術を研究できます。Vera AI の経済ルールはプレイヤーと同じです。Medium と Brutal には難易度ごとのボーナスが適用されます。
 
 [評価とテストのガイド](docs/evaluation.md) · [参加者向けプロンプト](examples/ladder/AGENT_PROMPT.md) · [1 対 1 のテスト設定](examples/ladder/maps.json)
 
@@ -46,5 +46,5 @@ python3 tools/scrimmage.py ice native-brutal --side 8 --out runs/ladder-ice
 
 ## 主催者向け情報と互換バックエンド
 
-- **練習用ベンチマーク**には、VERA20K 0.5.0 内蔵の Medium AI、Brutal AI、Vera AI と、Buro、NexGen（Linux x86-64）、Vanguard を使います。3 種類のネイティブ AI の採掘収入は通常の 1.25 倍です。Buro、NexGen、Vanguard に経済ボーナスはありません。ソースコードとビルド手順は [Buro](sparring/rust/buro/README.md)、[NexGen](sparring/rust/nexgen/README.md) と [Vanguard](sparring/rust/vanguard/README.md)、設定例は[模擬戦](examples/cpp-vs-brutal.json)と [Vera AI との一騎打ち](examples/cpp-vs-vera.json)、再現手順は[練習用 Bot の配備ガイド](docs/sparring-deployment.md)を参照してください。
+- **練習用ベンチマーク**には、VERA20K 0.5.4 内蔵の Medium AI、Brutal AI、Vera AI と、Buro、NexGen（Linux x86-64）、Vanguard を使います。Vera AI の経済ルールはプレイヤーと同じです。Medium と Brutal には難易度ごとのボーナスが適用されます。Buro、NexGen、Vanguard に経済ボーナスはありません。ソースコードとビルド手順は [Buro](sparring/rust/buro/README.md)、[NexGen](sparring/rust/nexgen/README.md) と [Vanguard](sparring/rust/vanguard/README.md)、設定例は[模擬戦](examples/cpp-vs-brutal.json)と [Vera AI との一騎打ち](examples/cpp-vs-vera.json)、再現手順は[練習用 Bot の配備ガイド](docs/sparring-deployment.md)を参照してください。
 - [CnCNet ローカル互換バックエンド](docs/cncnet.md)は、信頼できる外部のプロトコル対応プログラムを使用します。実行には明示的な許可が必要です。対戦結果は公式ランキングの対象外で、オンラインクライアントの操作には対応していません。

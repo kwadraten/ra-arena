@@ -132,7 +132,11 @@ internal static class SelfTest
         Require(masked[0] is { Status:"submitted", Event:null, Reason:null } &&
             masked[1] is { Status:"admitted", Event:"Commanded" } &&
             masked[2] is { Status:"submitted", Event:null, EventReason:null }, "private receiver outcomes stay masked");
-        foreach (var (bits, events) in new[] { ("s", "C"), ("s", "7"), ("0", "C"), ("1", "CC"), ("1", "2") })
+        OrderResult[] ignored = [new(5, 0, "submitted")];
+        BotSession.ApplyReceipt(ignored, "1", "2");
+        Require(ignored[0] is { Event: "OrderRefused", EventReason: "IgnoresOrders" },
+            "receiver reports units that ignore orders");
+        foreach (var (bits, events) in new[] { ("s", "C"), ("s", "7"), ("0", "C"), ("1", "CC"), ("1", "5") })
         {
             try { BotSession.ApplyReceipt([new(2, 0, "submitted")], bits, events); }
             catch (InvalidDataException) { continue; }
@@ -1260,8 +1264,12 @@ internal static class SelfTest
             Directory.GetCurrentDirectory(), null);
         Require(duel.Adaptive && duelPlan.Rounds[0].ExpectedNativeDifficulty(duel) == "vera",
             "adaptive nativeAiSide projection");
-        RejectSeats(practice with { Players = JsonSerializer.SerializeToElement(3), Fill = "native-brutal" },
-            new MapSeats(3, [0, 1, 2]), "cannot share");
+        var mixedRoom = practice with { Players = JsonSerializer.SerializeToElement(3), Fill = "native-brutal", GameMode = "ra2:battle" };
+        var mixedAi = MatchPlan.Create(mixedRoom, new() { ["alpha"] = "alpha.cpp-artifact" },
+            Directory.GetCurrentDirectory(), null).ResolveSeats(new MapSeats(3, [0, 1, 2]));
+        Require(mixedAi.Rounds.Single().ExpectedNativeDifficulty(mixedRoom) == "mixed", "mixed native AI");
+        RejectSeats(practice with { GameMode = "ra2:battle", Lineup = [new("alpha"), new("native-vera", Side: 9)] },
+            sparse, "lineup side");
         var practiceRun = RunOptions.Parse(new(["--out", "unused"]), practice);
         practiceRun.ValidateCppRun(adaptive, false, false);
         var rankedPractice = practiceRun with { RankedCpp = true };

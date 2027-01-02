@@ -48,7 +48,7 @@ cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --pr
 
 ## 自适应 VERA 陪练回放
 
-[安装专用播放器](../engines/vera/adaptive/README.md) 后，新版 `--arena-replay` 根据引擎标记自动转入 `native-vera` 的全图观战。Windows 下按 Esc 或 F10 打开菜单，空格暂停或继续，减号和加号调速。F1 到 F5 分别选择 0.25×、0.5×、1×、2×、4×。该播放器只支持完成后的桌面回放，不支持下方常规播放器的席位切换、配色、实时跟随或脚本控制。
+从 0.5.4 起，`native-vera` 对局与其他对局共用 `ra-arena-viewer`。原版 RA2 与尤里的复仇使用各自的资源和规则，播放器根据开局记录选择。使用控制模式播放原版 RA2 时，启动时传入 `--arena-replay 文件路径`，首条加载回执的 `id` 为 `null`。切换游戏版本时需重启播放器。旧引擎生成的回放仍需对应版本的工具。
 
 ## 操作及限制
 

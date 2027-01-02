@@ -90,8 +90,6 @@ def main():
     game = Path(game or ("/srv/ra-arena/yr" if package else "runtime/yr")).resolve()
     arena = "bin/arena/RaArena" if package else "dotnet/Arena/bin/Release/net8.0/RaArena"
     host = "bin/ra-arena-vera" if package else "target/release/ra-arena-vera"
-    if args.opponent == "native-vera" and not args.prepare:
-        host = "bin/ra-arena-vera-adaptive" if package else "target/release/ra-arena-vera-adaptive"
     if os.name == "nt":
         arena += ".exe"
         host += ".exe"

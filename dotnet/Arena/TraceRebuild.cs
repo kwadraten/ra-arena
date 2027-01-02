@@ -114,7 +114,7 @@ internal static class ProjectionHost
         return new ProcessStartInfo(host)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            ArgumentList = { "verify", "--replay", replay, "--config", config, "--ra2-dir", GameDir.Resolve(null, root) }
+            ArgumentList = { "verify", "--replay", replay, "--config", config, "--ra2-dir", GameDir.Resolve(null, root, ra2: null) }
         };
     }
 }

@@ -23,10 +23,10 @@ const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--review-orders FILE] [--ra2-dir DIR] [--controller MODE [--controller MODE]]
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE [--rules-at SEAT,FRAME] [--review-snapshots FILE] [--review-frame FRAME] [--trace-views SEAT]]
-ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
-ra-arena-vera mode-info --stock-mode ROW [--ra2-dir DIR]
-ra-arena-vera map-catalog [--ra2-dir DIR]
-ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR]
+ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR] [--ra2]
+ra-arena-vera mode-info --stock-mode ROW [--ra2-dir DIR] [--ra2]
+ra-arena-vera map-catalog [--ra2-dir DIR] [--ra2]
+ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR] [--ra2]
 MODE: stdio (default), idle, scripted; one per controlled seat, or one for all.
 Native AI seats take no controller.";
 
@@ -35,9 +35,8 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; crates-v1; shroud-v1; trace-views-v1; public-visuals-v1; review-v2; postgame-orders-v1; stock-layer-hash-v2; stock-layer-pin-v1; map-pin; match-info-v1; public-rules-v3; production-lanes-v1; rule-chunks-v1; defense-v1; defense-v2; defense-clock-v1; unverified-objective-v1; coop-seats-v1;terrain-gems;harvest-cargo;terrain-delta;map-objects;transport-cargo-v1;unit-state-v1;observations-v1;terrain-intel-v1;command-events-v1;placeable-v1;player-roster;strategic-movement;native-paths-v1;own-veterancy;map-knowledge;superweapon-timers;undeploy{})",
-            env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY,
-            if cfg!(vera_adaptive) { "; native-vera-v1" } else { "; identity-v1" }
+            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; crates-v1; shroud-v1; trace-views-v1; public-visuals-v1; review-v2; postgame-orders-v1; stock-layer-hash-v2; stock-layer-pin-v1; map-pin; match-info-v1; public-rules-v3; production-lanes-v1; rule-chunks-v1; defense-v1; defense-v2; defense-clock-v1; unverified-objective-v1; coop-seats-v1;terrain-gems;harvest-cargo;terrain-delta;map-objects;transport-cargo-v1;unit-state-v1;observations-v1;terrain-intel-v1;command-events-v1;placeable-v1;player-roster;strategic-movement;native-paths-v1;own-veterancy;map-knowledge;superweapon-timers;undeploy; identity-v1; native-vera-fair-v1; ra2-v1)",
+            env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
         );
         return Ok(());
     }
@@ -59,7 +58,13 @@ fn main() -> Result<()> {
     let mut map_name = None;
     let mut stock_mode = None;
     let mut controllers = Vec::new();
+    let mut ra2 = false;
     while let Some(flag) = args.next() {
+        if flag == "--ra2" && matches!(verb.to_str(), Some("mode-info" | "map-info" | "map-catalog" | "retail-map")) {
+            ensure!(!ra2, "duplicate --ra2");
+            ra2 = true;
+            continue;
+        }
         let value = args
             .next()
             .with_context(|| format!("missing value for {}", flag.to_string_lossy()))?;
@@ -138,16 +143,14 @@ fn main() -> Result<()> {
             flag.to_string_lossy()
         );
     }
+    vera20k_core::util::ra2_launch::set(ra2);
     if verb == "run" {
         let cfg = MatchConfig::load(&config.context("--config is required")?)?;
         ensure!(
             controllers.len() <= cfg.controlled_seats(),
             "too many controllers for this match"
         );
-        #[cfg(vera_adaptive)]
-        ensure!(cfg.native_seats() > 0 && cfg.seats[cfg.controlled_seats()..].iter()
-            .all(|seat| seat.difficulty.as_deref() == Some("vera")),
-            "adaptive host requires native-vera opponents");
+        vera20k_core::util::ra2_launch::set(cfg.ra2);
         let modes = if controllers.is_empty() {
             vec![Mode::Stdio]
         } else {
@@ -176,17 +179,19 @@ fn main() -> Result<()> {
         replay::verify_projected(&game_dir(retail)?, &path, config.as_deref(), rules_at, review_path.as_deref(), trace_seat, review_frame)?;
     } else if verb == "mode-info" {
         let row = stock_mode.context("--stock-mode is required")?;
-        let layer = ra_arena_vera::launch::mode_info(&game_dir(retail)?, row)?;
+        let layer = ra_arena_vera::launch::mode_info(&game_dir(retail)?, row, ra2)?;
         println!("{}", serde_json::to_string(&layer)?);
     } else if verb == "map-catalog" {
         let retail = game_dir(retail)?;
-        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
+        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?
+            .with_ini_roots(&ra_arena_vera::launch::ini_roots(ra2))?;
         println!("{}", serde_json::to_string(&map_info::catalog(&assets, None)?)?);
     } else if verb == "map-info" {
         let name = map_name.context("--name is required")?;
         let name = name.to_str().context("map name must be UTF-8")?;
         let retail = game_dir(retail)?;
-        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
+        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?
+            .with_ini_roots(&ra_arena_vera::launch::ini_roots(ra2))?;
         let loaded = source::load_map_ini_by_name_or_path_with_assets(&retail, name, &assets)?;
         let mut info = map_info::describe(&loaded.ini)?;
         if let LoadedMapSource::Mix { logical_name, .. } = &loaded.source {
@@ -207,7 +212,8 @@ fn main() -> Result<()> {
             "expected a retail map filename"
         );
         let retail = game_dir(retail)?;
-        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
+        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?
+            .with_ini_roots(&ra_arena_vera::launch::ini_roots(ra2))?;
         let map = source::map_source_identity(&retail, name, &assets)?;
         ensure!(
             matches!(&map, LoadedMapSource::Mix { .. }),

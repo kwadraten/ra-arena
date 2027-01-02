@@ -29,7 +29,7 @@ internal sealed record ArenaConfig
     public LobbySelection? Lobby { get; init; }
     internal LobbyMap? LobbyMap { get; init; }
     internal bool LandRush => Lobby?.LandRushIni is not null;
-    internal bool UnverifiedObjective => !LandRush && Defense is null && (GameMode == "yr:cooperative" ||
+    internal bool UnverifiedObjective => !LandRush && Defense is null && (Cooperative ||
         Lobby is { } selected && LobbyMap?.Modes.Single(m => m.Tag == selected.Tag).UnverifiedObjective == true);
     internal string? MixedRules { get; init; }
     internal string? ScenarioOptionsHash { get; init; }
@@ -64,7 +64,9 @@ internal sealed record ArenaConfig
     public LineupSeat[]? Lineup { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public FixedAiSeat[]? FixedAi { get; init; }
-    // Select the engine before requesting the map's available seats.
+    internal bool Ra2 => GameMode?.StartsWith("ra2:", StringComparison.Ordinal) == true;
+    internal bool Cooperative => GameMode is "yr:cooperative" or "ra2:cooperative";
+    internal int MaxSide => Ra2 ? 8 : 9;
     internal bool Adaptive => Skirmish && string.Equals(NativeAiDifficulty, "vera", StringComparison.OrdinalIgnoreCase)
         || Multi && (Lineup?.Any(s => s.Bot == Round.NativeVera) == true
             || FixedAi?.Any(s => string.Equals(s.Difficulty, "vera", StringComparison.OrdinalIgnoreCase)) == true
@@ -256,9 +258,8 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         }
         // Keep these last, even if competitors include ordinary native seats.
         foreach (var ai in cfg.FixedAi ?? []) lineup.Add(ai.Resolve());
-        if (cfg.Adaptive && (!lineup.Any(s => s.Bot == Round.NativeVera)
-            || lineup.Any(s => Round.IsNativeBot(s.Bot) && s.Bot != Round.NativeVera)))
-            throw new ArgumentException("native-vera needs an active seat and cannot share a match with classic AI");
+        if (cfg.Adaptive && !lineup.Any(s => s.Bot == Round.NativeVera))
+            throw new ArgumentException("native-vera needs an active seat");
         // Stable: native seats are numbered after every bot seat.
         lineup = [.. lineup.Where(s => !Round.IsNativeBot(s.Bot)), .. lineup.Where(s => Round.IsNativeBot(s.Bot))];
         if (Round.IsNativeBot(lineup[0].Bot)) throw new ArgumentException("lineup needs at least one bot seat");
@@ -266,18 +267,18 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             throw new ArgumentException("native AI seats require rules: full");
         if (cfg.Teams is { } teamCount && teamCount is < 2 or > 4) throw new ArgumentException("teams must be 2..4");
         int?[] teams = lineup.Select((s, i) => s.Team ?? (i < players && cfg.Teams is { } t ? i % t : (int?)null)).ToArray();
-        if (cfg.GameMode == "yr:cooperative" && (players != 2 || lineup.Take(2).Any(s => Round.IsNativeBot(s.Bot)) ||
+        if (cfg.Cooperative && (players != 2 || lineup.Take(2).Any(s => Round.IsNativeBot(s.Bot)) ||
             !teams.SequenceEqual(new int?[] { 0, 0, 1, 1 }) || !lineup.Skip(2).Select(s => s.Waypoint).ToHashSet().SetEquals([2, 3])))
             throw new ArgumentException("Cooperative requires two team 0 controllers and fixed team 1 AI slots 3 and 4");
         if (cfg.GameMode == "yr:teamgame" && teams.Any(t => t is null))
             throw new ArgumentException("teamgame requires a team for every seat");
-        if (cfg.GameMode == "yr:freeforall" && teams.Any(t => t is not null))
+        if (cfg.GameMode is ("yr:freeforall" or "ra2:freeforall") && teams.Any(t => t is not null))
             throw new ArgumentException("freeforall prohibits teams");
         if (teams.Any(t => t is < 0 or > 3)) throw new ArgumentException("lineup team must be 0..3");
         if (teams[0] is { } only && teams.All(t => t == only)) throw new ArgumentException("every seat is on the same team");
         foreach (var seat in lineup)
         {
-            if (seat.Side is { } side) Check(side, 0, 9, "lineup side");
+            if (seat.Side is { } side) Check(side, 0, cfg.MaxSide, "lineup side");
             if (seat.Waypoint is { } wp) Check(wp, 0, 7, "lineup waypoint");
         }
         var fixedStarts = lineup.Where(s => s.Waypoint is not null).Select(s => s.Waypoint!.Value).ToArray();
@@ -358,7 +359,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
                                     string basePath, string? onlyRound, bool allowExe, bool allowUnsandboxedCpp,
                                     bool scheduleOnly)
     {
-        if (cfg.GameMode == "yr:cooperative" && (!cfg.Multi || cfg.FixedCount != 2))
+        if (cfg.Cooperative && (!cfg.Multi || cfg.FixedCount != 2))
             throw new ArgumentException("Cooperative requires two fixed AI opponents");
         if (cfg.GameMode == "yr:teamgame" && !cfg.Multi)
             throw new ArgumentException("teamgame requires lineup or players with teams");
@@ -396,10 +397,10 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (cfg.ScenarioSeed is { } scenarioSeed)
             Check(scenarioSeed, 1, int.MaxValue, "scenarioSeed");
         Check(cfg.Repeats, 1, 50, "repeats");
-        Check(cfg.Side, 0, 9, "side");
+        Check(cfg.Side, 0, cfg.MaxSide, "side");
         if (cfg.NativeAiSide is { } aiSide)
         {
-            Check(aiSide, 0, 9, "nativeAiSide");
+            Check(aiSide, 0, cfg.MaxSide, "nativeAiSide");
             if (!cfg.FullGame) throw new ArgumentException("Native skirmish requires rules: full");
         }
         if (cfg.Rules is not ("full" or "tactical"))
@@ -423,6 +424,16 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (!scheduleOnly)
             foreach (var (key, spec) in paths)
                 if (spec.Cpp) declaredSides[key] = CppBotArtifact.LoadMetadata(spec.Path).Sides;
+        if (cfg.Ra2 && cfg.Lobby is not null)
+            throw new ArgumentException("CnCNet lobby declarations require YR");
+        if (cfg.Ra2)
+            foreach (var (key, sides) in declaredSides.ToArray())
+                if (sides is { Length: > 0 })
+                {
+                    var playable = sides.Where(s => s <= cfg.MaxSide).ToArray();
+                    if (playable.Length == 0) throw new ArgumentException($"{key} declares no playable RA2 country");
+                    declaredSides[key] = playable;
+                }
         if (cfg.Multi)
         {
             // Seats depend on the map; RunOptions resolves them with the backend's map reader.

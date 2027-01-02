@@ -145,6 +145,19 @@ internal static class ProtocolTest
                     info.CurrentOptions is { StartingCredits: 10000, UnitCount: 0, SuperWeapons: false } &&
                     !JsonSerializer.Serialize(info, Program.Json).Contains("unknown.example"),
                     "loaded mode and public options remain separate from catalog extensions");
+            if (id != "teamgame")
+            {
+                var ra2 = StockMode.Resolve("ra2:" + id);
+                var ra2Cfg = room with { GameMode = ra2.Id };
+                MustReject(() => ra2.Opening(JsonSerializer.SerializeToElement(packet), ra2Cfg, competitors));
+                packet["mode"]!["namespace"] = "ra2";
+                packet["mode"]!["overrideFile"] = ra2.OverrideFile;
+                var original = ra2.Opening(JsonSerializer.SerializeToElement(packet), ra2Cfg, competitors);
+                require(original.Mode.Domain == "ra2" && original.Mode.Id == id, "original RA2 mode");
+                MustReject(() => Project());
+                packet["mode"]!["namespace"] = "yr";
+                packet["mode"]!["overrideFile"] = mode.OverrideFile;
+            }
             packet["mode"]!["superWeapons"] = true;
             MustReject(() => Project());
             packet["mode"]!["superWeapons"] = false;

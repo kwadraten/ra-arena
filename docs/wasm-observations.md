@@ -37,7 +37,7 @@
 1. 从引擎 [模拟器属性表](../third_party/vera20k/src/sim/ext_modules/mod.rs) 读取 `READABLE`，并合并 [可读修正属性](../third_party/vera20k/src/sim/ext_state/modifiers.rs) 中 `Stat::wired_property` 支持的名称。不要把客户端 UI、未实现的 ABI 常量或写操作计入。
 2. 与 [Arena Wasm 配置](../protocol/profiles/wasm.toml) 的 `properties` 比较。对同名项继续查 [worker 的读取和筛选逻辑](../engines/vera/wasm-worker/src/seat.rs)。
 3. 单独核对 [BotView](../protocol/types.toml)、地图字符串扩展、候选和回调。ABI 名称缺失不一定表示策略完全拿不到相关信息。
-4. 对照不同引擎版本时注明版本。上游 [10886ff0](https://github.com/YuriPlanet/vera20k/blob/10886ff0e2f5dfb4d61347a26db404263c25a40d/src/sim/ext_modules/mod.rs) 比本仓库 0.5.0 多出桥面状态和机器人运行元数据。不要用新版本的能力判断旧版对局。
+4. 对照不同引擎版本时注明版本。核对比赛 manifest 中的引擎版本和补丁，再以当时的观测协议为准。
 
 ## 地图扩展
 

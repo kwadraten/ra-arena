@@ -419,15 +419,7 @@ impl<'a> Projection<'a> {
                     && ty.can_be_occupied
                     && category == "building"
                     && crate::contacts::mission_matches(checks.sim, id, |mission| {
-                        #[cfg(vera_adaptive)]
-                        {
-                            let _ = mission;
-                            !e.building_up() && !e.building_down()
-                        }
-                        #[cfg(not(vera_adaptive))]
-                        {
-                            !e.building_up(*mission) && !e.building_down(*mission)
-                        }
+                        !e.building_up(*mission) && !e.building_down(*mission)
                     })
                     && !crate::contacts::is_warped_out(checks.sim, id))
                 .then(|| {
@@ -1362,7 +1354,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(vera_adaptive))]
     #[test]
     fn identity_requires_public_endpoints_and_is_atomic() {
         use crate::identity::History;
@@ -1556,7 +1547,7 @@ mod tests {
         let start = log.standalone_startup()?;
         let map = &log.header.map_name;
         let mut game = vera20k_core::headless_scenario::load_with_launch_and_ini(
-            &game_dir(None)?, map, start.seed(), start.launch_descriptor(map)?, &Default::default(),
+            &game_dir(None)?, map, start.seed(), start.launch_descriptor()?, &Default::default(),
             start.recorded_game_mode(), Some(start.native_id_prefix()?), None,
         ).map_err(|e| anyhow::anyhow!("{e}"))?;
         prepare_authored_replay_world(&mut game.runtime.simulation);

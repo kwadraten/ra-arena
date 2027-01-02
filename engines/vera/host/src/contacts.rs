@@ -30,28 +30,14 @@ pub fn relation(sim: &Simulation, viewer: InternedId, owner: InternedId) -> Rela
 }
 
 pub fn in_world(sim: &Simulation, id: u64, e: &GameEntity) -> bool {
-    #[cfg(vera_adaptive)]
-    {
-        let _ = (sim, id);
-        e.is_active()
-            && e.is_alive()
-            && !e.in_limbo()
-            && e.lifecycle.cell_marked()
-            && !e.passenger_role().is_inside_transport()
-            && e.active_tube().is_none()
-            && e.movement_layer_or_ground() != MovementLayer::Underground
-    }
-    #[cfg(not(vera_adaptive))]
-    {
-        let entities = sim.entities();
-        entities.is_active(id)
-            && entities.is_alive(id)
-            && !entities.in_limbo(id)
-            && entities.status(id).is_some_and(|s| s.cell_marked())
-            && !e.passenger_role().is_inside_transport()
-            && e.active_tube().is_none()
-            && e.movement_layer_or_ground() != MovementLayer::Underground
-    }
+    let entities = sim.entities();
+    entities.is_active(id)
+        && entities.is_alive(id)
+        && !entities.in_limbo(id)
+        && entities.status(id).is_some_and(|s| s.cell_marked())
+        && !e.passenger_role().is_inside_transport()
+        && entities.active_tube(id).is_none()
+        && e.movement_layer_or_ground() != MovementLayer::Underground
 }
 
 pub(crate) fn mission_matches(
@@ -59,55 +45,21 @@ pub(crate) fn mission_matches(
     id: u64,
     matches: impl FnOnce(&MissionCom) -> bool,
 ) -> bool {
-    #[cfg(vera_adaptive)]
-    {
-        sim.entities()
-            .get(id)
-            .is_some_and(|entity| matches(&entity.mission))
-    }
-    #[cfg(not(vera_adaptive))]
-    {
-        sim.entities()
-            .mission(id)
-            .is_some_and(|mission| matches(&mission))
-    }
+    sim.entities()
+        .mission(id)
+        .is_some_and(|mission| matches(&mission))
 }
 
 pub(crate) fn health_current(sim: &Simulation, id: u64) -> Option<i32> {
-    #[cfg(vera_adaptive)]
-    {
-        sim.entities().get(id).map(|entity| entity.health.current())
-    }
-    #[cfg(not(vera_adaptive))]
-    {
-        sim.entities().health(id).map(|health| health.current())
-    }
+    sim.entities().health(id).map(|health| health.current())
 }
 
 pub(crate) fn is_offline(sim: &Simulation, id: u64) -> bool {
-    #[cfg(vera_adaptive)]
-    {
-        sim.entities()
-            .get(id)
-            .is_some_and(|entity| entity.deactivated.is_offline())
-    }
-    #[cfg(not(vera_adaptive))]
-    {
-        sim.entities().status(id).is_some_and(|status| status.is_offline())
-    }
+    sim.entities().status(id).is_some_and(|status| status.is_offline())
 }
 
 pub(crate) fn is_warped_out(sim: &Simulation, id: u64) -> bool {
-    #[cfg(vera_adaptive)]
-    {
-        sim.entities()
-            .get(id)
-            .is_some_and(|entity| entity.is_warped_out())
-    }
-    #[cfg(not(vera_adaptive))]
-    {
-        sim.entities().is_warped_out(id)
-    }
+    sim.entities().is_warped_out(id)
 }
 
 pub fn category(e: &GameEntity, ty: &ObjectType) -> &'static str {
@@ -218,7 +170,7 @@ fn inspect_visible(sim: &Simulation, rules: &RuleSet, viewer: InternedId, id: u6
         return None;
     }
     let sensed = fog.senses_object_for_house(viewer, e);
-    let disguised = e.seldom.disguise.as_ref().is_some_and(|d| d.is_disguised());
+    let disguised = e.disguise_state().is_some_and(|d| d.is_disguised());
     let visible = e.visual_character(
         ty.cloaking_stages(rules.general.cloaking_stages),
         ty.invisible,

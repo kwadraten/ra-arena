@@ -55,7 +55,7 @@ $elo = "dotnet/EloService/bin/Release/net8.0/RaArenaElo.exe"
 - `rules: "full"` 开基地，`unitCount: 0` 无额外起始单位，默认 Short Game，可用 `shortGame: false`。`rules: "tactical"` 不开基地（默认四起始单位）。公开示例：[完整遭遇战](../examples/cpp-vs-brutal.json)、[起始部队镜像自测](../examples/cpp-tactical.json)；使用最小模板的 staging 即可运行，不依赖三支基准陪练。
 - VERA `lineup` 逐席列出 `{ "bot": 名称, "side"?: 国家, "team"?: 0–3, "waypoint"?: 0–7 }`。名单可用 `bots` 中的名字或 `native-easy` / `native-medium` / `native-brutal` / `native-vera`（完整模式）；内置 AI 排在外部进程席后。同一 bot 多席有独立进程及视野，主持席名可能带序号，计分仍汇总至 bot。
 - `players` 可设 2–8 或 `"max"`（地图上限）；`fill` 补足 `lineup`。`teams: 2` 到 `4` 可轮流分配未显式指定的队伍；不设也未指定队伍时为 FFA。同队开局结盟，胜者队的每席计为胜者。未指定出生点时使用 `waypoints` 和地图可用出生点；`repeats` 可轮换出生点。`scenarioSeed` 固定引擎初始种子，省略则由对局种子派生。
-- [自适应 VERA](../engines/vera/adaptive/README.md) 仅供非排名开发陪练。可在单挑配置中指定 `"nativeAiDifficulty": "vera"`，或在 `lineup` 中安排多个 `native-vera` 联手施压。经典 AI 与自适应 AI 使用不同引擎，不能混在同一局。
+- 自适应 Vera AI 仅供非排名开发陪练。可在单挑配置中指定 `"nativeAiDifficulty": "vera"`，或在 `lineup` 中安排多个 `native-vera` 联手施压。经典 AI 与自适应 AI 共用同一主机和播放器，可以在同一局混编。Vera AI 的资金、采矿和退款按玩家规则结算，但仍有全图视野。
 - `nativeAiSide` 是单外部 bot 对内置 AI 的 1v1 遭遇战简写，需要 `rules: "full"`。P1 外部、P2 内置 AI；`side` / `nativeAiSide` 为[国家编号](bot-api.md#国家编号)。默认难度为 Hard；遭遇战命令在至少一场经验证的 P1 胜利时返回 0，否则返回 2（配置或执行出错另计）。零售规则的内置 Hard AI 可获一次性开局经济奖励，生产前置与数量限制也不同于人类席。`nativeBrutalVerified` 证明对手身份和难度，不证明地图或规则未经修改，也不保证 VERA 与原版行为相同。
 
 ### 1v1 自测如何固定出生点
@@ -85,22 +85,24 @@ $elo = "dotnet/EloService/bin/Release/net8.0/RaArenaElo.exe"
 
 ## 实验模式与固定 AI
 
-RA Arena 在 VERA 无头完整对局中支持下列 `gameMode` 值。
+RA Arena 在 VERA 完整对局中支持下列 `gameMode` 值。选择 `ra2:battle` 启动原版《红色警戒 2》，例如[对战 Vera AI](../examples/cpp-vs-vera-ra2.json)。用 `--game` 指向含 `ra2.mix` 和原版地图资源的零售游戏目录。原版读取 `rules.ini`、`art.ini`、`ai.ini` 和非 MD 模式文件，国家编号为 0 到 8。未指定模式时仍使用尤里的复仇。更换规则不会自动更换地图，请使用对应版本的地图。
+
+用 `ra-arena-vera map-catalog --ra2 --ra2-dir GAME_DIR` 列出原版地图。开局观测的 `matchInfo.mode.domain` 为 `ra2` 或 `yr`，裁判分别核验各版本的覆盖文件名和摘要。
 
 | 配置 | 引擎行号 | 模式类 |
 | --- | --- | --- |
-| `yr:battle` | 1 | Battle |
-| `yr:freeforall` | 2 | FreeForAll |
-| `yr:cooperative` | 3 | Cooperative |
-| `yr:megawealth` | 5 | ManBattle |
-| `yr:duel` | 6 | ManBattle |
-| `yr:meatgrind` | 7 | ManBattle |
-| `yr:navalwar` | 8 | ManBattle |
+| `yr:battle` / `ra2:battle` | 1 | Battle |
+| `yr:freeforall` / `ra2:freeforall` | 2 | FreeForAll |
+| `yr:cooperative` / `ra2:cooperative` | 3 | Cooperative |
+| `yr:megawealth` / `ra2:megawealth` | 5 | ManBattle |
+| `yr:duel` / `ra2:duel` | 6 | ManBattle |
+| `yr:meatgrind` / `ra2:meatgrind` | 7 | ManBattle |
+| `yr:navalwar` / `ra2:navalwar` | 8 | ManBattle |
 | `yr:teamgame` | 9 | Battle |
 
 自由混战不接受分队。团队模式要求每席有队伍，至少两个不同队伍。所有显式模式会在加载后核对实际的双向联盟。
 
-显式指定 `gameMode` 时，先重新构建支持 `stock-layer-pin-v1` 和 `map-pin` 的 host。可用 `ra-arena-vera mode-info --stock-mode 5 --ra2-dir GAME_DIR` 检查巨富模式。裁判按引擎原始行号查询覆盖文件名、文件 SHA-256 和按加载顺序排列的包含文件摘要，将 `stockLayer` 写入 manifest 和每轮引擎配置。启动和带配置的回放验证都会重新核对，缺失、空规则层或摘要不符会导致失败。旧引擎配置缺少该字段时仍可读取，未选模式时使用 Battle。
+显式指定 `gameMode` 时，先重新构建支持 `stock-layer-pin-v1` 和 `map-pin` 的 host。可用 `ra-arena-vera mode-info --stock-mode 5 --ra2-dir GAME_DIR` 检查巨富模式。裁判按引擎原始行号查询覆盖文件名、文件 SHA-256 和按加载顺序排列的包含文件摘要，将 `stockLayer` 写入 manifest 和每轮引擎配置。启动和带配置的回放验证都会重新核对，文件缺失或摘要不符会导致失败。仅原版 RA2 的 `MPFreeForAll.ini` 允许没有规则项，仍校验文件摘要。旧引擎配置缺少该字段时仍可读取，未选模式时使用 Battle。
 
 使用 `ra-arena-vera map-catalog --ra2-dir GAME_DIR` 查询本机 PKT 目录。用 `map-info --name NAME_OR_FILE --ra2-dir GAME_DIR` 查看地图原始声明、起点、容量和零售 MIX 对应的目录候选。同名独立文件不继承零售目录。目录行号和标签仅供查找，不会自动选择引擎模式。
 

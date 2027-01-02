@@ -89,7 +89,7 @@ python3 tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compi
 
 ## 5. 自测与验收
 
-- 1v1 陪练基准使用 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera` 或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Buro、NexGen、Vanguard 陪练。注意经济差异：三个 native AI 有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），Buro、NexGen、Vanguard 没有经济加成。自测配置可参考 [遭遇战](../examples/cpp-vs-brutal.json)、[Vera AI 单挑](../examples/cpp-vs-vera.json)（含本席 trace）与 [Vera AI 一对多](../examples/cpp-vs-vera-team.json)；Buro 配置与说明见 [Buro 陪练](../sparring/rust/buro/README.md)，NexGen 配置与说明见 [NexGen 陪练](../sparring/rust/nexgen/README.md)，Vanguard 配置与说明见 [Vanguard 陪练](../sparring/rust/vanguard/README.md)。内置 AI、Buro、NexGen、Vanguard 均只用于非排名自测。
+- 1v1 陪练基准使用 VERA20K 0.5.4 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera` 或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Buro、NexGen、Vanguard 陪练。注意经济差异：Vera AI 的开局资金、采矿收入和出售退款与玩家相同，medium 和 brutal 保留难度加成，Buro、NexGen、Vanguard 没有经济加成。自测配置可参考 [遭遇战](../examples/cpp-vs-brutal.json)、[Vera AI 单挑](../examples/cpp-vs-vera.json)（含本席 trace）与 [Vera AI 一对多](../examples/cpp-vs-vera-team.json)；Buro 配置与说明见 [Buro 陪练](../sparring/rust/buro/README.md)，NexGen 配置与说明见 [NexGen 陪练](../sparring/rust/nexgen/README.md)，Vanguard 配置与说明见 [Vanguard 陪练](../sparring/rust/vanguard/README.md)。内置 AI、Buro、NexGen、Vanguard 均只用于非排名自测。
 
 ```bash
 dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep \

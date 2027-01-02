@@ -43,8 +43,14 @@ impl Published {
             .houses()
             .get(&checks.owner)
             .ok_or_else(|| anyhow::anyhow!("missing seat house"))?;
+        // Keep the wire bit positions fixed. YR-only types are not part
+        // of RA2's opening catalogue, even when a map defines them.
+        let in_catalog = |code: &str| !checks.rules.ra2() || !matches!(code, "GGI" | "INIT" | "LTNK");
         let mut mask = 0u64;
         for (bit, code) in stock::STOCK_TYPES.iter().enumerate() {
+            if !in_catalog(code) {
+                continue;
+            }
             let Some(obj) = checks.rules.object(code) else {
                 anyhow::bail!("missing stock product {code}");
             };
@@ -64,7 +70,7 @@ impl Published {
             .filter_map(|o| o.product.as_ref().map(|(code, _)| code.as_str()))
             .collect();
         if self.known.is_empty() {
-            codes.extend(stock::STOCK_TYPES.iter().copied());
+            codes.extend(stock::STOCK_TYPES.iter().copied().filter(|code| in_catalog(code)));
         }
         let limit = checks.sim.session().game_options().tech_level as i32;
         let mut rows = vec![];
@@ -88,7 +94,7 @@ impl Published {
                             .get(*index as usize)
                             .filter(|id| {
                                 self.known.contains(id.as_str())
-                                    || stock::STOCK_TYPES.contains(&id.as_str())
+                                    || (in_catalog(id) && stock::STOCK_TYPES.contains(&id.as_str()))
                             })
                             .cloned(),
                         Prerequisite::GenericGroup(_) => None,

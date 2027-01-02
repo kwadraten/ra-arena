@@ -23,8 +23,12 @@ VERA20K สร้างโดยเกมเมอร์ เพื่อเก�
 ## ดาวน์โหลดและเล่น
 
 1. ติดตั้ง Red Alert 2: Yuri's Revenge จาก Steam หรือแอป EA
-2. ดาวน์โหลด VERA20K สำหรับระบบของคุณจาก[หน้ารุ่นที่เผยแพร่](https://github.com/YuriPlanet/vera20k/releases)
-3. เปิดไฟล์ที่ดาวน์โหลดมา ระบบจะค้นหาเกมของคุณและติดตั้ง VERA20K ในโฟลเดอร์ของตัวเอง
+2. ดาวน์โหลด VERA20K สำหรับระบบของคุณจาก[หน้ารุ่นที่เผยแพร่](https://github.com/YuriPlanet/vera20k/releases/latest)
+3. เปิดไฟล์ที่ดาวน์โหลดมาและทำตามขั้นตอนการติดตั้ง
+
+**ถ้าใช้ Mac** ให้คัดลอกโฟลเดอร์เกม Yuri’s Revenge ทั้งโฟลเดอร์จากเครื่อง Windows ที่ติดตั้งเกมไว้มาไว้บน Mac
+สำหรับ Mac ที่ใช้ชิป Apple ให้เลือกไฟล์ที่ลงท้ายด้วย `macos-arm64.dmg` ส่วน Mac ที่ใช้ Intel ให้เลือก `macos-x64.dmg`
+ลาก VERA20K ไปที่โฟลเดอร์แอปพลิเคชันแล้วเปิดเกม หากเกมถามหาโฟลเดอร์ ให้เลือกโฟลเดอร์ที่มีทั้ง `ra2md.mix` และ `ra2.mix`
 
 ติดปัญหาอยู่ใช่ไหม ดูที่[หน้าช่วยเหลือ](https://vera20k.org/th/help)
 
@@ -36,9 +40,14 @@ VERA20K สร้างโดยเกมเมอร์ เพื่อเก�
 
 ## สถานะ
 
-โหมด Skirmish และการเล่นผ่าน LAN หรือออนไลน์เล่นได้แล้ว และตอนนี้ VERA20K มีฟีเจอร์ที่เกมต้นฉบับไม่เคยมี เช่น คำสั่งจัดแถว การเปลี่ยนรูปภูมิประเทศ และโหมด RA2 ม็อดและแผนที่ยังใช้ [โมดูล Wasm](../en/wasm-modules/guide.md) เพิ่มโค้ดของตัวเองได้ด้วย แคมเปญยังไม่เสร็จ ต่อไปเราอยากทำแคมเปญให้เสร็จ ทำให้การรบขนาดใหญ่ลื่นไหลบนพีซีรุ่นเก่า และเพิ่มโหมดเกมและฟีเจอร์ใหม่ ๆ นอกจากนี้เรายังอยากแก้บั๊ก ปรับปรุงตัวสร้างแผนที่สุ่ม และทำ UI ให้ดีขึ้น โดยเฉพาะสำหรับการเล่นหลายคน
+- **Skirmish และผู้เล่นหลายคน:** โหมด Skirmish แบบออฟไลน์ (สูงสุด 120 ผู้เล่น) และการเล่นผ่าน LAN หรือออนไลน์ (สูงสุด 30 ผู้เล่น) พร้อม Quick Match, การเล่นจัดอันดับ, โหมดผู้ชม, รีเพลย์ และการแชร์กองทัพ
+- **แคมเปญ:** เล่นได้ทั้งแบบเดี่ยวและแบบร่วมมือ (co-op) แต่ภารกิจบางด่านยังต้องทดสอบและแก้ไขเพิ่มเติม
+- **แพลตฟอร์ม:** Windows, macOS, Linux และ Android พร้อมตัวเปิดเกมเดสก์ท็อปแบบเลือกใช้ได้และ[รุ่นทดลองบนเบราว์เซอร์](../en/wasm.md)
+- **เหนือกว่าเกมต้นฉบับ:** VERA AI, การหาเส้นทางที่ปรับปรุงใหม่, คำสั่งจัดแถว, [แผ่นน้ำแข็งที่แตกได้](../en/ts-ice.md), แผนที่สุ่มที่ขยายความสามารถ, โหมด Red Alert 2 แบบทดลอง และ[โมดูล Wasm](../en/wasm-modules/guide.md)
 
 ## ร่วมพัฒนา
+
+VERA20K ต้องการคนหลากหลายด้านมาช่วยกัน ไม่ว่าจะเป็นการเขียนโค้ด ทดสอบ แปลภาษา เขียนเอกสาร สร้างแผนที่ หรือช่วยในด้านอื่น ๆ แค่เข้าร่วม [VERA20K Discord](https://discord.gg/kmjRUn5m5F) แล้วเราช่วยกันได้เลย
 
 **PR ที่เราให้ความสำคัญ** — การปรับโครงสร้างโค้ด, ประสิทธิภาพ, การหาเส้นทาง, UI/UX, เครื่องมือสร้างแผนที่แบบสุ่ม
 
@@ -70,10 +79,10 @@ VERA20K สร้างโดยเกมเมอร์ เพื่อเก�
 
 คลังโค้ดนี้คือเอนจิน สำหรับแต่ละแพลตฟอร์มจะมีเพียงจุดเริ่มต้นที่เขียนด้วย Rust และฝั่งเนทีฟของสะพานเชื่อมกับแพลตฟอร์ม ไม่มีแอปของแพลตฟอร์ม เชลล์ของแพลตฟอร์มทำหน้าที่สร้างแอปครอบเอนจิน ได้แก่ โปรเจกต์ของแพลตฟอร์ม โค้ดภาษาของแพลตฟอร์มที่เอนจินเรียกใช้ (Kotlin, Swift, ArkTS ฯลฯ) ไอคอนและทรัพยากรอื่นของแอป การแพ็กเกจ การเซ็นชื่อ และการออกรีลีสของแอป
 
-- [vera20k-shell](https://github.com/YuriPlanet/vera20k-shell) เก็บเชลล์อย่างเป็นทางการ ตอนนี้มี Android และมีแผนสำหรับ iOS, HarmonyOS, Nintendo Switch และ Linux บน ARM
+- [vera20k-shell](https://github.com/YuriPlanet/vera20k-shell) เก็บเชลล์อย่างเป็นทางการ ตอนนี้มี Android และมีแผนสำหรับ iOS, HarmonyOS และ Nintendo Switch
 - แอปอื่นที่ฝังเอนจิน เช่น แอป Android ของตัวเปิดเกม VERA20K เป็นเชลล์ของตัวเองและบิลด์จากคลังโค้ดนี้โดยตรง
 
-ตัวติดตั้งเดสก์ท็อปสำหรับ Windows, macOS และ Linux ยังคงบิลด์ที่นี่
+ตัวติดตั้งเดสก์ท็อปสำหรับ Windows, macOS และ Linux (x64 และ ARM64) ยังคงบิลด์ที่นี่
 
 ## บิลด์และรัน
 
@@ -88,7 +97,7 @@ git clone https://github.com/YuriPlanet/vera20k.git
 cd vera20k
 cp VERA.INI.example VERA.INI
 # ก่อนรัน ให้แก้ไข VERA.INI และตั้งค่า GameDir เป็นโฟลเดอร์เกมของคุณ:
-cargo run --release --bin vera20k
+cargo run --locked --profile fast --bin vera20k
 ```
 
 ตอนนี้เกมน่าจะเปิดขึ้นมาแล้ว ขอให้สนุกกับการพัฒนาและทดสอบเกม!
@@ -105,7 +114,7 @@ cargo run --release --bin vera20k
 
 VERA20K ใช้กติกาของ Yuri's Revenge ภาคต้นฉบับเป็นค่าเริ่มต้น คุณปรับเสียง กราฟิก และการควบคุม หรือเปิดฟีเจอร์ของ VERA ได้ในเมนู **Options** เกมจะบันทึกการตั้งค่าไว้ใน `VERA.INI` โดยเก็บตัวเลือกเฉพาะของ VERA ไว้ในส่วน `[VERA]`
 
-- **ม็อด:** ใน **Options → Mods** ปุ่ม **Add Mod** จะติดตั้งม็อดที่คุณดาวน์โหลดมา และ **New Mod** จะเริ่มม็อดของคุณเอง ม็อดแต่ละตัวมีโฟลเดอร์ของตัวเองใน `Mods`
+- **ม็อด:** ใน **Options → Mods** ปุ่ม **Add Mod** จะติดตั้งม็อดที่คุณดาวน์โหลดมา หรือเริ่มม็อดของคุณเองด้วย **Make Your Own** ม็อดแต่ละตัวมีโฟลเดอร์ของตัวเองใน `Mods`
 - **แผนที่:** วางไฟล์ `.map` `.mpr` หรือ `.yrm` ไว้ใน `Maps` เพื่อเล่นในโหมด Skirmish แผนที่ที่ดาวน์โหลดจากออนไลน์ก็จะถูกบันทึกไว้ที่นั่นด้วย
 - **เพลง:** วางไฟล์ WAV หรือ AUD ไว้ใน `musics` แล้วเพิ่มไฟล์ `music.ini` ไว้ในโฟลเดอร์นั้น โดยใส่ `enable=yes` ใต้ `[Music]` เพลงของคุณจะเล่นในแมตช์ร่วมกับเพลงของเกม ถ้าตั้ง `ExclusiveMode=yes` จะเล่นเฉพาะเพลงของคุณ
 - **ภาพ HD:** [แพ็กภาพ HD](../en/hd-art.md) ติดตั้งและเลือกใช้แบบเดียวกับม็อด จากนั้นเปิด **HD art** ใน **Options**
@@ -127,11 +136,6 @@ VERA20K ใช้กติกาของ Yuri's Revenge ภาคต้นฉ�
 <p><img src="https://img.shields.io/badge/PayPal-003087?style=flat&amp;logo=paypal&amp;logoColor=white" alt="PayPal" height="23"> <img src="https://img.shields.io/badge/China_UnionPay-E21836?style=flat&amp;logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9Ii02IC02IDI2OCAxNzIiPjxwYXRoIGQ9Ik01MC4wNDE2MzEsMC4wMDA2Njc1NjMzMDUgTDExMy44MjAyMTEsMC4wMDA2Njc1NjMzMDUgQzEyMi43MjMxMjcsMC4wMDA2Njc1NjMzMDUgMTI4LjI2MDQzOCw3LjI1NzMxMzQ1IDEyNi4xODM1NTgsMTYuMTg5NzY1NyBMOTYuNDkwMDcxNSwxNDMuNjc1NDE2IEM5NC4zOTQ1MzY1LDE1Mi41NzY3NzcgODUuNDgwNzM5LDE1OS44Mzk2NDEgNzYuNTcxNjA1LDE1OS44Mzk2NDEgTDEyLjc5OTI0MzMsMTU5LjgzOTY0MSBDMy45MDg3NjQsMTU5LjgzOTY0MSAtMS42NDA5ODQ0NCwxNTIuNTc2Nzc3IDAuNDM1ODk2MjA4LDE0My42NzU0MTYgTDMwLjE0MTgxODYsMTYuMTg5NzY1NyBDMzIuMjE4Njk5Myw3LjI1NzMxMzQ1IDQxLjEyNzgzMzMsMC4wMDA2Njc1NjMzMDUgNTAuMDQxNjMxLDAuMDAwNjY3NTYzMzA1IiBmaWxsPSIjRTIxODM2IiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xMDguNTEzMjgzLDAuMDAwNjY3NTYzMzA1IEwxODEuODU3MDE4LDAuMDAwNjY3NTYzMzA1IEMxOTAuNzU4Mzc4LDAuMDAwNjY3NTYzMzA1IDE4Ni43NDQ1MjcsNy4yNTczMTM0NSAxODQuNjUwNTQ2LDE2LjE4OTc2NTcgTDE1NC45NjE3MjQsMTQzLjY3NTQxNiBDMTUyLjg3ODYyNSwxNTIuNTc2Nzc3IDE1My41Mjg0MjcsMTU5LjgzOTY0MSAxNDQuNjA4NDExLDE1OS44Mzk2NDEgTDcxLjI2NDY3NzUsMTU5LjgzOTY0MSBDNjIuMzQ0NjYxNSwxNTkuODM5NjQxIDU2LjgyNDQ0OTUsMTUyLjU3Njc3NyA1OC45MTk5ODUsMTQzLjY3NTQxNiBMODguNjA3MjUyNSwxNi4xODk3NjU3IEM5MC43MTUyMjQsNy4yNTczMTM0NSA5OS42MDU3MDM1LDAuMDAwNjY3NTYzMzA1IDEwOC41MTMyODMsMC4wMDA2Njc1NjMzMDUiIGZpbGw9IiMwMDQ0N0MiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI4IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8%2BPHBhdGggZD0iTTE3OC45NDc4MywwLjAwMDY2NzU2MzMwNSBMMjQyLjcyNjQwOSwwLjAwMDY2NzU2MzMwNSBDMjUxLjY0MTc2MiwwLjAwMDY2NzU2MzMwNSAyNTcuMTc5MDc0LDcuMjU3MzEzNDUgMjU1LjA4NTA5MywxNi4xODk3NjU3IEwyMjUuMzk2MjcxLDE0My42NzU0MTYgQzIyMy4zMDA3MzYsMTUyLjU3Njc3NyAyMTQuMzgwNzE5LDE1OS44Mzk2NDEgMjA1LjQ2NjkyMiwxNTkuODM5NjQxIEwxNDEuNzE3ODc5LDE1OS44Mzk2NDEgQzEzMi43OTc4NjMsMTU5LjgzOTY0MSAxMjcuMjY1MjE1LDE1Mi41NzY3NzcgMTI5LjM1NDUzMiwxNDMuNjc1NDE2IEwxNTkuMDQ4MDE3LDE2LjE4OTc2NTcgQzE2MS4xMjQ4OTksNy4yNTczMTM0NSAxNzAuMDI3ODE0LDAuMDAwNjY3NTYzMzA1IDE3OC45NDc4MywwLjAwMDY2NzU2MzMwNSIgZmlsbD0iIzAwN0I4NCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4%3D" alt="China UnionPay" height="23"> <img src="https://img.shields.io/badge/Alipay-1677FF?style=flat&amp;logo=alipay&amp;logoColor=white" alt="Alipay" height="23"> <img src="https://img.shields.io/badge/Vipps-FF5B24?style=flat&amp;logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjQzLjUgMjEuNSAyNyAyNyI%2BPHBhdGggZD0iTTU3LjMsNDAuNmMzLjcsMCw1LjgtMS44LDcuOC00LjRjMS4xLTEuNCwyLjUtMS43LDMuNS0wLjlzMS4xLDIuMywwLDMuN2MtMi45LDMuOC02LjYsNi4xLTExLjMsNi4xIGMtNS4xLDAtOS42LTIuOC0xMi43LTcuN2MtMC45LTEuMy0wLjctMi43LDAuMy0zLjRzMi41LTAuNCwzLjQsMUM1MC41LDM4LjMsNTMuNSw0MC42LDU3LjMsNDAuNnogTTY0LjIsMjguM2MwLDEuOC0xLjQsMy0zLDMgcy0zLTEuMi0zLTNzMS40LTMsMy0zQzYyLjgsMjUuMyw2NC4yLDI2LjYsNjQuMiwyOC4zeiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg%3D%3D" alt="Vipps" height="23"> <img src="https://img.shields.io/badge/SEPA-2D4B9A?style=flat&amp;logo=sepa&amp;logoColor=white" alt="SEPA" height="23"> <img src="https://img.shields.io/badge/Bitcoin-F7931A?style=flat&amp;logo=bitcoin&amp;logoColor=white" alt="Bitcoin" height="23"></p>
 
 ## สื่อ
-
-<p dir="ltr">
-  <a href="https://space.bilibili.com/3747591147752186"><img src="https://img.shields.io/badge/Bilibili-VERA20K-FB7299?style=flat&amp;labelColor=FB7299&amp;logo=bilibili&amp;logoColor=white" alt="VERA20K บน Bilibili" height="23" align="middle"></a>
-  <a href="https://space.bilibili.com/24957695"><img src="https://img.shields.io/badge/Bilibili-Rust%E7%BA%A2%E8%AD%A6-FB7299?style=flat&amp;labelColor=FB7299&amp;logo=bilibili&amp;logoColor=white" alt="Rust红警 บน Bilibili" height="23" align="middle"></a>
-</p>
 
 <p>
   <img src="../images/cnc-vietnam.webp" width="64" height="64" align="left" alt="Command &amp; Conquer Vietnam (YouTube)">
@@ -194,10 +198,10 @@ This product includes software developed by the [Kratos Authors](../en/kratos.md
 
 - [แผนที่เอกสาร](https://yuriplanet.github.io/vera20k/atlas/): เรียกดูเอกสารทั้งหมดในเบราว์เซอร์ตามหัวข้อ: การเล่นเกม ส่วนขยาย การบิลด์ กฎ อินเทอร์เฟซ และการเล่นหลายผู้เล่น
 - [สถิติคลังโค้ด](https://yuriplanet.github.io/vera20k/stats/): จำนวนบรรทัด Rust ใน 150 วัน จำนวนการทดสอบ การใช้ unsafe และเป้าหมายการปรับโครงสร้างโค้ดรายระบบย่อย
-- [รุ่นทดลอง WebAssembly](../en/wasm.md): บิลด์สำหรับผู้เล่นคนเดียวแบบเลือกใช้ได้ ซึ่งทำงานในเบราว์เซอร์
+- [รุ่นทดลอง WebAssembly](../en/wasm.md): บิลด์บนเบราว์เซอร์แบบเลือกใช้ได้ รองรับการเล่นคนเดียวและตัวเลือกเล่นออนไลน์ (เข้าร่วมห้องของเวอร์ชันเดสก์ท็อปที่ใช้บิลด์เดียวกันได้)
 - [คู่มือการทำม็อด](../en/modding.md): สิ่งที่ม็อดทำได้และทำไม่ได้ และ VERA20K แตกต่างจากเกมต้นฉบับอย่างไร
 - [โปรไฟล์ INI](../en/ini-roots.md): การเลือกไฟล์กฎ ไฟล์ art และไฟล์ AI
-- [Ares](../en/ares.md), [Phobos](../en/phobos.md), [Kratos](../en/kratos.md), [NPatch](../en/npatch.md) และ [VeraX](../en/verax.md): การรองรับส่วนขยายและข้อจำกัด
+- [Ares](../en/ares.md), [Phobos](../en/phobos.md), [Kratos](../en/kratos.md) และ [NPatch](../en/npatch.md): การรองรับส่วนขยายและข้อจำกัด
 - [ภาพรวมของเอนจิน](../en/index.md): โครงสร้างโค้ดและการทำงานร่วมกันของส่วนต่าง ๆ ในเอนจิน
 - [เครื่องมือสำหรับนักพัฒนา](../../tools/README.md): การบิลด์ การทดสอบ และการตรวจสอบทรัพยากรเกม
 - [การทดสอบแผนที่](../../tools/map_observation.md): ฉากทดสอบที่ใช้สคริปต์ ภาพหน้าจอ และการสังเกตการณ์แมตช์

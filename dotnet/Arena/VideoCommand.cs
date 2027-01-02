@@ -74,7 +74,7 @@ internal static class VideoCommand
         int? locked, Outcome? outcome, CancellationToken ct)
     {
         string root = RunOptions.ProjectRoot();
-        string retail = GameDir.Resolve(game, root);
+        string retail = GameDir.Resolve(game, root, ra2: null);
         replay = Path.GetFullPath(replay);
         output = Path.GetFullPath(output);
         if (!File.Exists(replay)) throw new FileNotFoundException($"Completed VERA replay not found: {replay}");
@@ -107,11 +107,11 @@ internal static class VideoCommand
 
         async Task EncodeAsync()
         {
-            var args = new List<string> { "--arena-control", "stdin", "--offscreen", "--resolution", opt.Resolution, "--ra2-dir", retail };
+            var args = new List<string> { "--arena-control", "stdin", "--arena-replay", replay, "--offscreen", "--resolution", opt.Resolution, "--ra2-dir", retail };
             if (locked is { } seat) args.AddRange(["--lock-view", seat.ToString()]);
             using var control = new VideoChild(viewer, root, args, reply: true);
             int id = 0;
-            var opened = await Send("open", new { replay }, ct);
+            var opened = await Send("startup", null, ct);
             long last = opened.GetProperty("last_frame").GetInt64();
             int hz = opened.GetProperty("tick_hz").GetInt32();
             if (last is < 0 or > int.MaxValue || hz is < 1 or > 1000)
@@ -263,15 +263,20 @@ internal static class VideoCommand
 
             async Task<JsonElement> Send(string command, object? fields, CancellationToken token)
             {
-                var request = new Dictionary<string, object?> { ["id"] = ++id, ["cmd"] = command };
+                // --arena-replay selects the edition before loading assets and replies with a null id.
+                bool startup = command == "startup";
+                var request = new Dictionary<string, object?> { ["id"] = startup ? null : ++id, ["cmd"] = command };
                 if (fields is not null)
                     foreach (var field in JsonSerializer.SerializeToElement(fields).EnumerateObject()) request[field.Name] = field.Value;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(CommandTimeout);
                 try
                 {
-                    await control.Process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), timeout.Token);
-                    await control.Process.StandardInput.FlushAsync(timeout.Token);
+                    if (!startup)
+                    {
+                        await control.Process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), timeout.Token);
+                        await control.Process.StandardInput.FlushAsync(timeout.Token);
+                    }
                     string line = await control.Process.StandardOutput.ReadLineAsync(timeout.Token)
                         ?? throw new IOException($"Viewer exited during {command}: {await control.DiagnosticAsync()}");
                     using var doc = JsonDocument.Parse(line);
@@ -279,7 +284,8 @@ internal static class VideoCommand
                     bool ok = doc.RootElement.GetProperty("ok").GetBoolean();
                     if (!ok && (responseId.ValueKind == JsonValueKind.Null || responseId.GetInt32() == id))
                         throw new InvalidDataException($"Viewer {command}: {doc.RootElement.GetProperty("error").GetProperty("message").GetString()}");
-                    if (responseId.ValueKind != JsonValueKind.Number || responseId.GetInt32() != id)
+                    if (startup ? responseId.ValueKind != JsonValueKind.Null
+                        : responseId.ValueKind != JsonValueKind.Number || responseId.GetInt32() != id)
                         throw new InvalidDataException("Viewer reply ID mismatch");
                     return doc.RootElement.GetProperty("result").Clone();
                 }

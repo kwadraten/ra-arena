@@ -1,28 +1,30 @@
 # 陪练部署与复现
 
-当前 1v1 陪练基准为 **VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI** 和主办方提供的 **Buro、NexGen、Vanguard** 陪练。构建产物、日志和回放只保留本地：构建输出放 `runtime/`，对局输出放 `runs/`。
+当前 1v1 陪练基准为 **VERA20K 0.5.4 内置 medium AI、brutal AI、Vera AI** 和主办方提供的 **Buro、NexGen、Vanguard** 陪练。构建产物、日志和回放只保留本地：构建输出放 `runtime/`，对局输出放 `runs/`。
 
 | 陪练 | 经济规则 |
 | --- | --- |
-| medium AI / brutal AI / Vera AI | 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%） |
+| medium AI / brutal AI | 按地图和难度应用引擎的经典 AI 加成 |
+| Vera AI | 与玩家相同。矿石和宝石只计算实际拥有的矿石精炼器 |
 | Buro | 与选手相同，无经济加成 |
 | NexGen | 与选手相同，无经济加成 |
 | Vanguard | 与选手相同，无经济加成 |
 
 所有外部席位共用[正式比赛与天梯的默认计时规则](bot-protocol.md#计时限制和弃权)。VERA20K 内置 AI 在引擎内运行，不占用外部席位的 CPU 额度。可信 `exe` 陪练仅用于非排名自测，执行隔离方式与正式 C++ 选手不同。
 
-## VERA20K 0.5.0 内置 AI
+## VERA20K 0.5.4 内置 AI
 
 | 陪练 | 配置方式 | 说明 |
 | --- | --- | --- |
 | medium AI | `lineup` 中的 `native-medium`，或 `nativeAiSide` + `nativeAiDifficulty: "medium"` | 引擎内置 normal/medium 难度 |
 | brutal AI | `lineup` 中的 `native-brutal`，或 `nativeAiSide` | 引擎内置 brutal/hard 难度 |
-| Vera AI | `lineup` 中的 `native-vera`，或 `nativeAiDifficulty: "vera"` | 自适应 AI；仅用于不排名的开发陪练，不能与经典内置 AI 同局 |
+| Vera AI | `lineup` 中的 `native-vera`，或 `nativeAiDifficulty: "vera"` | 非排名自适应陪练，可和经典 AI 同局 |
 
 内置 AI 席位要求 `rules: "full"`。可直接参考以下配置，按需复制并调整地图、国家、种子、初始资金、初始部队数与超武开关：
 
 - [遭遇战（brutal AI）](../examples/cpp-vs-brutal.json)
 - [Vera AI 单挑（含本席 trace）](../examples/cpp-vs-vera.json)
+- [原版 RA2 对战 Vera AI](../examples/cpp-vs-vera-ra2.json)
 - [Vera AI 一对多](../examples/cpp-vs-vera-team.json)
 
 长期天梯用 `python tools/scrimmage.py ice native-brutal` 自测，四张公开图和对角出生点见[天梯配置](evaluation.md#2-长期天梯地图与出生点)。前述遭遇战 JSON 仅用于通用调试。

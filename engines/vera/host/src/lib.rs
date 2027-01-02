@@ -214,7 +214,7 @@ fn run_match(
         let session = game.scene.sim().session();
         let opts = session.game_options();
         let mut effective = serde_json::json!({
-            "namespace": "yr", "originalRow": mode.id, "class": mode.class.section(),
+            "namespace": if cfg.ra2 { "ra2" } else { "yr" }, "originalRow": mode.id, "class": mode.class.section(),
             "overrideFile": mode.override_file, "overrideSha256": layer.sha256,
             "includeSha256": layer.includes,
             "startingCredits": opts.starting_credits, "unitCount": opts.unit_count,
@@ -497,7 +497,6 @@ fn run_match(
         let mut effects = if observing {
             FrameEffects::empty().with_arena_outcome(&mut observe)
         } else { FrameEffects::empty() };
-        #[cfg(not(vera_adaptive))]
         let mut observe_identity = |owner, change| {
             for &seat in &cfg.identity_seats {
                 if controlled[seat] == owner {
@@ -505,7 +504,6 @@ fn run_match(
                 }
             }
         };
-        #[cfg(not(vera_adaptive))]
         if !cfg.identity_seats.is_empty() {
             effects = effects.with_arena_identity(&mut observe_identity);
         }

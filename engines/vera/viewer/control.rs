@@ -123,6 +123,7 @@ struct Loaded {
 
 impl Loaded {
     fn new(path: PathBuf, retail: &Path) -> Result<Self> {
+        let ra2 = crate::util::ra2_launch::enabled();
         let AppLaunchMode::Replay(ReplayLaunchRequest {
             replay, map_beside, ..
         }) = parse_replay_args(vec![
@@ -134,6 +135,10 @@ impl Loaded {
         else {
             bail!("not an Arena replay");
         };
+        if crate::util::ra2_launch::enabled() != ra2 {
+            crate::util::ra2_launch::set(ra2);
+            bail!("restart the viewer with --arena-replay to change game edition");
+        }
         ensure!(
             replay.standalone_startup()?.game_mode() == ScenarioGameMode::Skirmish,
             "control mode needs a completed offline skirmish replay"
@@ -164,8 +169,8 @@ impl Loaded {
             return self
                 .replay
                 .ending()
-                .context("missing replay endpoint")
-                .map(|end| end.state_hash());
+                .and_then(|end| end.state_hash())
+                .context("missing replay endpoint");
         }
         if target == 0 {
             return Ok(self.replay.standalone_startup()?.initial_hash());
@@ -375,7 +380,7 @@ impl Control {
                 if *state.frontend.chrome.screen() == GameScreen::Loading {
                     let rules_source = state.frontend.chrome.rules_source();
                     pump::ensure_native_loading_atlas(
-                        &state.config, &state.renderer, &mut state.loading, &mut state.frontend,
+                        &state.settings, &state.config, &state.renderer, &mut state.loading, &mut state.frontend,
                         &state.shell_layout, &mut state.match_state, rules_source, &state.shell_rules,
                         &mut state.process_assets, &state.strings, &mut state.audio,
                     )?;

@@ -69,7 +69,7 @@ g++ -std=c++20 -O2 -Wall -Wextra tests/linux-cpp-sandbox-probe.cpp -o runtime/cp
 
 ## 6. 公开陪练
 
-公开 1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、NexGen、Vanguard。内置 AI 席位按引擎内置处理（三个 native AI 有 1.25 倍采矿收入）；Buro、NexGen、Vanguard 是可信进程陪练，与选手同规则，无经济加成，仅用于不排名的本地自测。构建、配置与四图自测说明见 [陪练部署指南](sparring-deployment.md)。
+公开 1v1 陪练基准为 VERA20K 0.5.4 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、NexGen、Vanguard。Vera AI 的开局资金、采矿收入和出售退款与玩家相同，medium 和 brutal 保留难度加成；Buro、NexGen、Vanguard 是可信进程陪练，与选手同规则，无经济加成，仅用于不排名的本地自测。构建、配置与四图自测说明见 [陪练部署指南](sparring-deployment.md)。
 
 ## 长期天梯的地图配置
 

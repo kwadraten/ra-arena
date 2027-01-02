@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace RaArena;
 
 internal sealed class VeraBackend(string map, string game, string host, string? viewer, string mode, string timing,
-    Func<ProcessStartInfo>? testHost = null, MapCatalog? catalog = null, bool review = false) : IEngineBackend
+    Func<ProcessStartInfo>? testHost = null, MapCatalog? catalog = null, bool review = false, bool ra2 = false) : IEngineBackend
 {
     internal const int TickMs = TimingSettings.VeraTickMs;
     internal const int LogicFps = TimingSettings.VeraFps; // Host MatchConfig::hz(): the integer replay clock.
@@ -45,13 +45,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         return host;
     }
 
-    public static VeraBackend Create(RunOptions options, string root, string map, string basePath, MapCatalog? catalog, bool adaptive = false)
+    public static VeraBackend Create(RunOptions options, string root, string map, string basePath, MapCatalog? catalog, bool ra2 = false)
     {
-        string host = adaptive
-            ? Executable(options.VeraHost, root, "release", "ra-arena-vera-adaptive")
-            : RequireHost(options.VeraHost, root);
-        if (!File.Exists(host))
-            throw new ArgumentException($"Missing native-vera host {host}. Run python tools/build-native-vera.py or supply --vera-host FILE.");
+        string host = RequireHost(options.VeraHost, root);
         string? viewer = options.Mode == "spectate"
             ? Executable(options.VeraViewer, root, "fast", "ra-arena-viewer") : null;
         if (string.IsNullOrWhiteSpace(map)) throw new ArgumentException("Specify a VERA map name or file");
@@ -66,7 +62,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 map = candidate;
             }
         }
-        return new(map, GameDir.Resolve(options.Game, root), host, viewer, options.Mode, options.Timing.Mode, catalog: catalog, review: options.Review);
+        return new(map, GameDir.Resolve(options.Game, root, ra2), host, viewer, options.Mode, options.Timing.Mode, catalog: catalog, review: options.Review, ra2: ra2);
     }
 
     /// Seats and start waypoints the map allows, read by the host's own map loader.
@@ -81,6 +77,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private async Task<JsonElement> ReadInfoAsync(string verb, string option, string value, CancellationToken ct)
     {
         var info = StartInfo(host, verb, option, value, "--ra2-dir", game);
+        if (ra2) info.ArgumentList.Add("--ra2");
         info.RedirectStandardError = true;
         using var process = Process.Start(info) ?? throw new InvalidOperationException($"VERA {verb} did not start");
         var stdout = process.StandardOutput.ReadToEndAsync(ct);
@@ -127,8 +124,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         RecordHostVersion(manifest, hostVersion);
         if (review && hostVersion?.Contains("postgame-orders-v1", StringComparison.Ordinal) != true)
             throw new ArgumentException("--review requires a matching VERA host with postgame-orders-v1");
-        if (cfg.Adaptive != (hostVersion?.Contains("native-vera-v1", StringComparison.Ordinal) == true))
-            throw new ArgumentException("Host and native-vera configuration disagree. Use the matching host or omit --vera-host.");
+        if (cfg.Adaptive && hostVersion?.Contains("native-vera-fair-v1", StringComparison.Ordinal) != true)
+            throw new ArgumentException("native-vera requires the VERA host with native-vera-fair-v1");
+        if (cfg.Ra2 && hostVersion?.Contains("ra2-v1", StringComparison.Ordinal) != true)
+            throw new ArgumentException("Original RA2 requires the VERA host with ra2-v1");
         if (manifest.GetValueOrDefault("trace") is "compact" &&
             hostVersion?.Contains("trace-views-v1", StringComparison.Ordinal) != true)
             throw new ArgumentException("compact requires a VERA host with trace-views-v1");
@@ -168,7 +167,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (cfg.Scenario is not null && cfg.ScenarioOptionsHash != (string?)manifest["forcedOptionsSha256"])
                 throw new ArgumentException("Scenario forced options differ from reviewed declaration");
             if (_mapInfo is null) await MapSeatsAsync(ct);
-            if (selected == "yr:cooperative")
+            if (cfg.Cooperative)
             {
                 var coopMap = _mapInfo!.Value;
                 if (!hostVersion.Contains("coop-seats-v1", StringComparison.Ordinal) ||
@@ -258,7 +257,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         manifest["map"] = map;
         if (catalog is not null) manifest["mapAlias"] = catalog.Alias;
         if (catalog is { IsRetail: true })
-            manifest["mapSha256"] = await RetailMap.ResolveAsync(host, game, map, null, ct);
+            manifest["mapSha256"] = await RetailMap.ResolveAsync(host, game, map, null, ct, ra2);
         if (Path.IsPathRooted(map))
         {
             // Both the verifier and follower can resolve loose maps one directory above the replay.
@@ -331,6 +330,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.GameMode is { } selected)
         {
             doc["mapSha256"] = _verifiedMapHash ?? throw new InvalidOperationException("Missing map preflight");
+            if (cfg.Ra2) doc["ra2"] = true;
             doc["stockMode"] = StockMode.Resolve(selected).OriginalRow;
             doc["stockLayer"] = _stockLayer ?? throw new InvalidOperationException("Missing stock mode preflight");
         }

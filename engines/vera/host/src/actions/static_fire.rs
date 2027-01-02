@@ -51,7 +51,7 @@ impl<'a> Checks<'a> {
                 [mission.current().known(), mission.queued().known()]
                     .contains(&Some(MissionType::Construction))
             })
-            || e.berserk.is_active()
+            || sim.entities().berserk_is_active(id)
             || is_warped_out(sim, id)
             || e.is_warping_in()
             || is_offline(sim, id)
@@ -113,10 +113,7 @@ impl<'a> Checks<'a> {
         };
         sim.effective_shared_cell_dummy().detached(|| {
             let cells = NativeCellQuery::canonical(sim.resolved_terrain()?);
-            #[cfg(not(vera_adaptive))]
             let facts = combat_weapon::attacker_facts(e, sim.entities().mission(id)?, ty);
-            #[cfg(vera_adaptive)]
-            let facts = combat_weapon::attacker_facts(e, ty);
             let shot = combat_weapon::select_weapon_against_in_query(
                 self.rules,
                 e,

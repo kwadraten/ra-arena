@@ -5,7 +5,6 @@ use crate::{
 };
 use std::{collections::HashSet, fmt::Write};
 
-#[cfg(not(vera_adaptive))]
 #[derive(Clone)]
 struct Job {
     id: u64,
@@ -19,16 +18,13 @@ struct Job {
 
 #[derive(Clone, Default)]
 pub(crate) struct History {
-    #[cfg(not(vera_adaptive))]
     jobs: Vec<Job>,
-    #[cfg(not(vera_adaptive))]
     next_job: u64,
     previous: HashSet<u64>,
     changes: Vec<(u64, u64, u64, &'static str)>,
 }
 
 impl History {
-    #[cfg(not(vera_adaptive))]
     pub fn record(&mut self, frame: u64, change: vera20k_core::sim::world::ArenaChange) {
         use vera20k_core::sim::world::ArenaChange::*;
         let (from, to, kind) = match change {
@@ -133,7 +129,6 @@ impl History {
                 writeln!(view.tsv, "Z\t{frame}\t{from}\t{to}\t{kind}").unwrap();
             }
         }
-        #[cfg(not(vera_adaptive))]
         for building in view.own.iter().filter(|o| o.category == "building") {
             let Some(e) = checks.sim.entities().get(building.id) else {
                 continue;
@@ -171,7 +166,6 @@ impl History {
             }
             view.tsv.push('\n');
         }
-        #[cfg(not(vera_adaptive))]
         {
             use crate::actions::{LANES, factory, lane_name};
             let queued: HashSet<_> = LANES

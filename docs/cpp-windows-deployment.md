@@ -74,4 +74,4 @@ RaArena self-test-cpp-sandbox --fixture runtime/cpp-probe/probe.exe
 
 [NexGen 移植版](../sparring/rust/nexgen/README.md) 目前只提供 Linux x86-64 构建流程。
 
-公开 1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、Vanguard。内置 AI 席位按引擎内置处理（三个 native AI 有 1.25 倍采矿收入）；Buro、Vanguard 是可信进程陪练，与选手同规则，无经济加成，仅用于不排名的本地自测，不使用 C++ staging。构建、配置与自测说明见[陪练部署指南](sparring-deployment.md)。
+公开 1v1 陪练基准为 VERA20K 0.5.4 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、Vanguard。Vera AI 的开局资金、采矿收入和出售退款与玩家相同，medium 和 brutal 保留难度加成；Buro、Vanguard 是可信进程陪练，与选手同规则，无经济加成，仅用于不排名的本地自测，不使用 C++ staging。构建、配置与自测说明见[陪练部署指南](sparring-deployment.md)。

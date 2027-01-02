@@ -46,9 +46,10 @@ internal sealed record MapCatalog(string Alias, string Filename, int[] Starts, i
 internal static class RetailMap
 {
     public static async Task<string> ResolveAsync(string host, string game, string name, string? output,
-        CancellationToken ct)
+        CancellationToken ct, bool ra2 = false)
     {
         var info = VeraBackend.StartInfo(host, "retail-map", "--name", name, "--ra2-dir", game);
+        if (ra2) info.ArgumentList.Add("--ra2");
         info.RedirectStandardError = true;
         if (output is not null)
         {
@@ -100,8 +101,17 @@ internal sealed record StockLayer(int OriginalRow, string OverrideFile, string O
 // Stock row numbers are stable engine identifiers. External list indexes are unrelated.
 internal sealed record StockMode(string Id, int OriginalRow, string Class, string OverrideFile)
 {
+    private string Domain => Id[..Id.IndexOf(':')];
+
     public static StockMode Resolve(string id) => id switch
     {
+        "ra2:battle" => new(id, 1, "Battle", "MPBattle.ini"),
+        "ra2:freeforall" => new(id, 2, "FreeForAll", "MPFreeForAll.ini"),
+        "ra2:cooperative" => new(id, 3, "Cooperative", "MPCoop.ini"),
+        "ra2:megawealth" => new(id, 5, "ManBattle", "MPMW.ini"),
+        "ra2:duel" => new(id, 6, "ManBattle", "MPDuel.ini"),
+        "ra2:meatgrind" => new(id, 7, "ManBattle", "MPMeat.ini"),
+        "ra2:navalwar" => new(id, 8, "ManBattle", "MPNaval.ini"),
         "yr:battle" => new(id, 1, "Battle", "MPBattleMD.ini"),
         "yr:freeforall" => new(id, 2, "FreeForAll", "MPFreeForAllMD.ini"),
         "yr:cooperative" => new(id, 3, "Cooperative", "MPCoopMD.ini"),
@@ -132,7 +142,7 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
             effective.GetProperty("allyChangeAllowed").GetBoolean(), effective.GetProperty("buildOffAlly").GetBoolean(),
             effective.GetProperty("shroud").GetBoolean(), effective.GetProperty("fogOfWar").GetBoolean());
         var mode = cfg.LandRush ? new GameModeInfo("cncnet", "landrush", Class, OriginalRow)
-                                : new GameModeInfo("yr", Id[3..], Class, OriginalRow);
+                                : new GameModeInfo(Domain, Id[(Domain.Length + 1)..], Class, OriginalRow);
         return new(1, 0, new(name, width, height, "rx-ry", theater), mode,
             seats, "competitor", options, options, "unknown", [], cfg.UnverifiedObjective ? "unknown" : "none",
             cfg.UnverifiedObjective ? [new("custom", "custom", 1, "unknown", "declared")] : []);
@@ -141,7 +151,7 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
     public void Verify(JsonElement? effective, ArenaConfig cfg)
     {
         if (effective is not { ValueKind: JsonValueKind.Object } v ||
-            v.GetProperty("namespace").GetString() != "yr" ||
+            v.GetProperty("namespace").GetString() != Domain ||
             (v.TryGetProperty("landRushSha256", out var pin) ? pin.GetString() : null) !=
                 (cfg.LandRush ? LobbySelection.LandRushSha256 : null) ||
             v.GetProperty("originalRow").GetInt32() != OriginalRow ||

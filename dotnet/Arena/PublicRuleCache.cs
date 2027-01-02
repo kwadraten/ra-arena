@@ -23,7 +23,12 @@ internal sealed partial class PublicRuleCache
             throw new InvalidDataException("Missing or out-of-range stock prerequisite mask");
         if (_latest is { } previous && !SameMatch(previous, opening))
             throw new InvalidDataException("Fixed match fields changed within a seat");
-        var codes = _revision == 0 ? offered.Concat(BotProtocol.StockTypes) : offered;
+        // RA2 keeps the YR bit indices so older SDKs can decode the mask.
+        bool InCatalog(string code) => opening.Mode.Domain != "ra2" || code is not ("GGI" or "INIT" or "LTNK");
+        if (prerequisites is { } maskBits && BotProtocol.StockTypes
+            .Where((code, i) => !InCatalog(code) && (maskBits & (1UL << i)) != 0).Any())
+            throw new InvalidDataException("YR-only prerequisite in RA2");
+        var codes = _revision == 0 ? offered.Concat(BotProtocol.StockTypes.Where(InCatalog)) : offered;
         var expected = codes.Except(_known, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         if (rows.Any(row => row is null || row.TechLevel is not int tech || row.StartingUnit is null ||
                 row.Access != (tech >= 0 && tech <= opening.CurrentOptions.TechLevel ? "allowed" : "banned") ||

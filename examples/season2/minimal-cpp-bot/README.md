@@ -47,7 +47,7 @@ cl /std:c++20 /O2 /EHsc /I ..\..\cpp-sdk main.cpp
 
 ## 自测配置
 
-1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、NexGen、Vanguard。三个 native AI 有 1.25 倍采矿收入；Buro、NexGen、Vanguard 没有经济加成。
+1v1 陪练基准为 VERA20K 0.5.4 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、NexGen、Vanguard。Vera AI 的开局资金、采矿收入和出售退款与玩家相同，medium 和 brutal 保留难度加成；Buro、NexGen、Vanguard 没有经济加成。
 
 - [遭遇战（brutal AI）](../../cpp-vs-brutal.json)
 - [Vera AI 单挑](../../cpp-vs-vera.json)
