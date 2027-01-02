@@ -189,19 +189,23 @@ impl Movement {
         });
     }
     pub fn stalled(&self, u: &Object, to: Pos, f: u32) -> bool {
-        !u.airborne && crate::nav::dist(at(u), to) > 1 && self.motionless(u, to, f)
+        !u.airborne
+            && u.speed_percentage == 0.
+            && crate::nav::dist(at(u), to) > 1
+            && self.motionless(u, to, f)
     }
-    // A stalled ground-maneuver probe and a scout failing to start an
-    // acknowledged march use the same receipts and unit identity.
+    // The protocol's moving flag can outlive actual progress. A scout
+    // gives a pending march twice as long to leave the cell. observe()
+    // discards the evidence on any observed displacement or identity loss.
     pub fn motionless(&self, u: &Object, to: Pos, f: u32) -> bool {
-        u.speed_percentage == 0.
-            && self.legs.get(&(u.pointer_self, to)).is_some_and(|e| {
-                e.uid == u.unique_id
-                    && e.from == at(u)
-                    && e.count >= 3
-                    && f.saturating_sub(e.since) >= 96
-                    && f.saturating_sub(e.sent) <= 160
-            })
+        let grace = if u.speed_percentage > 0. { 192 } else { 96 };
+        self.legs.get(&(u.pointer_self, to)).is_some_and(|e| {
+            e.uid == u.unique_id
+                && e.from == at(u)
+                && e.count >= 3
+                && f.saturating_sub(e.since) >= grace
+                && f.saturating_sub(e.sent) <= 160
+        })
     }
 }
 
@@ -273,6 +277,13 @@ mod tests {
         m.receipt(&p(80), true);
         assert!(!m.stalled(&u, (38, 52), 85));
         assert!(m.stalled(&u, (38, 52), 100));
+        // An active move mission with no observed progress gets extra
+        // time. Only the scout may abandon this leg while still moving.
+        u.speed_percentage = 1.;
+        assert!(!m.motionless(&u, (38, 52), 191));
+        assert!(m.motionless(&u, (38, 52), 192));
+        assert!(!m.stalled(&u, (38, 52), 192));
+        u.speed_percentage = 0.;
         u.airborne = true;
         assert!(m.motionless(&u, (38, 52), 100));
         assert!(!m.stalled(&u, (38, 52), 100));
