@@ -4,15 +4,50 @@ The raw exe seat takes a JSON v2 bot. Supply --opponent-exe or compile the
 repository's JSON fixture automatically with CXX.
 """
 import argparse
+from contextlib import chdir
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_local_maps(folder):
+    opponent = runpy.run_path(str(ROOT / "tools/scrimmage.py"))["rust_opponent"]
+    with chdir(folder):
+        name, source = "Ice.map", "0" * 64
+        maps = Path("runtime/nexgen-maps")
+        maps.mkdir(parents=True)
+        Path("ini").mkdir()
+        for file in ("rulesmd.ini", "artmd.ini"):
+            Path("ini", file).write_bytes(file.encode())
+        args = name, Path("runtime/maps"), 1234, source
+        assert "--atlas" not in opponent("buro", *args)[1]
+        pair = dict(source=source, rules=sha256(b"rulesmd.ini").hexdigest())
+        (maps / "ICE.MAP.atlas.json").write_text(json.dumps(dict(pair, name=name)))
+        for rival in ("buro", "nexgen"):
+            try:
+                opponent(rival, *args)
+                raise AssertionError("accepted partial map")
+            except ValueError as exc:
+                assert "prepare" in str(exc)
+        tiles = dict(pair, art_sha256=sha256(b"artmd.ini").hexdigest())
+        (maps / "ICE.MAP.terrain.json").write_text(json.dumps(tiles))
+        buro = opponent("buro", *args)[1]
+        nexgen = opponent("nexgen", *args)[1]
+        assert buro[buro.index("--atlas"):] == nexgen[nexgen.index("--atlas"):]
+        assert "--identity" in nexgen and "--match-info" in buro
+        try:
+            opponent("nexgen", *args[:-1], "1" * 64)
+            raise AssertionError("accepted stale terrain and atlas")
+        except ValueError as exc:
+            assert "stale" in str(exc)
 
 
 def main():
@@ -28,6 +63,8 @@ def main():
     if args.allow_unsandboxed_cpp:
         base.append("--allow-unsandboxed-cpp")
     with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as tmp:
+        check_local_maps(tmp)
+
         # Only the packaged C++ seat can request VIEW7. Exercise the raw
         # executable path with a separate fixture that speaks JSON.
         if args.opponent_exe:

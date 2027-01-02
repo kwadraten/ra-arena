@@ -12,7 +12,7 @@
 
 ## 移植范围与限制
 
-**为遵守 RA Arena 的公平对战规则，本移植版没有移植需要侵入式修改游戏宿主的原版困难 AI。** NexGen 在竞技场中作为独立进程运行，只能通过[裁判协议](https://github.com/kwadraten/ra-arena/blob/main/docs/bot-protocol.md)接收本席信息、提交指令。它不能读取或改写宿主内存，也不能改变裁判执行的经济、生产、科技树和视野规则。
+**为遵守 RA Arena 的公平对战规则，本移植版没有移植需要侵入式修改游戏宿主的原版困难 AI。** NexGen 在竞技场中作为独立进程运行，只能通过[裁判协议](../../../docs/bot-protocol.md)接收本席信息、提交指令。它不能读取或改写宿主内存，也不能改变裁判执行的经济、生产、科技树和视野规则。
 
 [上游难度配置](https://github.com/BringMe-The-Horizon/NexGen/blob/ccf1bc8709245004c12434c5b4c24e7bb8fd08f5/YURI/NexGen.ini#L7-L46)中的困难档依赖宿主提供免费生产、同类工厂复制出兵、跳过科技前置和跨阵营生产。上游各难度的额外反间谍、反幻影及隐形目标识别也未移植。配置原件随源码保留，修改这些开关不会给本席增加权限。
 
@@ -42,11 +42,11 @@
 
 `build.sh` 每次打包都会将完整的公开对位表复制到 `data/duel_maps.json`，不会写入本局席位。单独导出源码且缺少公开表时，脚本会提示并生成空表，多出生点地图需要自行侦察。更新旧安装时请重新运行构建脚本。
 
-从本目录执行。需要已构建的 RA Arena 裁判与 VERA 主机、已授权的本地尤复数据、相同版本的规则与地形控制 INI、Rust 和 Cargo、protoc、g++、ar 以及 Python 3.11 或更新版本。将下面的路径替换为本机路径。对手 Buro 可从 RA Arena 的 [buro-dev 分支](https://github.com/kwadraten/ra-arena/tree/buro-dev/sparring/rust/buro) 单独构建。
+从本目录执行。需要已构建的 RA Arena 裁判与 VERA 主机、已授权的本地尤复数据、相同版本的规则与地形控制 INI、Rust 和 Cargo、protoc、g++、ar 以及 Python 3.11 或更新版本。将下面的路径替换为本机路径。按 [Buro 说明](../buro/README.md) 构建对手。
 
 ~~~bash
 export RA=/path/to/ra-arena
-export BURO=/path/to/buro-bot
+export BURO="$RA/runtime/buro/target/release/buro-bot"
 export INI=/path/to/ini-with-terrain-definitions
 export PLAYER="$RA/runtime/nexgen"
 export MAPS="$RA/runtime/nexgen-maps"
@@ -56,14 +56,14 @@ python3 -B prepare_map.py "$RA" "$MAPS" --ini "$INI" XMP32S8.MAP PCOFDUNE.MAP
 python3 -B smoke.py --maps "$MAPS" --board XMP32S8.MAP --nexgen "$PLAYER/nexgen-arena"
 python3 -B duel.py --root "$RA" --maps "$MAPS" --nexgen "$PLAYER/nexgen-arena" \
   --buro "$BURO" --board XMP32S8.MAP --spawns 0 6 --country 8 --seed 314159 \
-  --out "$RA/runs/nexgen-ice-01" --diagnostics --review
+  --out "$RA/runs/nexgen-ice-01" --identity --diagnostics --review
 ~~~
 
 - `$RA` 下需要 `runtime/yr`、`ini/rulesmd.ini`、`ini/artmd.ini` 和原仓库的 `third_party/vera20k/tools/mix_reader.py`。`$INI` 内除同版规则和美术索引外，还要有对应地图的地形定义，如 `snowmd.ini` 和 `desertmd.ini`。已有地形缓存可向读图器传 `--terrain`。
 - 脚本只适用于本地可信可执行文件。它启用 `--allow-exe-bots`，本地原生进程不受正式参赛沙箱隔离。对局结束后独立重演，核对阵容、构建摘要、地图、种子、胜方及状态哈希。核对成功才写入 `score.json`。每次运行需使用新输出目录。
 - `--flip` 交换两方起点。`--rival-country` 可指定对手国家。`--no-map` 让双方停用预读。`--roster` 保存 NexGen 本席的公开对象采样，可用 `audit_view.py` 分析别名变化。
 - 测试海战时，在 `prepare_map.py` 命令末尾追加 `XTSUNAMI.MAP`，再把对局参数改为 `--mode yr:navalwar --board XTSUNAMI.MAP --spawns 0 2`，同时更换输出目录。
-- 支持 [`identity-v1`](https://github.com/kwadraten/ra-arena/blob/8aea2df05745fe0bba307f61bc855a5ca0df2869/docs/bot-api.md#本席身份与生产实例) 的新版裁判可加 `--identity`，将队列任务交给本席生产记录指明的实际出厂对象。回执缺口、取消或无法确认产物时放弃交接。旧裁判省略此参数。
+- 支持 [`identity-v1`](../../../docs/bot-api.md#本席身份与生产实例) 的新版裁判可加 `--identity`，将队列任务交给本席生产记录指明的实际出厂对象。回执缺口、取消或无法确认产物时放弃交接。旧裁判省略此参数。
 - 将 `duel.py` 换成 `series.py`，保留 `--root`、`--maps`、`--nexgen`、`--buro`、`--out`，即可在冰天雪地的 0、6 号出生点做十国镜像换边。单局与系列默认沿用[裁判时钟](../../../docs/bot-protocol.md#计时限制和弃权)。本地实验可通过 `--bot-ms` 和 `--bank` 同时调整两席的常规毫秒数与整局储备秒数。复测旧版设置可用 `--bot-ms 600 --bank 20`。
 - 系列中的裁判判负保留在战绩里，另写 `forfeit.json` 标明故障和胜者，重演校验数为 0。双方都被判负时没有胜者。平台停顿、整局墙钟中断或无法核对的对局进入 `errors`，不自动重赛。在共享机器上可用 `--jobs 1` 串行复测。
 - `./test.sh "$PLAYER" "$MAPS"` 运行协议、策略、科技树、C++ 与 Rust 回归测试。部分上游用例依赖未随仓库发布的 `NX_EVIDENCE` 录像，脚本会报告缺失情况。

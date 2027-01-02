@@ -33,6 +33,7 @@ jobs:
       - run: python tests/protocol/test_codegen.py
       - run: python tests/protocol/test_compatibility.py
       - run: python -B -m unittest discover -s sparring/rust/nexgen -p 'test_*.py'
+      - run: python -B -m unittest discover -s sparring/rust/nexgen/readers -p 'test_*.py'
       - run: python tests/protocol/check_sdk.py
       - run: python tests/protocol/check_parity.py --cpp-only
       - run: python tests/protocol/check_package.py

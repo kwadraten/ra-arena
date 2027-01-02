@@ -11,7 +11,6 @@
   "intervalFrames": 16,
   "maxFrames": 18000,
   "scenarioSeed": 42,
-  "botMs": 600,
   "startingCredits": 10000,
   "superweapons": false,
   "unitCount": 0,

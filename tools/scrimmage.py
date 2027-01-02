@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Practice by Season 2 mode or public ladder map. Example: python tools/scrimmage.py egypt native-brutal --swap"""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ MAPS = {
     "megawealth": ("XMP10S4.MAP", (0, 2)),
 }
 NATIVE = ("native-easy", "native-medium", "native-brutal", "native-vera")
-RUST_OPPONENTS = ("buro", "vanguard")
+RUST_OPPONENTS = ("buro", "nexgen", "vanguard")
 
 
 def choose_starts(starts, pair, swap):
@@ -25,6 +26,35 @@ def choose_starts(starts, pair, swap):
     if a == b or a not in starts or b not in starts:
         raise ValueError(f"choose two different waypoints from {starts}")
     return (b, a) if swap else (a, b)
+
+
+def static_map(name, source, required):
+    cache = Path("runtime/nexgen-maps")
+    atlas, terrain = (cache / f"{name.upper()}.{part}.json" for part in ("atlas", "terrain"))
+    if not required and not atlas.exists() and not terrain.exists():
+        return []
+    if not atlas.is_file() or not terrain.is_file():
+        raise ValueError(f"prepare {name} in {cache} with sparring/rust/nexgen/prepare_map.py")
+    data = json.loads(atlas.read_bytes())
+    tiles = json.loads(terrain.read_bytes())
+    if (data.get("name", "").upper() != name.upper() or data["source"] != source or
+            any(tiles[k] != data[k] for k in ("source", "rules")) or
+            hashlib.sha256(Path("ini/rulesmd.ini").read_bytes()).hexdigest() != data["rules"] or
+            hashlib.sha256(Path("ini/artmd.ini").read_bytes()).hexdigest() != tiles["art_sha256"]):
+        raise ValueError(f"stale {name} map or rules, rebuild {cache}")
+    return ["--atlas", str(atlas.resolve()), data["source"] + "-" + data["rules"],
+            "--terrain", str(terrain.resolve())]
+
+
+def rust_opponent(rival, name, maps, seed, source):
+    home = Path("runtime", rival)
+    if rival == "nexgen":
+        return home / "nexgen-arena", ["--seed", str(seed), "--identity", *static_map(name, source, True)]
+    path = home / "target/release" / (rival + ("-bot.exe" if os.name == "nt" else "-bot"))
+    rules, art = "ini/rulesmd.ini", "ini/artmd.ini"
+    if rival == "buro":
+        return path, ["--rules", rules, "--art", art, "--match-info", *static_map(name, source, False)]
+    return path, [rules, art, (maps / name).as_posix(), "0", str(seed)]
 
 
 def main():
@@ -91,33 +121,34 @@ def main():
     else:
         name, default = MAPS[args.mode]
         mode = "yr:" + args.mode
-    info = subprocess.check_output([host, "map-info", "--name", name, "--ra2-dir", game])
+    info = json.loads(subprocess.check_output([host, "map-info", "--name", name, "--ra2-dir", game]))
     try:
-        own, enemy = choose_starts(json.loads(info)["starts"], args.waypoints or default, args.swap)
+        own, enemy = choose_starts(info["starts"], args.waypoints or default, args.swap)
     except ValueError as e:
         parser.error(str(e))
     rival = args.opponent or "opponent"
+    label = {"nexgen": "NexGen", "buro": "Buro"}.get(rival, rival)
     bots = {"contestant": {"kind": "cpp", "path": str(args.bot.resolve())}}
     if rival not in NATIVE:
         path = args.opponent_exe
         extra = []
         if rival in RUST_OPPONENTS:
-            path = Path("runtime", rival, "target/release", rival + ("-bot.exe" if os.name == "nt" else "-bot"))
-            rules, art = "ini/rulesmd.ini", "ini/artmd.ini"
-            extra = (["--rules", rules, "--art", art, "--match-info"] if rival == "buro"
-                     else [rules, art, (maps / name).as_posix(), "0", str(args.seed)])
+            try:
+                path, extra = rust_opponent(rival, name, maps, args.seed, info["sourceSha256"])
+            except (OSError, ValueError, KeyError) as e:
+                parser.error(str(e))
             for item in extra:
                 if item.startswith(("ini/", maps.as_posix() + "/")) and not Path(item).is_file():
                     parser.error("missing " + item)
         if not path.is_file():
             parser.error(f"missing executable {path}")
-        bots[rival] = {"kind": "exe", "path": str(path.resolve()), "args": extra}
+        bots[label] = {"kind": "exe", "path": str(path.resolve()), "args": extra}
     cfg = dict(rules="full", map=name, gameMode=mode, unitCount=0, startingCredits=10000,
                crates=False, mcvRedeploy=True, shortGame=True, superweapons=True, shroud=True,
                intervalFrames=16, maxFrames=args.frames, scenarioSeed=args.seed, repeats=1,
                trace="own" if args.trace else "none", traceBot="contestant", bots=bots,
                lineup=[dict(bot="contestant", side=args.side, waypoint=own),
-                       dict(bot=rival, side=args.enemy, waypoint=enemy)])
+                       dict(bot=label, side=args.enemy, waypoint=enemy)])
     out = args.out or Path("runs", f"{args.mode}-{rival}-{time.time_ns()}")
     out.parent.mkdir(parents=True, exist_ok=True)
     config = out.parent / (out.name + ".json")

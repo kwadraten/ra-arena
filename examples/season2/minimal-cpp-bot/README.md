@@ -47,13 +47,14 @@ cl /std:c++20 /O2 /EHsc /I ..\..\cpp-sdk main.cpp
 
 ## 自测配置
 
-1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、Vanguard。三个 native AI 有 1.25 倍采矿收入；Buro 与 Vanguard 没有经济加成。
+1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Buro、NexGen、Vanguard。三个 native AI 有 1.25 倍采矿收入；Buro、NexGen、Vanguard 没有经济加成。
 
 - [遭遇战（brutal AI）](../../cpp-vs-brutal.json)
 - [Vera AI 单挑](../../cpp-vs-vera.json)
 - [Vera AI 一对多](../../cpp-vs-vera-team.json)
 - [Buro 陪练说明](../../../sparring/rust/buro/README.md)
+- [NexGen 陪练说明（Linux x86-64）](../../../sparring/rust/nexgen/README.md)
 - [Vanguard 陪练说明](../../../sparring/rust/vanguard/README.md)
 
-配置中的 `contestant` 指向 `../../runtime/cpp-bots/contestant`（本地构建产物目录，含 `bot.json` + `build.json` + 原生可执行文件）。内置 AI 席位直接在 `lineup` 中使用 `native-medium`、`native-brutal` 或 `native-vera`，**不开启 `trustedBots`**；Buro 为可信 `exe` 陪练，仅用于非排名本地自测，运行时需加 `--allow-exe-bots`。
+配置中的 `contestant` 指向 `../../runtime/cpp-bots/contestant`（本地构建产物目录，含 `bot.json` + `build.json` + 原生可执行文件）。内置 AI 席位直接在 `lineup` 中使用 `native-medium`、`native-brutal` 或 `native-vera`，**不开启 `trustedBots`**；Buro、NexGen 和 Vanguard 为可信 `exe` 陪练，仅用于非排名本地自测，运行时需加 `--allow-exe-bots`。
 仅 Linux 可信本机自测需加 `--allow-unsandboxed-cpp`。

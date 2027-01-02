@@ -89,7 +89,7 @@ python3 tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compi
 
 ## 5. 自测与验收
 
-- 1v1 陪练基准使用 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera` 或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Buro、Vanguard 陪练。注意经济差异：三个 native AI 有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），Buro 与 Vanguard 没有经济加成。自测配置可参考 [遭遇战](../examples/cpp-vs-brutal.json)、[Vera AI 单挑](../examples/cpp-vs-vera.json)（含本席 trace）与 [Vera AI 一对多](../examples/cpp-vs-vera-team.json)；Buro 配置与说明见 [Buro 陪练](../sparring/rust/buro/README.md)，Vanguard 配置与说明见 [Vanguard 陪练](../sparring/rust/vanguard/README.md)。内置 AI、Buro 与 Vanguard 均只用于非排名自测。
+- 1v1 陪练基准使用 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera` 或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Buro、NexGen、Vanguard 陪练。注意经济差异：三个 native AI 有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），Buro、NexGen、Vanguard 没有经济加成。自测配置可参考 [遭遇战](../examples/cpp-vs-brutal.json)、[Vera AI 单挑](../examples/cpp-vs-vera.json)（含本席 trace）与 [Vera AI 一对多](../examples/cpp-vs-vera-team.json)；Buro 配置与说明见 [Buro 陪练](../sparring/rust/buro/README.md)，NexGen 配置与说明见 [NexGen 陪练](../sparring/rust/nexgen/README.md)，Vanguard 配置与说明见 [Vanguard 陪练](../sparring/rust/vanguard/README.md)。内置 AI、Buro、NexGen、Vanguard 均只用于非排名自测。
 
 ```bash
 dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep \
@@ -98,4 +98,4 @@ dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headles
 
 - 该命令跑通即本席 trace 自测（示例已置 `trace: "own"`、`traceBot: "contestant"`），可用 `trace summary`/`show` 检查决策与 `log`；一切未加 `--ranked-cpp` 的运行都不计排名。
 - 无 cgroups v2 写权限的受限 Linux 环境（如无特权容器）本机可信自测可加 `--allow-unsandboxed-cpp`（永不排名）。
-- 机器学习不是参赛要求；[模型验收规范](cpp-model-evaluation.md)只适用主办方自研模型。
+- 选手可自行决定是否使用机器学习。采用模型的选手与其他外部席位遵循相同的[计时规则](bot-protocol.md#计时限制和弃权)。

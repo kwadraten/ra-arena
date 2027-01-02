@@ -1,12 +1,15 @@
 # 陪练部署与复现
 
-当前 1v1 陪练基准为 **VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI** 和主办方提供的 **Buro、Vanguard** 陪练。构建产物、日志和回放只保留本地：构建输出放 `runtime/`，对局输出放 `runs/`。
+当前 1v1 陪练基准为 **VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI** 和主办方提供的 **Buro、NexGen、Vanguard** 陪练。构建产物、日志和回放只保留本地：构建输出放 `runtime/`，对局输出放 `runs/`。
 
 | 陪练 | 经济规则 |
 | --- | --- |
 | medium AI / brutal AI / Vera AI | 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%） |
 | Buro | 与选手相同，无经济加成 |
+| NexGen | 与选手相同，无经济加成 |
 | Vanguard | 与选手相同，无经济加成 |
+
+所有外部席位共用[正式比赛与天梯的默认计时规则](bot-protocol.md#计时限制和弃权)。VERA20K 内置 AI 在引擎内运行，不占用外部席位的 CPU 额度。可信 `exe` 陪练仅用于非排名自测，执行隔离方式与正式 C++ 选手不同。
 
 ## VERA20K 0.5.0 内置 AI
 
@@ -51,6 +54,16 @@ dotnet run --project dotnet/Arena -c Release -- run \
   --game runtime/yr --vera-host target/release/ra-arena-vera \
   --out runs/buro-first-match --allow-exe-bots
 ```
+
+## NexGen
+
+[NexGen 移植版](../sparring/rust/nexgen/README.md) 仅支持 Linux x86-64。按移植说明构建到 `runtime/nexgen`，用 `prepare_map.py` 将对应地图的静态数据写入 `runtime/nexgen-maps`。例如准备好 `XMP32S8.MAP`，并按 [Linux 部署说明](cpp-linux-deployment.md) 构建选手后，可从仓库根目录发起一局冰天雪地对练。
+
+```bash
+python3 tools/scrimmage.py ice nexgen --game runtime/yr --side 0 --enemy 8 --out runs/nexgen-ice
+```
+
+脚本使用普通策略表并请求 `identity-v1`。启动前核对地图、规则和美术索引的摘要。Buro 也能读取同一份静态数据，未缓存该图时可从观测开始。两者对敌方对象的识别和下单都受本席视野限制。`--prepare` 只为 Vanguard 提取地图。
 
 ## Vanguard
 
