@@ -448,9 +448,16 @@ impl Relay {
             })
             .filter_map(|&e| {
                 let p = e.center();
-                let d = p.d(u.pos).isqrt();
-                let barracks = t.book.kind(e.object.code) == Kind::Barracks;
-                if first && !barracks || !first && d > 19 || d > 64 || defended(t, p) && d > 3 {
+                let kind = t.book.kind(e.object.code);
+                if first && !matches!(kind, Kind::Barracks | Kind::ConYard) {
+                    return None;
+                }
+                // Compare the actual walk to the wall, including approaches
+                // from the far side of a large foundation.
+                let d = crate::ballistics::edge(p, e.stats.footprint, u.pos)
+                    .d(u.pos)
+                    .isqrt();
+                if !first && d > 19 || d > 64 || defended(t, p) && d > 3 {
                     return None;
                 }
                 let guards = t
@@ -473,8 +480,10 @@ impl Relay {
                 }) {
                     score += 14000;
                 }
-                if first {
-                    score += 6500;
+                if first && kind == Kind::Barracks {
+                    // A forward producer is worth about four extra cells
+                    // over a yard, not a detour across the enemy base.
+                    score += 5400;
                 }
                 if d < 4 {
                     score += 2300;
@@ -656,7 +665,9 @@ impl Relay {
             a.events.push("relay_abort");
             return;
         }
-        if let Some(e) = self.select(t, u, true, a) {
+        if let Some(e) = self.select(t, u, true, a)
+            && (t.book.kind(e.object.code) == Kind::Barracks || !near_opening(t, u, e))
+        {
             if c.target != e.center() {
                 c.target = e.center();
                 c.last_progress = now;

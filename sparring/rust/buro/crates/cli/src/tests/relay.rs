@@ -30,6 +30,25 @@ fn secured(v: &mut Value) {
     v["buildings"].as_array_mut().unwrap().push(b);
 }
 #[test]
+fn plot_first_runner_compares_the_walk_to_both_doors() {
+    for (case, yard, barracks, order) in [
+        ("at yard", 14, 33, "base"),
+        ("shorter walk", 21, 33, "base"),
+        ("similar walks", 31, 33, "take"),
+        ("near post", 36, 16, "take"),
+    ] {
+        let (mut bot, mut v) = opening();
+        v["enemies"][0]["x"] = barracks.into();
+        v["enemies"][1]["x"] = yard.into();
+        assert_eq!(
+            bot.decide(&v).unwrap(),
+            [order],
+            "{case}: {yard} {barracks}"
+        );
+    }
+}
+
+#[test]
 fn choose_barracks_then_change_producer_before_local_capture() {
     let (mut bot, mut v) = opening();
     assert_eq!(bot.decide(&v).unwrap(), ["take"]);

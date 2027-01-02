@@ -339,6 +339,34 @@ pub(crate) fn ready<'a>(t: &Turn<'_, 'a>) -> Option<&'a str> {
         .find(|q| q["category"] == "defense" && q["state"] == "ready")
         .map(|q| text(q, "type"))
 }
+/// Visible engineers can take a yard without dealing any weapon damage.
+/// Evaluate the nearest exposed wall once, outside the placement loop.
+fn yard_threat<'a>(t: &Turn<'_, 'a>) -> Option<(crate::strategic::Target<'a>, Cell)> {
+    let mut best = None;
+    for &e in t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.stats.engineer && e.object.hp != Some(0) && !e.stats.building)
+    {
+        for b in &t.w.bases {
+            if t.book.kind(b.code) != Kind::ConYard || b.hp == Some(0) {
+                continue;
+            }
+            let door =
+                crate::ballistics::edge(b.pos, crate::construction::shape(t, b.code), e.center());
+            let d = door.d(e.center());
+            if d <= 10 * 10 && t.intel.directive.operation.connected(door, e.center()) {
+                let key = (d, door, e.center());
+                if best.as_ref().is_none_or(|(old, _)| key < *old) {
+                    best = Some((key, (e, door)));
+                }
+            }
+        }
+    }
+    best.map(|(_, threat)| threat)
+}
+
 fn defense<'a>(
     t: &Turn<'_, 'a>,
     code: &str,
@@ -418,7 +446,15 @@ fn defense<'a>(
             (aim, e.stats.building, h, payoff, reply, infiltrator, rifle)
         })
         .collect();
-    let mut best = (false, false, 0);
+    let breach = yard_threat(t).and_then(|(e, door)| {
+        let h = s.hit(&e.stats);
+        (h.damage > 0 && h.range > h.min && h.reload > 0).then_some((
+            e.center(),
+            door,
+            h.min..=h.range,
+        ))
+    });
+    let mut best = (false, false, false, false, 0);
     let mut action = None;
     let mut post = None;
     for &v in offers {
@@ -453,6 +489,22 @@ fn defense<'a>(
                 score += *payoff / 2;
             }
         }
+        let (intercept, covers) = breach.as_ref().map_or((false, false), |(man, door, arc)| {
+            let hits = |q| {
+                arc.contains(&crate::ballistics::structure_center_distance(
+                    q,
+                    p,
+                    s.footprint,
+                ))
+            };
+            (hits(*man), hits(*door))
+        });
+        if intercept || covers {
+            // A shot now is preferable to waiting at the door. Either
+            // can be necessary even when a rifle column is also visible.
+            line = None;
+            score += 6200;
+        }
         if score == 0 {
             continue;
         }
@@ -481,6 +533,8 @@ fn defense<'a>(
         // Exposure discounts the rank only, never the last usable offer.
         let rank = (
             !departures.exposed(t, code, p),
+            intercept,
+            covers,
             present,
             score * 256 / (1 + replies),
         );
@@ -502,7 +556,7 @@ fn defense<'a>(
             // over a much wider arc with a handful of return shots.
             let margin =
                 score - replies * INFANTRY_SHOT - wave.approach_loss(p, s.footprint, INFANTRY_SHOT);
-            let cover = (rank.0, present, margin, rank.2);
+            let cover = (rank.0, present, margin, rank.4);
             if post.as_ref().is_none_or(|(old, _)| cover > *old) {
                 post = Some((cover, offer));
             }
@@ -517,6 +571,58 @@ fn defense<'a>(
 }
 pub fn buy<'a>(t: &Turn<'_, 'a>, relay: bool) -> Option<&'a str> {
     let w = t.w;
+    if !t.policy.knobs.on("reserve-defense")
+        || w.count_codes(t.book.codes_of_kind(Kind::Barracks)) == 0
+        || list(w.view, "production")
+            .iter()
+            .any(|q| q["category"] == "defense")
+    {
+        return None;
+    }
+    if let Some((e, door)) = yard_threat(t) {
+        let covered = w.bases.iter().any(|&b| {
+            if b.hp == Some(0) || b.raw["online"] == false || b.raw["underConstruction"] == true {
+                return false;
+            }
+            let gun = t.book.profile(b);
+            let h = gun.hit(&e.stats);
+            h.damage > 0
+                && h.reload > 0
+                && h.range > h.min
+                && [door, e.center()].into_iter().any(|p| {
+                    (h.min..=h.range).contains(&crate::ballistics::structure_center_distance(
+                        p,
+                        b.pos,
+                        gun.footprint,
+                    ))
+                })
+        });
+        if !covered {
+            // Use the cheapest working anti-infantry gun. A distant
+            // battery or an empty garrison cannot protect this approach.
+            return w
+                .offers
+                .iter()
+                .filter(|q| q["kind"] == "produce" && q["category"] == "defense")
+                .filter_map(|q| {
+                    let code = text(q, "type");
+                    let s = t.book.get(code, "building", 0, None);
+                    let h = s.hit(&e.stats);
+                    (s.cost_known
+                        && s.price > 0
+                        && s.price <= w.cash.unwrap_or(0)
+                        && (!s.powered
+                            || s.power >= 0
+                            || w.surplus.is_some_and(|p| p + s.power >= 0))
+                        && h.damage > 0
+                        && h.reload > 0
+                        && h.range > h.min)
+                        .then_some((s.price, code))
+                })
+                .min()
+                .map(|(_, code)| code);
+        }
+    }
     let owned_defense = w
         .bases
         .iter()
@@ -525,9 +631,7 @@ pub fn buy<'a>(t: &Turn<'_, 'a>, relay: bool) -> Option<&'a str> {
             s.building && s.primary.base > 0
         })
         .count();
-    if !t.policy.knobs.on("reserve-defense")
-        || w.count_codes(t.book.codes_of_kind(Kind::Barracks)) == 0
-        || owned_defense >= if relay { 3 } else { 1 }
+    if owned_defense >= if relay { 3 } else { 1 }
         || w.cash.unwrap_or(0) < if relay { 1350 } else { 2750 }
         || (w.frame > 6200
             && !relay
@@ -536,9 +640,6 @@ pub fn buy<'a>(t: &Turn<'_, 'a>, relay: bool) -> Option<&'a str> {
                 .contacts
                 .iter()
                 .all(|c| c.category != "infantry"))
-        || list(w.view, "production")
-            .iter()
-            .any(|q| q["category"] == "defense")
     {
         return None;
     }

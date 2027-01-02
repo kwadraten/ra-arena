@@ -70,6 +70,7 @@ pub(crate) struct Assessment {
     shore: std::cell::OnceCell<harbour::Shore>,
     /// Walkable claims and the current pilot's request, before any bids.
     pub(crate) oil_jobs: usize,
+    pub(crate) home_oil: std::cell::OnceCell<Option<Cell>>,
     /// Acquired sites available for production or placement this turn.
     pub(crate) acquired: Vec<Cell>,
     bids: std::cell::OnceCell<Option<nominations::Procurement>>,

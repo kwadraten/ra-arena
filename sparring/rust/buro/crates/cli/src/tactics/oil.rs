@@ -11,13 +11,37 @@ const HORIZON: i64 = 10800;
 const LIMIT: usize = 2;
 const WALK: u8 = 185;
 
-/// Only on uncharted land with several active opponents and no allies.
-/// Missing rosters do not establish a free-for-all.
-pub(crate) fn home_oil_opening(t: &Turn) -> bool {
-    t.w.frame < 3800
-        && !t.policy.maritime()
-        && t.map.atlas.sites.is_empty()
-        && t.w.multiple_rivals()
+/// A live home well takes precedence over the survey list, even when a
+/// partial snapshot omits it or lists many remote sites first.
+pub(crate) fn home_oil_opening(t: &Turn, a: &Activity) -> Option<Cell> {
+    *a.assessment.home_oil.get_or_init(|| {
+        let w = t.w;
+        if w.frame >= 3800
+            || t.policy.maritime()
+            || !(w.multiple_rivals() || t.map.atlas.authored())
+            || w.count_codes(t.book.codes_of_kind(Kind::Oil)) != 0
+            || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
+        {
+            return None;
+        }
+        let site = w
+            .targets
+            .values()
+            .filter(|e| {
+                e.hp != Some(0)
+                    && w.home.d(e.pos) <= 9 * 9
+                    && !w.enemy(e.id)
+                    && t.book.kind(e.code) == Kind::Oil
+            })
+            .map(|e| e.pos)
+            .min_by_key(|&p| (w.home.d(p), p))?;
+        (!t.intel.targets.iter().any(|q| {
+            q.enemy
+                && t.book.kind(q.object.code) == Kind::ConYard
+                && q.center().d(site) <= w.home.d(site)
+        }))
+        .then_some(site)
+    })
 }
 
 pub(super) fn island(t: &Turn) -> bool {
@@ -257,7 +281,7 @@ impl Claims {
         if !active(t) {
             return 0;
         }
-        let local = home_oil_opening(t);
+        let local = home_oil_opening(t, a);
         let wealth = t.policy.megawealth();
         // Only a pilot actually waiting at the pier can fund a survey.
         // The page gives a destination, never an owner or a capture order.
@@ -265,38 +289,27 @@ impl Claims {
             [Some(r.goal), r.adjacent]
                 .map(|p| p.filter(|site| wealth && t.map.atlas.islets.contains(site)))
         });
-        let mut sites: Vec<Cell> = t
-            .map
-            .atlas
-            .sites
-            .iter()
-            .filter(|(k, _)| t.book.kind(k) == Kind::Oil)
-            .map(|&(_, p)| p)
-            .take(32)
-            .collect();
-        if local {
-            // On uncharted land the ordinary engineer handles remote targets.
-            // Claim only the first visible well on our side of the two yards.
-            if w.count_codes(t.book.codes_of_kind(Kind::Oil)) == 0
-                && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
-            {
-                let nearest = w
-                    .targets
-                    .values()
-                    .filter(|e| !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil)
-                    .filter(|e| w.home.d(e.pos) <= 9 * 9)
-                    .min_by_key(|e| (w.home.d(e.pos), e.pos));
-                if let Some(e) = nearest
-                    && !t.intel.targets.iter().any(|q| {
-                        q.enemy
-                            && t.book.kind(q.object.code) == Kind::ConYard
-                            && q.center().d(e.pos) <= w.home.d(e.pos)
-                    })
-                {
-                    sites.push(e.pos);
+        let mut sites: Vec<Cell> = if let Some(site) = local {
+            // Do not hand the first engineer to a remote survey. Retain
+            // existing trips if the home well has only just been revealed.
+            let mut sites = vec![site];
+            for job in self.running.values() {
+                if job.site != site {
+                    sites.push(job.site);
                 }
             }
-        } else if t.policy.maritime() {
+            sites
+        } else {
+            t.map
+                .atlas
+                .sites
+                .iter()
+                .filter(|(k, _)| t.book.kind(k) == Kind::Oil)
+                .map(|&(_, p)| p)
+                .take(32)
+                .collect()
+        };
+        if t.policy.maritime() {
             sites.extend(survey.into_iter().flatten());
             if wealth || t.map.has_observed_terrain(w.home) {
                 for e in w.targets.values() {
@@ -416,8 +429,13 @@ impl Claims {
         } else {
             lots.len()
         };
-        let econ_ready =
-            w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0 || t.policy.megawealth();
+        // The first visible well can itself bootstrap an income. Never
+        // finance a blind survey this way.
+        let econ_ready = w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
+            || wealth
+            || local.is_some()
+                && w.count_codes(t.book.codes_of_role(UnitRole::Engineer)) == 0
+                && lots.iter().any(|lot| Some(lot.site) == local);
         if (wealth || w.frame <= 28000)
             && a.forward.is_none()
             && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
@@ -437,7 +455,7 @@ impl Claims {
                 continue;
             }
             if !self.running.contains_key(&id)
-                && (local && u.pos.d(w.home) > 12 * 12
+                && (local.is_some() && u.pos.d(w.home) > 12 * 12
                     || self.running.len() >= LIMIT
                     || !wealth && w.frame > 28000
                     || w.actions(u).any(|q| {
