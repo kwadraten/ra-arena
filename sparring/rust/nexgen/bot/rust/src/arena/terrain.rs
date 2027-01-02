@@ -14,6 +14,7 @@ struct Tile {
     kind: u8,
     known: bool,
     level: i32,
+    ramp: bool,
     deck: bool,
     rock: bool,
     pass: u32,
@@ -144,15 +145,31 @@ impl Terrain {
         self.side = (base + height).min(512) as u32;
         Ok(())
     }
-    pub fn playable(&self, (x, y): Pos) -> bool {
-        valid((x, y))
-            && self
-                .bounds
-                .is_none_or(|[a, b, c, d]| (a..=b).contains(&(x + y)) && (c..=d).contains(&(x - y)))
+    // Both VERA's command check and ExplorationMap use the projected
+    // playfield. Elevation shifts both ends of the diamond. A ramp can
+    // exclude the first row, but cannot extend the far end by another row.
+    fn contains(&self, (x, y): Pos, t: Tile) -> bool {
+        self.bounds.is_none_or(|[a, b, c, d]| {
+            let row = x + y - t.level;
+            row >= a + i32::from(t.ramp) && row <= b && (c..=d).contains(&(x - y))
+        })
+    }
+    pub fn playable(&self, p: Pos) -> bool {
+        valid(p) && self.contains(p, self.grid[ix(p)])
     }
     pub fn install(&mut self, d: &Value) -> Result<()> {
         let rows = array(d, "rows");
         ensure!(!rows.is_empty() && rows.len() <= 512 * 512, "terrain rows");
+        // Older public atlases omit the slope list. Live cells always win.
+        let mut ramps = HashSet::new();
+        if let Some(v) = d.get("ramps") {
+            let points = v.as_array().context("ramp list")?;
+            ensure!(points.len() <= 512 * 512, "too many ramps");
+            for point in points {
+                let p: Pos = serde_json::from_value(point.clone())?;
+                ensure!(valid(p) && ramps.insert(p), "invalid or duplicate ramp");
+            }
+        }
         let mut end = 0;
         for r in rows {
             let [y, x, len, bits, z] = serde_json::from_value::<[i32; 5]>(r.clone())?;
@@ -189,6 +206,7 @@ impl Terrain {
                         kind,
                         known: true,
                         level: z,
+                        ramp: ramps.remove(&(x + dx, y)),
                         deck: bits & 8 != 0,
                         rock: bits & 16 != 0,
                         pass,
@@ -197,6 +215,7 @@ impl Terrain {
                 );
             }
         }
+        ensure!(ramps.is_empty(), "ramp outside terrain");
         Ok(())
     }
     pub fn cells(&self) -> usize {
@@ -216,10 +235,19 @@ impl Terrain {
         }
         let n = ix(p);
         let old = self.grid[n];
+        let inside = self.contains(p, t);
+        let was_inside = old.known && self.contains(p, old);
         if !old.known {
             self.known.push(n);
-            self.playable_cells += usize::from(self.playable(p));
             self.side = self.side.max(1 + p.0.max(p.1) as u32);
+        }
+        if inside != was_inside {
+            self.playable_cells =
+                self.playable_cells - usize::from(was_inside) + usize::from(inside);
+            if self.sight[n] != 0 {
+                self.explored = self.explored - usize::from(was_inside) + usize::from(inside);
+            }
+            self.dirty = true;
         }
         // Two flat cells one level apart lose their provisional link when
         // both slopes become known. Other site flags need no graph rebuild.
@@ -230,7 +258,7 @@ impl Terrain {
             || old.water() != t.water()
             || old.land() != t.land()
             || old.may_ramp() != t.may_ramp()
-                && self.playable(p)
+                && inside
                 && DIR.iter().any(|&(dx, dy)| {
                     let q = (p.0 + dx, p.1 + dy);
                     let other = self.cell(q);
@@ -260,7 +288,7 @@ impl Terrain {
             return;
         }
         if self.sight[ix(p)] == 0 {
-            self.explored += usize::from(self.playable(p));
+            self.explored += usize::from(self.known(p) && self.playable(p));
             self.sight[ix(p)] = 1;
         }
         if now {
@@ -316,10 +344,12 @@ impl Terrain {
             self.observe(p, true);
             let kind = row.kind.clamp(0, 11) as u8;
             let flags = row.site_flags;
+            let before = self.cell(p);
             let t = Tile {
                 known: true,
                 kind,
-                level: row.height.unwrap_or_default().clamp(0, 63),
+                level: row.height.unwrap_or(before.level).clamp(-128, 127),
+                ramp: flags.map_or(before.ramp, |bits| bits & 255 != 0),
                 flags,
                 pass: row.passable.unwrap_or_else(|| basic(kind)),
                 deck: flags.map_or(row.bridge_deck.unwrap_or_default() > 0, |f| {
@@ -425,7 +455,10 @@ impl Terrain {
                     land |= 1 << i
                 }
                 let other = self.cell(q);
-                if other.known && (other.water() || reachable || t.water() && other.land()) {
+                if other.known
+                    && self.playable(q)
+                    && (other.water() || reachable || t.water() && other.land())
+                {
                     transport |= 1 << i
                 }
             }
@@ -602,5 +635,69 @@ impl Search {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observed_slope_changes_membership_once_and_invalidates_links() {
+        let mut t = Terrain::default();
+        t.restrict(40, 40, [3, 5, 34, 20]).unwrap();
+        let p = (27, 29);
+        // The old cache has elevation but no slope information.
+        t.install(&json!({"rows":[[29,27,2,67,5]]})).unwrap();
+        t.observe(p, true);
+        assert_eq!(t.coverage(), (1, 2));
+        t.publish_map(0);
+        let flat = t.cell(p);
+        let ramp = Tile {
+            ramp: true,
+            flags: Some(1),
+            ..flat
+        };
+        for _ in 0..2 {
+            t.publish(p, ramp);
+            t.observe(p, true);
+            assert_eq!(t.coverage(), (0, 1));
+            assert_eq!(t.dark_cells().count(), 1);
+        }
+        assert!(t.due(144));
+        t.publish_map(144);
+        t.publish(p, ramp);
+        assert!(!t.due(288));
+        t.publish(p, flat);
+        assert_eq!(t.coverage(), (1, 2));
+        assert!(t.due(288));
+    }
+
+    #[test]
+    fn observation_before_first_height_is_counted_only_after_projection() {
+        let mut t = Terrain::default();
+        t.restrict(40, 40, [3, 5, 34, 20]).unwrap();
+        let p = (49, 48);
+        t.observe(p, true);
+        assert_eq!(t.coverage(), (0, 0));
+        t.install(&json!({"rows":[[48,49,1,67,5]]})).unwrap();
+        assert_eq!(t.coverage(), (1, 1));
+        assert_eq!(t.dark_cells().count(), 0);
+    }
+
+    #[test]
+    fn malformed_slope_extensions_are_rejected() {
+        for ramps in [
+            json!(42),
+            json!([[-1, 4]]),
+            json!([[4, 4], [4, 4]]),
+            json!([[4, 5]]),
+        ] {
+            assert!(Terrain::default()
+                .install(&json!({
+                    "rows":[[4,4,1,67,5]], "ramps":ramps
+                }))
+                .is_err());
+        }
     }
 }

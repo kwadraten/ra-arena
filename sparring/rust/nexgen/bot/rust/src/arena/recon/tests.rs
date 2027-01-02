@@ -26,6 +26,50 @@ fn reveal(t: &mut Terrain, (x, y): Pos, radius: i32) {
 }
 
 #[test]
+fn raised_map_edges_bound_both_vision_and_scout_routes() {
+    let mut t = Terrain::default();
+    t.restrict(40, 40, [3, 5, 34, 20]).unwrap();
+    // At level five the first playable sum is 56, the last is 97.
+    // A ramp on the first row moves the cutoff one more cell inland.
+    t.install(
+        &json!({"rows":[[27,29,1,67,5],[29,26,3,67,5],[48,49,2,67,5]],
+                      "ramps":[[27,29],[49,48],[50,48]]}),
+    )
+    .unwrap();
+    assert!(!t.playable((26, 29)));
+    assert!(!t.playable((27, 29)));
+    assert!(t.playable((28, 29)));
+    assert!(t.playable((29, 27)));
+    assert!(t.playable((49, 48)));
+    assert!(!t.playable((50, 48)));
+    assert!(!t.adjacent((28, 29), (27, 29), false));
+    assert_eq!(t.coverage(), (0, 3));
+    assert_eq!(t.dark_cells().count(), 3);
+    t.update(
+        &packet(json!({"exploredTerrain":[{"x":26,"y":29,"cells":"ggg"},
+            {"x":49,"y":48,"cells":"gg"}]})),
+        &Catalog::default(),
+        &GameState::default(),
+    )
+    .unwrap();
+    assert_eq!(t.coverage(), (2, 3));
+    assert_eq!(t.dark_cells().collect::<Vec<_>>(), [(29, 27)]);
+    let route = route::find(
+        &t,
+        &PublicMap::default(),
+        (28, 29),
+        Travel::Air,
+        6,
+        route::Goal::Explore(Some((26, 29)), &[]),
+        &BTreeMap::new(),
+    );
+    assert!(
+        route.is_none(),
+        "adjacent cells outside the playfield must not be waypoints"
+    );
+}
+
+#[test]
 fn atlas_sight_and_fog_are_distinct() {
     let mut t = open_board();
     assert_eq!(t.coverage(), (0, 56 * 36));
