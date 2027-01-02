@@ -4,6 +4,7 @@ mod miners;
 mod pacing;
 mod paths;
 mod pressure;
+mod quiet;
 mod slopes;
 mod squads;
 mod withdraw;
@@ -598,7 +599,7 @@ fn rich_long_map_keeps_a_small_opening_force_in_supporting_range() {
         assert!(!c.stats.advance);
         assert!(
             a.assignments.values().all(|o| o.goal.d(HOME) < 576
-                && matches!(o.role, Role::Cover | Role::Rally | Role::Patrol))
+                && matches!(o.role, Role::Cover | Role::Rally | Role::Guard))
         );
     });
     with_map(
@@ -1640,7 +1641,7 @@ fn no_advance_script_can_take_a_withdrawal_escort_or_hard_trade() {
     for role in [
         Role::Withdraw,
         Role::Scout,
-        Role::Patrol,
+        Role::Guard,
         Role::Rally,
         Role::Cover,
         Role::Raid,

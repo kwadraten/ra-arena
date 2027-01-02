@@ -60,7 +60,7 @@ pub(crate) use withdraw::{fallback_response, may_yield, site_response};
 pub enum Role {
     Intercept,
     Cover,
-    Patrol,
+    Guard,
     Blockade,
     Raid,
     Advance,
@@ -143,7 +143,7 @@ impl Assignment {
                 return (d <= range).then_some(4200);
             }
             Role::Blockade => immediate || nearby && (target.danger > 0 || target.miner),
-            Role::Patrol => nearby || in_sector && d <= range + 5 * SCALE,
+            Role::Guard => nearby || in_sector && d <= range + 5 * SCALE,
             Role::Intercept => focus && !self.gather || immediate || nearby && target.danger > 0,
             Role::Cover | Role::Rally => immediate || nearby && in_sector,
             Role::Scout => {
@@ -178,7 +178,7 @@ impl Assignment {
         Some(match self.role {
             Role::Intercept if focus && siege => 13000,
             Role::Intercept if focus => 5200,
-            Role::Patrol if self.lane == expedition::CONTROL && focus && target.miner => 4200,
+            Role::Guard if self.lane == expedition::CONTROL && focus && target.miner => 4200,
             Role::Raid if focus => 4200,
             Role::Advance if focus => 5300,
             _ if siege && target.enemy && nearby => 3100,
@@ -283,6 +283,11 @@ struct Route {
     progress: u32,
     closest: i32,
 }
+
+struct LanePosts {
+    blockade: Cell,
+    guard: Cell,
+}
 #[derive(Default)]
 pub struct Commander {
     last_frame: Option<u32>,
@@ -329,7 +334,6 @@ pub struct Commander {
     next: BTreeMap<Actor, (Assignment, crate::execute::Issued)>,
     stable: BTreeMap<Actor, (Role, usize, Cell, u32)>,
     pub stats: StatsReport,
-    patrol: BTreeMap<usize, (Cell, u32)>,
     shortfall: Option<(Cell, u32)>,
     camp: Option<(Cell, Cell, u32)>,
     massing: massing::Massing,
@@ -790,7 +794,7 @@ fn priority_of_role(role: Role) -> u8 {
         Role::Advance => 115,
         Role::Sweep => 110,
         Role::Cover | Role::Rally => 103,
-        Role::Patrol => 118,
+        Role::Guard => 118,
         Role::Blockade => 121,
     }
 }
@@ -992,16 +996,19 @@ impl Commander {
     }
 
     fn posts(
-        &mut self,
+        &self,
         t: &Turn,
         a: &Activity,
         objective: Cell,
         home: Cell,
-        hubs: &[response::Hub],
         fronts: usize,
-    ) -> Vec<(Cell, Cell)> {
+    ) -> Vec<LanePosts> {
         let mut result = Vec::new();
-        let now = t.w.frame;
+        // Support requests override the local post only while active.
+        let support = a
+            .rear_alarm
+            .or(a.bridgehead)
+            .filter(|p| p.d(t.w.home) <= 3600);
         for i in 0..fronts {
             let lane = self.network.lanes.get(i);
             let local = lane.map_or(home, |l| l.home_edge(13));
@@ -1010,7 +1017,7 @@ impl Commander {
                 (objective.0 * 2 + root.0) / 3,
                 (objective.1 * 2 + root.1) / 3,
             );
-            let shift = (((now / 280 + i as u32) % 3) * 3) as i32;
+            let shift = (i % 3) as i32 * 3;
             let mut post = lane.map_or(fallback, |l| l.outside(objective, 15 + shift));
             let development = &t.intel.directive.development;
             if i == 0
@@ -1037,44 +1044,10 @@ impl Commander {
                 }
                 post = lane.map_or(local, |l| l.outside(objective, r));
             }
-            let corridor = if hubs.len() > 1 {
-                let second = hubs[1 + (i % (hubs.len() - 1))].pos;
-                let from = hubs[0].pos;
-                let gap = (from.d(second).isqrt() / 3).clamp(3, 14);
-                Cell(
-                    second.0 + (from.0 - second.0).signum() * gap,
-                    second.1 + (from.1 - second.1).signum() * gap,
-                )
-            } else {
-                a.expansion
-                    .or(a.outlook.support)
-                    .or(a.outlook.frontier)
-                    .filter(|p| p.d(t.w.home) < 1024 && p.d(t.w.home) > 121)
-                    .unwrap_or(local)
-            };
-            let old = self.patrol.entry(i).or_insert((local, now));
-            let urgent = a
-                .rear_alarm
-                .or(a.bridgehead)
-                .filter(|p| p.d(t.w.home) <= 3600);
-            if let Some(at) = urgent {
-                *old = (at, now)
-            } else if now.saturating_sub(old.1) >= 400 {
-                let end = if old.0.d(corridor) > 25 {
-                    corridor
-                } else {
-                    local
-                };
-                *old = (
-                    if t.map.atlas.inside(end) && (t.map.walk(end) || !t.map.has_terrain()) {
-                        end
-                    } else {
-                        home
-                    },
-                    now,
-                )
-            }
-            result.push((post, old.0));
+            result.push(LanePosts {
+                blockade: post,
+                guard: support.unwrap_or(local),
+            });
         }
         result
     }
@@ -1147,7 +1120,6 @@ impl Commander {
             };
             if self.stats.replanned {
                 self.waves.clear();
-                self.patrol.clear();
                 self.chokes.clear();
                 self.stable.retain(|_, r| r.1 >= expedition::ESCORT);
             }
@@ -1176,7 +1148,7 @@ impl Commander {
         }
         let mut returning = Vec::new();
         if defense.is_none() && d.operation.required > 0 {
-            // Settle the previous disengagement before reserving patrols,
+            // Settle the previous disengagement before reserving guards,
             // escorts, and responders. Overwriting their orders *after*
             // the strength gate would leave the attack underfunded.
             self.retreat.apply(t, &members, a, &self.hard_trade);
@@ -1190,7 +1162,7 @@ impl Commander {
             });
         }
         // One pool. Safety and retreats preempt, then committed escorts,
-        // before optional columns, scouts, patrols or the main expedition.
+        // before optional columns, scouts, guards or the main expedition.
         let closed = if let Some(def) = defense {
             self.second.cancel(a);
             self.stats.objective = Some(def.anchor);
@@ -1368,7 +1340,7 @@ impl Commander {
             let target = slot(t, o);
             let hold = matches!(
                 o.role,
-                Role::Cover | Role::Rally | Role::Patrol | Role::Blockade
+                Role::Cover | Role::Rally | Role::Guard | Role::Blockade
             );
             let prior = self.routes.get(&id);
             let changed = prior.is_none_or(|r| {
@@ -1665,7 +1637,7 @@ impl Assignment {
         self.role == Role::Advance && self.detachment.is_none()
     }
     pub(crate) fn escort(&self) -> bool {
-        self.lane == expedition::ESCORT && self.role == Role::Patrol
+        self.lane == expedition::ESCORT && self.role == Role::Guard
     }
     pub(crate) fn advancing(self) -> bool {
         !self.gather

@@ -59,8 +59,8 @@ fn send(t: &Turn, c: &mut Commander, a: &Activity) -> crate::execute::Dispatch {
 #[test]
 fn wait_in_place_only_for_an_owned_forward_leg_of_the_same_screen() {
     for case in [
-        "blockade", "patrol", "escort", "turn", "route", "group", "role", "target", "stale",
-        "door", "bank", "brace", "break", "missing",
+        "blockade", "guard", "escort", "turn", "route", "group", "role", "target", "stale", "door",
+        "bank", "brace", "break", "missing",
     ] {
         let mut v = view();
         match case {
@@ -74,8 +74,8 @@ fn wait_in_place_only_for_an_owned_forward_leg_of_the_same_screen() {
         }
         with_map(&v, &[], |t| {
             let mut c = Commander::default();
-            let role = if matches!(case, "patrol" | "escort") {
-                Role::Patrol
+            let role = if matches!(case, "guard" | "escort") {
+                Role::Guard
             } else {
                 Role::Blockade
             };
@@ -90,7 +90,7 @@ fn wait_in_place_only_for_an_owned_forward_leg_of_the_same_screen() {
                 "route" => r.next = Some(Cell(53, 19)),
                 "turn" => r.next = Some(Cell(28, 19)),
                 "group" => r.mission.group = Some(3),
-                "role" => r.mission.role = Role::Patrol,
+                "role" => r.mission.role = Role::Guard,
                 "stale" => r.progress = 4672,
                 "brace" => {
                     a.braced.insert(id);
@@ -103,7 +103,7 @@ fn wait_in_place_only_for_an_owned_forward_leg_of_the_same_screen() {
             let sent = send(t, &mut c, &a);
             assert_eq!(
                 sent.get(&id) == Some(&Issued::Stop),
-                matches!(case, "blockade" | "patrol"),
+                matches!(case, "blockade" | "guard"),
                 "{case} {sent:?}"
             );
         });

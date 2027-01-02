@@ -28,7 +28,7 @@ impl Route {
             || self.mission.station != job.station
             || !matches!(
                 job.role,
-                Role::Rally | Role::Cover | Role::Patrol | Role::Blockade | Role::Advance
+                Role::Rally | Role::Cover | Role::Guard | Role::Blockade | Role::Advance
             )
             || job.escort()
             || job.hard_trade

@@ -351,7 +351,7 @@ impl Commander {
             )
         });
         // The numerical split is computed before tactical reservations.
-        // A nearby patrol may otherwise pick the very vehicle that makes a
+        // A nearby guard may otherwise pick the very vehicle that makes a
         // cohesive attack viable and leave a distant substitute behind.
         let mut protected = if lane == CONTROL && op.allocation.now.assault {
             op.goal.map(|goal| {
@@ -406,7 +406,7 @@ impl Commander {
             return;
         }
         // A contested objective can alternate between funded and short as
-        // defenders answer a local alarm. Do not relaunch a distant patrol
+        // defenders answer a local alarm. Do not relaunch a distant guard
         // until that shortage has actually cleared. Never delay a nearby
         // reinforcement, a convoy request or a defense of our own site.
         if steady
@@ -446,7 +446,7 @@ impl Commander {
         };
         let wait = wide && !escort && op.risk > 200 && meet.d(goal) > 144;
         let pressure = if lane == CONTROL && !wait {
-            self.patrol_focus(t, a, &squad, goal)
+            self.guard_focus(t, a, &squad, goal)
         } else {
             None
         };
@@ -460,7 +460,7 @@ impl Commander {
                 van.filter(|_| foot(m)).unwrap_or(screen)
             };
             let mut order =
-                Assignment::new(if wait { Role::Rally } else { Role::Patrol }, dest, i, lane);
+                Assignment::new(if wait { Role::Rally } else { Role::Guard }, dest, i, lane);
             order.focus = field
                 .and_then(|r| r.focus)
                 .or_else(|| pressure.filter(|(id, _)| *id == m.id).map(|(_, p)| p));
@@ -721,7 +721,7 @@ impl Commander {
                 && point(b.pos).distance(point(p)) <= hit.range
                 && (!s.powered || t.w.surplus.is_some_and(|v| v >= 0))
         }) || a.assignments.iter().any(|(&id, o)| {
-            matches!(o.role, Role::Cover | Role::Intercept | Role::Patrol)
+            matches!(o.role, Role::Cover | Role::Intercept | Role::Guard)
                 && o.goal.d(p) <= 144
                 && t.ids.get(id).is_some_and(|u| {
                     u.pos.d(p) <= 144 && power(u, t.book.profile(u), tank) * 2 >= tank.price
@@ -747,7 +747,7 @@ impl Commander {
                     && m.u.hp.is_none_or(|h| h >= 55)
                     && suitable(t, m, p)
                     && self.stable.get(&m.id).is_some_and(|&(role, _, goal, _)| {
-                        matches!(role, Role::Patrol | Role::Cover) && goal.d(p) <= 196
+                        matches!(role, Role::Guard | Role::Cover) && goal.d(p) <= 196
                     })
             })
             .min_by_key(|(_, m)| (m.u.pos.d(p), m.id))

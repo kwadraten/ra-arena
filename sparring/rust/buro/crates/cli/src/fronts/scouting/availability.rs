@@ -96,7 +96,7 @@ fn a_held_detector_and_a_wounded_dog_leave_one_vacancy_not_two() {
 }
 
 #[test]
-fn an_economic_probe_buys_only_a_spare_and_respects_the_patrol() {
+fn an_economic_probe_buys_only_a_spare_and_respects_the_guard() {
     for question in [
         Question::Economy,
         Question::Production,
@@ -133,9 +133,9 @@ fn an_economic_probe_buys_only_a_spare_and_respects_the_patrol() {
         let mut a = Activity::default();
         assert!(offer(t, &a).is_none());
         a.assignments
-            .insert(id, Assignment::new(Role::Patrol, t.w.home, 0, 0));
+            .insert(id, Assignment::new(Role::Guard, t.w.home, 0, 0));
         assert_eq!(offer(t, &a), Some((217, "DOG".to_owned())));
-        assert_eq!(a.assignments[&id].role, Role::Patrol);
+        assert_eq!(a.assignments[&id].role, Role::Guard);
         a.assignments.clear();
         assert!(offer(t, &a).is_none());
         let ready = Member::ground(t, &a).collect::<Vec<_>>();

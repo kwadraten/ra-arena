@@ -85,15 +85,15 @@ impl Duty {
             Role::Intercept => (6, 6),
             Role::Rally if strained => (3, 1),
             Role::Cover | Role::Rally => (4, 2),
-            Role::Patrol | Role::Blockade if strained => (5, 2),
-            Role::Patrol | Role::Blockade => (6, 3),
+            Role::Guard | Role::Blockade if strained => (5, 2),
+            Role::Guard | Role::Blockade => (6, 3),
             Role::Sweep | Role::Raid if op.ready && op.allocation.now.assault && !strained => {
                 return None;
             }
             Role::Sweep | Role::Raid => (6, 3),
         };
         let at = match order.role {
-            Role::Cover | Role::Patrol => op
+            Role::Cover | Role::Guard => op
                 .escort
                 .filter(|&p| p.d(order.goal) <= 16)
                 .unwrap_or(order.goal),
