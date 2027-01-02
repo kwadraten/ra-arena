@@ -445,7 +445,9 @@ impl Player {
         if plan.unit_setting_error {
             errors.push("unit settings".into())
         }
-        brains[0].aim_cannons(&snap, |q| io.submit(q, "cannon"));
+        // NexGen's idle cannon slew (0x71) only changes facing. There is
+        // no corresponding arena command. Skip its front-line search here:
+        // turret_fire would issue an actual attack and interfere with aiming.
         stage!(
             "maneuver",
             Brain::maneuvers(brains, 0, combat, &mut plan, &mut io, false)

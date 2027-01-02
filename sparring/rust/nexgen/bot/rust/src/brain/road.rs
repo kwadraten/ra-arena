@@ -118,6 +118,14 @@ pub(super) fn route(v:&View,from:Pos,goal:Pos,stop:f64,zones:&[(Pos,f64)],goals:
     let nav=&w.nav;
     let start=*nav.idx.get(&cell(from))? as usize;
     if !w.ground.land[start]||zones.iter().any(|&(p,r)|gap(from,p)>=r&&gap(goal,p)+stop+0.5<r){return None}
+    // Construction vehicles also avoid neutral structures and trees.
+    let plan = jump::Route {
+        from, goal:(goal.0 as f64,goal.1 as f64), stop, ends:goals,
+        limit:f64::INFINITY, cap:limit,
+    };
+    if let Ok(path) = plan.checked(v,|a,b|open(v,cell(b)) && safe(a,b,zones)) {
+        return path;
+    }
     let left=|p| (gap(mid(p),goal)-stop).max(0.);
     let mut pending=BinaryHeap::new();
     let mut best=HashMap::new();

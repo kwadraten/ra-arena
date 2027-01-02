@@ -1,7 +1,8 @@
 use super::*;
 use super::super::{ground::raw,road::cell,fire::Exposure,situation::cells as distance_cells};
-use std::{cmp::Reverse,collections::BinaryHeap};
+use std::{cmp::Reverse,collections::{BinaryHeap,VecDeque}};
 type Zone=(Pos,f64);
+use super::super::jump;
 // The source must use the same signed cell grid as each direct sample,
 // the route goal and the distance-field cache key.
 fn source_cell(o:&Object)->Pos{cell(raw(o))}
@@ -180,6 +181,11 @@ pub(super) fn distance_from(v:&View,o:&Object,from:Vector,goal:Vector,radius:f64
     }
     let end=cell((goal.0 as i32,goal.1 as i32));
     let goals=disk(v,o,end,radius);
+    // A scalar distance does not require settling every tie for a goal
+    // coordinate. The ordered field still settles ambiguous closest cells.
+    if domain(v,o)==1 {
+        if let Ok(cost) = jump::distance(v,raw(o),&goals,max) { return cost }
+    }
     nearest_indices(v,o,&goals,max).map_or(inf,|x|x.0)
 }
 // Index the same Dijkstra labels by navigation cell. Allocate only the
@@ -190,17 +196,60 @@ struct Labels{
     values:[f64;PAGE],
     settled:[u64;PAGE/64],
 }
+// Dijkstra settles nondecreasing distances. Adding a fixed nonnegative
+// edge cost preserves that order, even with the original f64 rounding.
+// Merge the two common FIFO streams with a heap for other links (tunnels).
+#[derive(Default)]
+struct Frontier {
+    straight: VecDeque<(u64, usize)>,
+    diagonal: VecDeque<(u64, usize)>,
+    other: BinaryHeap<Reverse<(u64, usize)>>,
+}
+impl Frontier {
+    #[inline]
+    fn push(&mut self, step: f64, cost: f64, cell: usize) {
+        let item = (cost.to_bits(), cell);
+        if step == 1. {
+            self.straight.push_back(item);
+        } else if step == std::f64::consts::SQRT_2 {
+            self.diagonal.push_back(item);
+        } else {
+            self.other.push(Reverse(item));
+        }
+    }
+    #[inline]
+    fn pop_through(&mut self, limit: f64) -> Option<(f64, usize)> {
+        let axis = self.straight.front().map_or(u64::MAX, |x| x.0);
+        let diag = self.diagonal.front().map_or(u64::MAX, |x| x.0);
+        let link = self.other.peek().map_or(u64::MAX, |Reverse(x)| x.0);
+        let first = axis.min(diag).min(link);
+        let cost = f64::from_bits(first);
+        if first == u64::MAX || cost > limit { return None }
+        let (_, cell) = if first == axis {
+            self.straight.pop_front()?
+        } else if first == diag {
+            self.diagonal.pop_front()?
+        } else {
+            self.other.pop()?.0
+        };
+        Some((cost, cell))
+    }
+    fn len(&self) -> usize {
+        self.straight.len() + self.diagonal.len() + self.other.len()
+    }
+    fn is_empty(&self) -> bool { self.len() == 0 }
+}
 #[derive(Default)]
 struct Field{
     pages:Vec<Option<Box<Labels>>>,discovered:usize,finished:usize,
-    heap:BinaryHeap<Reverse<(u64,Pos,usize)>>,stamp:u64,
+    frontier:Frontier,stamp:u64,
 }
 impl Field{
-    fn start(n:usize,i:usize,p:Pos)->Self{
+    fn start(n:usize,i:usize)->Self{
         let mut field=Self::default();
         field.pages.resize_with(n.div_ceil(PAGE),||None);
         field.improve(i,0.);
-        field.heap.push(Reverse((0,p,i)));
+        field.frontier.push(0.,0.,i);
         field
     }
     #[inline]
@@ -229,9 +278,36 @@ impl Field{
         let page=self.pages[i/PAGE].as_ref()?;
         (page.settled[i%PAGE/64]&(1u64<<(i%64))!=0).then_some(page.values[i%PAGE])
     }
+    fn advance<'a>(
+        &mut self,
+        cells: &[Pos],
+        neighbors: impl Fn(usize) -> &'a [(usize, f64)],
+        blocked: &[bool],
+        targets: &[u64],
+        mut limit: f64,
+    ) -> Option<(f64, Pos)> {
+        let mut best: Option<Pos> = None;
+        while let Some((d, i)) = self.frontier.pop_through(limit) {
+            if !self.finish(i, d) { continue }
+            for &(j, step) in neighbors(i) {
+                let total = d + step;
+                if (!blocked.is_empty() && blocked[j]) || !self.improve(j, total) { continue }
+                self.frontier.push(step, total, j);
+            }
+            if targets[i / 64] & (1u64 << (i % 64)) != 0 {
+                // Finish exactly this cost layer before pausing. A later
+                // query can reuse any settled target and still break ties
+                // by position, irrespective of the order of equal events.
+                limit = d;
+                best = Some(best.map_or(cells[i], |p| p.min(cells[i])));
+            }
+        }
+        best.map(|p| (limit, p))
+    }
 }
 #[derive(Default)]
 pub(in crate::brain) struct Paths{
+    pub(in crate::brain) jump: jump::LandSearch,
     areas:HashMap<(i32,Option<Pos>,Pos,u64),std::sync::Arc<HashSet<usize>>>,
     fields:HashMap<(usize,i32,bool),Field>,blocked:Vec<bool>,revision:Vec<i32>,clock:u64,session:u64,ground:u64,
 }
@@ -239,19 +315,20 @@ impl Paths{
     // Only an exhausted Dijkstra frontier proves disconnection. A capped
     // search or a field for a different first step cannot exclude a post.
     fn complete_field(&self,seed:usize,kind:i32,subcell:bool)->Option<&Field>{
-        self.fields.get(&(seed,kind,subcell)).filter(|f|f.heap.is_empty()&&f.finished!=0)
+        self.fields.get(&(seed,kind,subcell)).filter(|f|f.frontier.is_empty()&&f.finished!=0)
     }
     pub fn bind(&mut self,s:&Snap){
         self.areas.clear();
         let mut mask=s.obstacles().to_vec();mask.sort_unstable();mask.dedup();
         if self.session!=s.s.economy_session_id||self.revision!=mask||self.ground!=s.w.ground.revision{
+            self.jump.invalidate(self.ground != s.w.ground.revision);
             self.ground=s.w.ground.revision;
             self.fields.clear();self.blocked.clear();self.revision=mask;self.session=s.s.economy_session_id;
         }
     }
     pub fn retain(&mut self){
         self.areas.clear();
-        let mut counts=self.fields.values().map(|f|(f.stamp,f.discovered+f.heap.len()+f.finished)).collect::<Vec<_>>();
+        let mut counts=self.fields.values().map(|f|(f.stamp,f.discovered+f.frontier.len()+f.finished)).collect::<Vec<_>>();
         counts.sort_unstable_by_key(|r|Reverse(r.0));
         let mut n=0;
         for (i,(stamp,size))in counts.into_iter().enumerate(){
@@ -278,7 +355,11 @@ fn disk(v:&View,o:&Object,end:Pos,radius:f64)->std::sync::Arc<HashSet<usize>>{
 }
 pub(super) fn nearest(v:&View,o:&Object,goals:impl IntoIterator<Item=Pos>,max:f64)->Option<(f64,Pos)>{
     if !start(v,o){return None}
-    nearest_indices(v,o,&endpoints(v,o,goals),max)
+    let goals = endpoints(v,o,goals);
+    if domain(v,o)==1 {
+        if let Ok(hit) = jump::nearest(v,raw(o),&goals,max) { return hit }
+    }
+    nearest_indices(v,o,&goals,max)
 }
 fn target_mask(n:usize,indices:impl Iterator<Item=usize>)->Vec<u64>{
     let mut targets=vec![0u64;n.div_ceil(64)];
@@ -295,27 +376,30 @@ fn nearest_indices(v:&View,o:&Object,goals:&HashSet<usize>,max:f64)->Option<(f64
         blocked.resize(w.nav.cells.len(),false);
         for &i in v.snap.obstacles(){blocked[i as usize]=true;}
     }
-    let field=fields.entry((seed,k,sub)).or_insert_with(||Field::start(w.nav.cells.len(),seed,a));
+    let field=fields.entry((seed,k,sub)).or_insert_with(||Field::start(w.nav.cells.len(),seed));
     field.stamp=stamp;
     if let Some((d,p))=goals.iter().filter_map(|&j|field.settled(j).map(|d|(d,w.nav.cells[j]))).min_by_key(|&(d,p)|(d.to_bits(),p)){
         return (d<=max).then_some((d,p))
     }
-    if field.heap.is_empty(){return None}
+    if field.frontier.is_empty(){return None}
     // Goal IDs are dense graph indices. Avoid hashing every settled cell
     // while advancing a distance field towards a new target.
     let targets=target_mask(w.nav.cells.len(),goals.iter().copied());
-    while let Some(&Reverse((bits,p,i)))=field.heap.peek(){
-        let d=f64::from_bits(bits);if d>max{return None}
-        field.heap.pop();
-        if !field.finish(i,d){continue}
-        for &(j,cost)in neighbors(w,i,k,sub&&i==seed){
-            let total=d+cost;
-            if k!=3&&blocked[j]||!field.improve(j,total){continue}
-            field.heap.push(Reverse((total.to_bits(),w.nav.cells[j],j)));
-        }
-        if targets[i/64]&(1u64<<(i%64))!=0{return Some((d,p))}
+    field.advance(&w.nav.cells, |i| neighbors(w,i,k,sub&&i==seed),
+                  if k==3 { &[] } else { blocked }, &targets, max)
+}
+// The firing caller can supply the exact battery envelope. Use it
+// while jumping, including the true subcell point on the first edge.
+pub(super) fn firing_route(v:&View, u:&Object, target:Pos, stop:f64, ends:Option<&HashSet<Pos>>,
+                          exposure:Option<&Exposure>, limit:f64) -> Option<Vec<Pos>> {
+    let goal=(target.0 as f64,target.1 as f64);
+    const CAP:usize=12_000;
+    if domain(v,u)==1 {
+        let plan = jump::Route { from:raw(u), goal, stop, ends, limit, cap:CAP };
+        if let Ok(path) = plan.search(v,exposure) { return path }
     }
-    None
+    indexed_detour(v,u,goal,stop,&HashSet::new(),&[],ends,CAP,limit,
+        |_,a,b|exposure.is_none_or(|e|e.segment(a,b)))
 }
 pub(super) fn detour(v:&View,o:&Object,goal:Pos,stop:f64,blocked:&HashSet<Pos>,danger:&[Zone],
           ends:Option<&HashSet<Pos>>,cap:usize,max:f64,safe:impl Fn(Pos,Pos)->bool)->Option<Vec<Pos>>{
@@ -323,6 +407,54 @@ pub(super) fn detour(v:&View,o:&Object,goal:Pos,stop:f64,blocked:&HashSet<Pos>,d
 }
 pub(super) fn vector_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&HashSet<Pos>,danger:&[Zone],
           ends:Option<&HashSet<Pos>>,cap:usize,max:f64,safe:impl Fn(Pos,Pos)->bool)->Option<Vec<Pos>>{
+    planned_detour(v,o,goal,stop,blocked,danger,ends,cap,max,RouteStyle::Local,safe)
+}
+
+enum RouteStyle { Local, Formation }
+
+// A shared corridor is followed by every member for several updates.
+// Jump pruning can reorder equal-cost turns. Keep the original waypoint
+// order in that case, bounded by the cost of the verified jump path.
+// Charge the first edge from the cell center, as in both graph searches.
+fn formation_bound(start: Pos, path: &[Pos], limit: f64) -> Option<f64> {
+    let mut previous = mid(start);
+    let first = *path.first()?;
+    let heading = (first.0 - previous.0, first.1 - previous.1);
+    let mut turns = false;
+    let mut cost = 0.;
+    for &point in path {
+        let step = (point.0 - previous.0, point.1 - previous.1);
+        turns |= step != heading;
+        cost += if step.0 == 0 || step.1 == 0 { 1. } else { std::f64::consts::SQRT_2 };
+        previous = point;
+    }
+    turns.then_some((cost + 1e-8).min(limit))
+}
+
+fn planned_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&HashSet<Pos>,danger:&[Zone],
+          ends:Option<&HashSet<Pos>>,cap:usize,max:f64,style:RouteStyle,safe:impl Fn(Pos,Pos)->bool)->Option<Vec<Pos>>{
+    if domain(v,o)==1 {
+        let from = raw(o);
+        if blocked.contains(&source_cell(o)) ||
+            danger.iter().any(|&(p,r)|gap(from,p)>=r && d(goal,p)+stop+0.5<r) {
+            return None;
+        }
+        let plan = jump::Route { from, goal, stop, ends, limit:max, cap };
+        if let Ok(path) = plan.checked(v,|a,b| {
+            !blocked.contains(&cell(b))
+                && !danger.iter().any(|&zone|enters_zone(mid(cell(a)),b,zone))
+                && safe(a,b)
+        }) {
+            let path = path?;
+            if let RouteStyle::Formation = style {
+                if let Some(limit) = formation_bound(source_cell(o), &path, max) {
+                    return indexed_detour(v,o,goal,stop,blocked,danger,ends,cap,limit,
+                        |_,a,b|safe(a,b)).or(Some(path));
+                }
+            }
+            return Some(path);
+        }
+    }
     indexed_detour(v,o,goal,stop,blocked,danger,ends,cap,max,|_,a,b|safe(a,b))
 }
 pub(super) fn indexed_detour(v:&View,o:&Object,goal:Vector,stop:f64,blocked:&HashSet<Pos>,danger:&[Zone],
@@ -493,7 +625,9 @@ impl Route{
         for mask in masks{
             self.forbidden=mask;
             if !allowed(v,gate,domain(v,lead))||self.forbidden.contains(&gate){continue}
-            if let Some(mut path)=detour(v,lead,end,0.25,&self.forbidden,danger,None,6000,possible,|_,_|true){
+            let target = (end.0 as f64,end.1 as f64);
+            if let Some(mut path)=planned_detour(v,lead,target,0.25,&self.forbidden,danger,None,
+                6000,possible,RouteStyle::Formation,|_,_|true){
                 path.insert(0,from);
                 if path.len()==1{path.push(end)}
                 self.path=Some(path);return true
@@ -925,15 +1059,15 @@ fn detour_zone_filter_preserves_boundaries_and_escape(){
 fn only_complete_fields_prove_an_island_is_unreachable(){
     let mut paths=Paths::default();
     let key=(0,1,false);
-    let mut field=Field::start(257,0,(0,0));
-    field.heap.pop();
+    let mut field=Field::start(257,0);
+    field.frontier.pop_through(0.);
     assert!(field.finish(0,0.));
     assert!(field.improve(1,1.));
-    field.heap.push(Reverse((1f64.to_bits(),(1,0),1)));
+    field.frontier.push(1.,1.,1);
     paths.fields.insert(key,field);
     assert!(paths.complete_field(0,1,false).is_none());
     let field=paths.fields.get_mut(&key).unwrap();
-    field.heap.pop();
+    field.frontier.pop_through(1.);
     assert!(field.finish(1,1.));
     assert!(paths.complete_field(0,1,true).is_none());
     assert!(paths.complete_field(0,4,false).is_none());
@@ -953,8 +1087,42 @@ fn only_complete_fields_prove_an_island_is_unreachable(){
 
 #[cfg(test)]
 #[test]
+fn distance_frontier_preserves_ties_limits_and_unusual_edges() {
+    // The straight queue yields node 1 first. The link to node 3 has
+    // the same cost and wins the tie by position.
+    let cells = [(0, 0), (4, 0), (2, 1), (1, 1), (2, 2), (3, 2), (4, 2)];
+    let diag = std::f64::consts::SQRT_2;
+    let edges = [
+        vec![(3, 2.), (2, 1.), (4, diag), (5, 10.), (6, 1.)],
+        vec![(5, diag)],
+        vec![(1, 1.)],
+        vec![(5, 1.)],
+        vec![(5, 2.)],
+        vec![],
+        vec![(5, 1.)],
+    ];
+    let mut blocked = [false; 7];
+    blocked[6] = true;
+    let mut f = Field::start(cells.len(), 0);
+    let ask = |field: &mut Field, ids: &[usize], limit| {
+        field.advance(&cells, |i| &edges[i], &blocked,
+                      &target_mask(cells.len(), ids.iter().copied()), limit)
+    };
+    assert_eq!(ask(&mut f, &[1, 3], diag), None);
+    assert_eq!(f.settled(4), Some(diag));
+    assert_eq!(f.settled(1), None);
+    assert_eq!(ask(&mut f, &[1, 3], 2.), Some((2., cells[3])));
+    assert_eq!(f.settled(1), Some(2.));
+    assert_eq!(ask(&mut f, &[5], 3.), Some((3., cells[5])));
+    assert_eq!(ask(&mut f, &[6], f64::INFINITY), None);
+    assert!(f.frontier.is_empty());
+    assert_eq!(f.finished, 6);
+}
+
+#[cfg(test)]
+#[test]
 fn distance_labels_keep_frontier_and_exact_cost(){
-    let mut f=Field::start(515,128,(3,9));
+    let mut f=Field::start(515,128);
     assert_eq!(f.pages.iter().flatten().count(),1);
     assert!(f.settled(128).is_none());
     assert!(f.finish(128,0.));
@@ -975,4 +1143,134 @@ fn distance_labels_keep_frontier_and_exact_cost(){
     assert_eq!((f.discovered,f.finished),(9,9));
     assert_eq!(f.pages.iter().flatten().count(),4);
     assert!(f.settled(390).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn land_routes_share_the_grid_but_check_local_rules_and_new_footprints() {
+    use crate::brain::{expansion::tests::fixture_world, ground, road};
+    let mut w = fixture_world();
+    w.trees.insert((13, 10));
+    let start = (10 * 256 + 91, 10 * 256 + 145);
+    let goal = mid((18, 10));
+    let tank = Object {
+        pointer_self: 100,
+        unique_id: 101,
+        pointer_house: 1,
+        pointer_technotypeclass: w.ids["HTNK"],
+        object_type: 1,
+        movement_domain: 1,
+        coordinates: Some(ground::xy(start)),
+        on_map: true,
+        health: 100,
+        ..Default::default()
+    };
+    let player = House {
+        self_: 1,
+        array_index: 1,
+        faction: "Russians".into(),
+        type_array_index: 8,
+        ..Default::default()
+    };
+    let state = GameState {
+        houses: vec![player],
+        objects: vec![tank],
+        ..Default::default()
+    };
+    let intel = Default::default();
+    let snap = Snap::new(&intel, &w, &state, &[], [0; 4], 0, vec![]);
+    let v = View::build(&snap, &state.houses[0]);
+    v.paths.borrow_mut().bind(&snap);
+    let u = snap.index[&100];
+    let raw_path = jump::Route {
+        from: start,
+        goal: (goal.0 as f64, goal.1 as f64),
+        stop: 0.,
+        ends: None,
+        limit: 40.,
+        cap: 128,
+    };
+    assert!(raw_path
+        .search(&v, None)
+        .unwrap()
+        .unwrap()
+        .contains(&mid((13, 10))));
+    let travel = road::route(&v, start, goal, 0., &[], None, 2048).unwrap();
+    assert!(!travel.contains(&mid((13, 10))));
+    assert_eq!(travel.last(), Some(&goal));
+
+    // A custom traffic rule applies at the exact first point and to every
+    // expanded cell, including cells between two consecutive jump points.
+    let pass = |a: Pos, b: Pos| (cell(a) != (10, 10) || a == start) && b != mid((12, 10));
+    let blocked = HashSet::from([(14, 10)]);
+    let route = detour(&v, u, goal, 0., &blocked, &[], None, 2048, 40., pass).unwrap();
+    assert_eq!(route.last(), Some(&goal));
+    assert!(!route.contains(&mid((12, 10))));
+    assert!(!route.contains(&mid((14, 10))));
+    assert!(
+        detour(&v, u, goal, 0., &blocked, &[], None, 2048, 40., |_, _| {
+            false
+        })
+        .is_none()
+    );
+
+    // The same-length diagonal-first route breaks ties differently from
+    // the persistent corridor followed by every tank in a formation.
+    let dst = mid((22, 14));
+    let target = (dst.0 as f64, dst.1 as f64);
+    let empty = HashSet::new();
+    let ideal = 8. + 4. * std::f64::consts::SQRT_2;
+    let local = detour(&v, u, dst, 0.25, &empty, &[], None, 128, 20., |_, _| true).unwrap();
+    let ordered = indexed_detour(
+        &v,
+        u,
+        target,
+        0.25,
+        &empty,
+        &[],
+        None,
+        128,
+        20.,
+        |_, _, _| true,
+    )
+    .unwrap();
+    assert_ne!(local, ordered);
+    let formation = |cap, limit| {
+        planned_detour(
+            &v,
+            u,
+            target,
+            0.25,
+            &empty,
+            &[],
+            None,
+            cap,
+            limit,
+            RouteStyle::Formation,
+            |_, _| true,
+        )
+    };
+    assert_eq!(formation(128, 20.), Some(ordered));
+    assert_eq!(formation(128, ideal - 0.01), None);
+    // If the tie pass hits its cap, keep the checked jump path.
+    assert_eq!(formation(3, 20.), Some(local));
+    assert_eq!(
+        formation_bound((10, 10), &[mid((11, 11)), mid((12, 12))], 10.),
+        None
+    );
+    assert_eq!(
+        formation_bound((10, 10), &[mid((11, 11)), mid((12, 11))], 2.),
+        Some(2.)
+    );
+
+    // Rebind the same navigation cache after a foundation covers the goal.
+    let mut next = Snap::new(&intel, &w, &state, &[], [0; 4], 0, vec![]);
+    next.occupied.insert(cell(goal));
+    next.blocked.push(w.nav.idx[&cell(goal)] as i32);
+    let mut paths = v.paths.take();
+    paths.bind(&next);
+    let after = View::build(&next, &state.houses[0]);
+    after.paths.replace(paths);
+    assert_eq!(raw_path.search(&after, None), Ok(None));
+    assert!(!distance(&after, u, goal, 0., 40.).is_finite());
 }

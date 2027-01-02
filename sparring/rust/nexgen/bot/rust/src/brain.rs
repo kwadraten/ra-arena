@@ -19,6 +19,7 @@ mod mining;
 mod production;
 mod cash;
 mod ground;
+mod jump;
 mod topology;
 mod land;
 mod task_draw;
@@ -393,8 +394,7 @@ struct View<'a> {
     facts: Facts<'a>,
     paths: std::cell::RefCell<directions::Paths>,
     opening_pairs:std::cell::RefCell<directions::OpeningMemo>,
-    defense_goals:std::cell::RefCell<directions::DefenseGoals>,
-    firing_cells:std::cell::RefCell<Option<Box<directions::OrdinaryGoals>>>,
+    firing: std::cell::RefCell<Option<Box<directions::FiringMemo>>>,
     // The map, tree list and defended buildings are fixed for this house view.
     guard_trees:std::cell::OnceCell<Vec<usize>>,
 }
@@ -487,7 +487,7 @@ impl<'a> View<'a> {
             own,
             enemy,
             factories,unrecognized,sea_enemies:vec![],air_islands:Default::default(),
-            paths:Default::default(),opening_pairs:Default::default(),defense_goals:Default::default(),firing_cells:Default::default(),
+            paths:Default::default(),opening_pairs:Default::default(),firing:Default::default(),
             warning_pairs:Default::default(),
             air_assets:Default::default(),guard_trees:Default::default(),maneuver_contacts:Default::default(),weapon_pairs:Default::default(),
             facts,

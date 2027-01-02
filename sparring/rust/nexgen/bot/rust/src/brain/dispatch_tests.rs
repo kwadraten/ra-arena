@@ -1693,7 +1693,16 @@ fn defense27_reuse_safe_cells_only_for_equivalent_shooters(){
     use super::super::coordination::tests::{map,state};
     use super::super::desolator::tests::fixture;
     use crate::brain::directions::timing;
-    let Some((mut w,_))=replay_setup()else{return};
+    // This regression must also exercise the cache without upstream recordings.
+    let mut w = replay_setup().map(|p| p.0).unwrap_or_else(|| {
+        let mut w = crate::brain::expansion::tests::fixture_world();
+        let tower = 0x4000;
+        w.ids.insert("NALASR".into(), tower);
+        w.types.insert(tower, Type {
+            pointer_self: tower, reg_id: "NALASR".into(), r#type: 7, ..Default::default()
+        });
+        w
+    });
     map(&mut w,false);
     let mut units:Vec<_>=(0..7).map(|i|json!([100+i,1100+i,1,"HTNK",1,3968+i*25,5248,400,900,5,0,false,false])).collect();
     units.push(json!([110,1110,2,"HTNK",1,12416,5248,400,900,5,0,false,false]));
@@ -1704,11 +1713,12 @@ fn defense27_reuse_safe_cells_only_for_equivalent_shooters(){
     let snap=fixture(&intel,&w,&s);
     let v=View::build(&snap,&s.houses[0]);
     let target=snap.index[&110];
-    let size=||v.defense_goals.borrow().values().map(Vec::len).sum::<usize>();
+    let count=timing::FiringMemo::counts;
+    let size=||count(&v).0;
     for p in 100..107{
         let u=snap.index[&p];
         let cold=View::build(&snap,&s.houses[0]);
-        assert!(cold.defense_goals.borrow().is_empty());
+        assert_eq!(count(&cold),(0,0));
         let warm=timing::firing(&v,u,target,&[1]).unwrap();
         let baseline=timing::firing(&cold,u,target,&[1]).unwrap();
         assert_eq!((warm.goal,warm.cost,warm.stop,warm.route),(baseline.goal,baseline.cost,baseline.stop,baseline.route));
@@ -1723,7 +1733,19 @@ fn defense27_reuse_safe_cells_only_for_equivalent_shooters(){
     let cold=View::build(&snap,&s.houses[0]);
     let probe=|view:&View|timing::firing(view,snap.index[&100],&copy,&[1]).unwrap();
     assert_eq!(probe(&v).route,probe(&cold).route);
-    assert_eq!(size(),2);assert!(cold.defense_goals.borrow().is_empty());
+    assert_eq!(count(&v),(2,7));assert_eq!(count(&cold),(0,0));
+    // A different owner's hypothetical attack has no friendly detour.
+    let first=snap.index[&100];
+    let plain=timing::firing(&v,first,target,&[]).unwrap();
+    assert!(plain.route.is_empty());
+    assert_eq!(count(&v),(2,8));
+    // A caller can consume a returned route without corrupting the memo.
+    let mut shot=timing::firing(&v,first,target,&[1]).unwrap();
+    let expected=shot.route.clone();
+    assert!(!expected.is_empty());
+    shot.route.clear();
+    assert_eq!(timing::firing(&v,first,target,&[2,1]).unwrap().route,expected);
+    assert_eq!(count(&v),(2,8));
 }
 
 #[test]

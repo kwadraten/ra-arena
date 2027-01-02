@@ -1,6 +1,6 @@
 # NexGen · RA Arena 移植说明
 
-This is a modified version of NexGen for RA Arena, dated 2027-01-01. Distributed under GNU GPL version 3. The original copyright and license notices remain in force. The software comes without warranty to the extent permitted by applicable law. See [LICENSE](LICENSE).
+This is a modified version of NexGen for RA Arena, last updated 2027-01-02. Distributed under GNU GPL version 3. The original copyright and license notices remain in force. The software comes without warranty to the extent permitted by applicable law. See [LICENSE](LICENSE).
 
 ## 来源
 
@@ -24,4 +24,14 @@ This is a modified version of NexGen for RA Arena, dated 2027-01-01. Distributed
 - 优化 `brain/march.rs` 的绕行搜索和 `brain/fire.rs` 的威胁距离计算。固定本席 Rayon 工作线程数为一，稳定现金计算和诊断列表的遍历顺序。
 - 在 `bot/native/arena_services.cpp` 中接入跨平台计算代码。矿车调度、紧急出售、维修、主工厂和超武只从本席观测取得输入。移植测试使用本地计算库，新增合成场景与复跑脚本。
 
-用 `audit_port.py` 对照未改动的上游检出目录和当前构建的 Rust 依赖文件，可核对全部上游 bot 文件、工作簿与原始头文件。文件清单仅证明源码覆盖，不等于原宿主下的行为等价。
+## 2027-01-02 的修改
+
+- 新增 `brain/jump.rs`。陆路距离、射击选位、行军与基地车路线共用跳点搜索（JPS），地形变化后重建邻接表，建筑占用变化后刷新通行掩码。射击查询按敌方炮塔的射程标出必须逐边验证的区域。
+- `brain/march.rs` 对共用行军路线保留等长路径的选点顺序。对存在多个等距最近格的请求，继续按原有距离场的顺序选点。
+- `brain/march.rs` 的增量 Dijkstra 将直行、斜行两种固定代价分别放入先进先出队列，其他边仍用最小堆。搜完同一距离的候选格后按坐标打破平局。
+- `brain/timing.rs` 在一次本席观测内复用射击位置与路线。只有原始射手、原始目标和避炮要求均相同才复用完整结果。推演中的单位副本重新求解。
+- `arena.rs` 跳过上游巨炮闲置转向指令 `0x71` 的规划。竞技场的 `turret_fire` 会实际攻击地格，不能代替单独转向。原有转向模块及其测试随源码保留。
+
+## 来源核对
+
+用 `audit_port.py` 对照未改动的上游检出目录和当前构建的 Rust 依赖文件，可核对全部上游 bot 文件、工作簿与原始头文件。文件清单仅证明源码覆盖。
